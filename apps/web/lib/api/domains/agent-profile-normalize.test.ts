@@ -316,6 +316,31 @@ describe("normalizeAgentProfile", () => {
     });
   });
 
+  it("round-trips the selection strategy and candidate weights", () => {
+    const profile = normalizeAgentProfile({
+      id: dynamicProfileId,
+      kind: "dynamic",
+      dynamic: {
+        version: 1,
+        selection_strategy: "weighted",
+        candidates: [
+          {
+            position: 0,
+            execution_profile_id: "primary",
+            enabled: true,
+            base_weight: 9,
+          },
+        ],
+      },
+    });
+    expect(profile.dynamic?.selectionStrategy).toBe("weighted");
+    expect(profile.dynamic?.candidates[0]?.baseWeight).toBe(9);
+    expect(toAgentProfilePayload(profile).dynamic).toMatchObject({
+      selection_strategy: "weighted",
+      candidates: [{ base_weight: 9 }],
+    });
+  });
+
   it("normalizes legacy dynamic rules into both error classes", () => {
     const result = normalizeAgentProfile({
       id: dynamicProfileId,
@@ -439,6 +464,7 @@ describe("toAgentProfilePayload dynamic candidates", () => {
           position: 0,
           execution_profile_id: "primary",
           enabled: true,
+          base_weight: 1,
           policies: {
             version: 1,
             transient: {

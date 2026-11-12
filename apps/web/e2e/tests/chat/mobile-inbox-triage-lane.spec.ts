@@ -24,6 +24,12 @@ test.describe("Mobile Inbox Triage lane", () => {
 
     await testPage.goto("/needs-you-inbox");
     const questionRow = await assertTriageLane(testPage, question.id);
+    await testPage.getByTestId("needs-you-triage-filters-open").tap();
+    await expect(testPage.getByLabel("Filter by age")).toBeVisible();
+    await expect(testPage.getByLabel("Filter by task")).toBeVisible();
+    await expect(testPage.getByRole("combobox", { name: "Sort" })).toBeVisible();
+    await expect(testPage.getByRole("combobox", { name: "Group" })).toBeVisible();
+    await testPage.keyboard.press("Escape");
     await expect(testPage.getByTestId("inbox-tab-triage-badge")).toHaveCount(0, {
       timeout: 15_000,
     });

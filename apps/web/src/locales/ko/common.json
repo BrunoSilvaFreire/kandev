@@ -547,5 +547,12 @@
   "sidebarYearsMax": "99년+",
   "integrationSettings": "통합 설정",
   "pageNavigation": "이 페이지에서",
-  "viewOptions": "보기 옵션"
+  "viewOptions": "보기 옵션",
+  "enhancePromptPhaseStarting": "시작 중",
+  "enhancePromptPhaseAnalyzing": "분석 중",
+  "enhancePromptPhaseGenerating": "생성 중",
+  "enhancePromptPhaseTool": "작업 중",
+  "enhancePromptPhaseCompleted": "완료",
+  "enhancePromptPhaseFailed": "실패",
+  "retry": "다시 시도"
 }

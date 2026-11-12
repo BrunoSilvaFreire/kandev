@@ -11,8 +11,12 @@ import {
 import { useToast } from "@/components/toast-provider";
 import { useSessionGitStatus } from "@/hooks/domains/session/use-session-git-status";
 import type { FileInfo } from "@/lib/state/slices";
+import { ApiError } from "@/lib/api/client";
 
 const ENHANCE_PROMPT = "enhance-prompt" as const;
+const EXECUTION_FAILED = "execution_failed";
+const generationFailureKey = (code?: string) =>
+  code === EXECUTION_FAILED ? "task:utilityExecutionFailed" : "task:failedToGenerateContent";
 
 type GeneratorType =
   | "commit-message"
@@ -54,7 +58,7 @@ type GenerateOptions = {
 };
 
 // useGenerationPhases tracks one live progress phase per generator type and
-// clears it about two seconds after it becomes terminal.
+// retains terminal outcomes until a new attempt or dismissal.
 function useGenerationPhases() {
   const [phases, setPhases] = useState<Partial<Record<GeneratorType, ExecutePromptProgress>>>({});
   const phaseTimers = useRef<Partial<Record<GeneratorType, ReturnType<typeof setTimeout>>>>({});
@@ -69,19 +73,16 @@ function useGenerationPhases() {
   const setPhase = useCallback((type: GeneratorType, phase: ExecutePromptProgress) => {
     setPhases((prev) => ({ ...prev, [type]: phase }));
   }, []);
-  const clearPhaseLater = useCallback((type: GeneratorType) => {
+  const clearPhase = useCallback((type: GeneratorType) => {
     const existing = phaseTimers.current[type];
     if (existing) clearTimeout(existing);
-    phaseTimers.current[type] = setTimeout(() => {
-      setPhases((prev) => {
-        const next = { ...prev };
-        delete next[type];
-        return next;
-      });
-      delete phaseTimers.current[type];
-    }, 2000);
+    setPhases((prev) => {
+      const next = { ...prev };
+      delete next[type];
+      return next;
+    });
   }, []);
-  return { phases, setPhase, clearPhaseLater };
+  return { phases, setPhase, clearPhase };
 }
 
 export function useUtilityAgentGenerator({
@@ -90,7 +91,7 @@ export function useUtilityAgentGenerator({
   taskDescription,
 }: UseUtilityAgentGeneratorOptions) {
   const [generating, setGenerating] = useState<Set<GeneratorType>>(new Set());
-  const { phases, setPhase, clearPhaseLater } = useGenerationPhases();
+  const { phases, setPhase, clearPhase } = useGenerationPhases();
   const { t } = useTranslation();
   const { toast } = useToast();
   const gitStatus = useSessionGitStatus(sessionId);
@@ -152,15 +153,17 @@ export function useUtilityAgentGenerator({
       }
 
       setGenerating((prev) => new Set(prev).add(type));
+      clearPhase(type);
       setPhase(type, { phase: "starting" });
       try {
         const resp = await executeUtilityPrompt(buildRequest(type, options), {
           onProgress: (progress) => setPhase(type, progress),
         });
         if (!resp.success || !resp.response) {
+          setPhase(type, { phase: "failed" });
           toast({
             title: t("task:generationFailed"),
-            description: resp.error || t("task:failedToGenerateContent"),
+            description: t(generationFailureKey(resp.error_code)),
             variant: "error",
           });
           return;
@@ -171,26 +174,30 @@ export function useUtilityAgentGenerator({
           durationMs: resp.duration_ms,
         });
       } catch (error) {
+        setPhase(type, { phase: "failed" });
         toast({
           title: t("task:generationFailed"),
-          description: error instanceof Error ? error.message : t("task:unknownError"),
+          description: t(
+            generationFailureKey(error instanceof ApiError ? error.errorCode : undefined),
+          ),
           variant: "error",
         });
       } finally {
         clearType(type);
-        clearPhaseLater(type);
+        if (type !== ENHANCE_PROMPT) clearPhase(type);
       }
     },
-    [sessionId, buildRequest, clearType, setPhase, clearPhaseLater, t, toast],
+    [sessionId, buildRequest, clearType, setPhase, clearPhase, t, toast],
   );
 
-  return useGeneratorCallbacks(generate, generating, phases);
+  return useGeneratorCallbacks(generate, generating, phases, clearPhase);
 }
 
 function useGeneratorCallbacks(
   generate: (type: GeneratorType, options?: GenerateOptions) => Promise<void>,
   generating: Set<GeneratorType>,
   phases: Partial<Record<GeneratorType, ExecutePromptProgress>>,
+  clearPhase: (type: GeneratorType) => void,
 ) {
   const generateCommitMessage = useCallback(
     (onSuccess: (message: string) => void) =>
@@ -255,6 +262,7 @@ function useGeneratorCallbacks(
     isGeneratingPRDescription: generating.has("pr-description"),
     isEnhancingPrompt: generating.has(ENHANCE_PROMPT),
     enhancePromptPhase: phases[ENHANCE_PROMPT],
+    dismissEnhancePromptFailure: () => clearPhase(ENHANCE_PROMPT),
     generateCommitMessage,
     generateCommitDescription,
     generatePRTitle,

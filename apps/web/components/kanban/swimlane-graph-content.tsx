@@ -29,6 +29,7 @@ import { compareTasksByCreatedDesc } from "@/lib/kanban/task-order";
 import { useTranslation } from "react-i18next";
 import { t } from "@/lib/i18n";
 import { getTaskMoveErrorMessage } from "@/components/task/task-move-error-message";
+import { taskAuxClickProps } from "@/lib/routing/task-aux-click";
 
 export type SwimlaneGraphContentProps = {
   workflowId: string;
@@ -97,6 +98,7 @@ function DraggableTaskChip({
       ref={setNodeRef}
       type="button"
       onClick={() => onPreviewTask(task)}
+      {...taskAuxClickProps(task.id)}
       {...listeners}
       {...attributes}
       className={cn(

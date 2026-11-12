@@ -137,6 +137,19 @@ describe("CardTitle", () => {
     expect(screen.getByTestId(PREVIEW_TRIGGER_TEST_ID)).not.toBeNull();
   });
 
+  it("opens the task page in a new tab when the preview trigger is middle-clicked", () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    renderCardTitle(makeTask({ description: "A task description" }));
+
+    fireEvent(
+      screen.getByTestId(PREVIEW_TRIGGER_TEST_ID),
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    );
+
+    expect(open).toHaveBeenCalledWith("/t/task-1", "_blank", "noopener,noreferrer");
+    open.mockRestore();
+  });
+
   it("mounts the hover trigger when only horizontal overflow is measured", () => {
     renderCardTitle(makeTask());
     expect(screen.queryByTestId(PREVIEW_TRIGGER_TEST_ID)).toBeNull();

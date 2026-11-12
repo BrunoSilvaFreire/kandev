@@ -67,6 +67,26 @@ func TestSelectReusableWorkflowSession_DesignatedBeatsFreshnessAndProfile(t *tes
 	}
 }
 
+func TestSelectReusableWorkflowSession_MarkedDesignationFallsThroughOnExplicitMove(t *testing.T) {
+	now := time.Now().UTC()
+	designated := &models.TaskSession{
+		ID: "sess-designated-follow-up", AgentProfileID: "profile-step",
+		State: models.TaskSessionStateWaitingForInput, UpdatedAt: now,
+		Metadata: map[string]interface{}{models.SessionMetaKeyCompletionFollowUp: true},
+	}
+	fallback := &models.TaskSession{
+		ID: "sess-fallback", AgentProfileID: "profile-step",
+		State: models.TaskSessionStateWaitingForInput, UpdatedAt: now.Add(-time.Hour),
+	}
+	got := selectReusableWorkflowSession([]*models.TaskSession{designated, fallback}, "profile-step", "", reuseHint{
+		DesignatedSessionID:     designated.ID,
+		AllowCompletionFollowUp: true,
+	})
+	if got == nil || got.ID != fallback.ID {
+		t.Fatalf("selected %#v, want ordinary reusable fallback %q", got, fallback.ID)
+	}
+}
+
 func TestSelectReusableWorkflowSession_DesignatedBeatsExitAuthor(t *testing.T) {
 	now := time.Now().UTC()
 	designated := &models.TaskSession{

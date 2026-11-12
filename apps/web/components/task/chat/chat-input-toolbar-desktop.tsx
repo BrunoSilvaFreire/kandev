@@ -12,6 +12,7 @@ import { TokenUsageDisplay } from "@/components/task/chat/token-usage-display";
 import { useToolbarCollapsed } from "@/hooks/use-toolbar-collapsed";
 import { cn } from "@/lib/utils";
 import { ResetContextButton } from "./reset-context-button";
+import { ResumeHandoffControl } from "./resume-handoff-control";
 import { ImplementPlanButton } from "./implement-plan-button";
 import { ChatInputPluginActions } from "./chat-input-plugin-actions";
 import { ContextPopover } from "./context-popover";
@@ -99,12 +100,6 @@ function buildCollapsibleItems(props: DesktopToolbarProps): ToolbarItemConfig[] 
       render: () => <ModeSelector sessionId={props.sessionId} />,
     },
     {
-      id: "reset-context",
-      section: "right",
-      visible: !!props.sessionId && !props.isAgentBusy,
-      render: () => <ResetContextButton sessionId={props.sessionId!} presentation="desktop" />,
-    },
-    {
       id: "sessions",
       section: "right",
       visible: !props.hideSessionsDropdown,
@@ -158,11 +153,25 @@ function DesktopRightSection(props: {
   submitShortcut: (typeof SHORTCUTS)[keyof typeof SHORTCUTS];
   composerCapability?: ChatInputToolbarProps["composerCapability"];
   composerSurface?: ChatInputToolbarProps["composerSurface"];
+  onHandoffNotSent?: (prompt: string) => void;
 }) {
   return (
     <div className="flex items-center gap-0.5 shrink-0">
       {!props.showCollapsed && (
         <CollapsibleItems items={props.rightItems} testIdPrefix="toolbar-item-" />
+      )}
+      {!props.hideAgentControls && props.sessionId && (
+        <div className="flex items-center gap-0.5">
+          {!props.isAgentBusy && (
+            <ResetContextButton sessionId={props.sessionId} presentation="desktop" />
+          )}
+          <ResumeHandoffControl
+            taskId={props.taskId}
+            sessionId={props.sessionId}
+            onHandoffNotSent={props.onHandoffNotSent}
+            presentation="desktop"
+          />
+        </div>
       )}
       <TokenUsageDisplay
         sessionId={props.sessionId}
@@ -293,6 +302,7 @@ export function DesktopChatInputToolbar(props: DesktopToolbarProps) {
         submitShortcut={props.submitShortcut}
         composerCapability={props.composerCapability}
         composerSurface={props.composerSurface}
+        onHandoffNotSent={props.onHandoffNotSent}
       />
     </div>
   );

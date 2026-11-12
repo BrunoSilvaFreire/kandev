@@ -72,7 +72,8 @@ export type MobileSessionCorePanel =
   | "review"
   | "usage"
   | "documents"
-  | "task-history";
+  | "task-history"
+  | "completion-requirements";
 
 /** A plugin task panel id on mobile, `plugin:<pluginId>:<panelKey>` — see
  *  lib/state/layout-manager/plugin-panels.ts's pluginPanelId. */

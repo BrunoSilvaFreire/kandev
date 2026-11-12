@@ -17,6 +17,7 @@ import (
 
 	"github.com/kandev/kandev/internal/agent/runtime/lifecycle"
 	"github.com/kandev/kandev/internal/agentctl/types/streams"
+	"github.com/kandev/kandev/internal/auth/authn"
 	"github.com/kandev/kandev/internal/events"
 	"github.com/kandev/kandev/internal/events/bus"
 	"github.com/kandev/kandev/internal/orchestrator/dto"
@@ -114,6 +115,238 @@ func TestStartSessionForWorkflowStepRejectsProfileMismatchBeforePrompt(t *testin
 	if err == nil || !strings.Contains(err.Error(), "profile mismatch") {
 		t.Fatalf("StartSessionForWorkflowStep error = %v, want profile mismatch", err)
 	}
+}
+
+type failedStepVisitCoordinatorClaimRepo struct {
+	*sqliterepo.Repository
+	err error
+}
+
+func (r *failedStepVisitCoordinatorClaimRepo) ClaimCurrentStepVisitCoordinator(context.Context, string, string, string) (string, string, error) {
+	return "", "", r.err
+}
+
+func seedClaimedStepVisit(t *testing.T, repo *sqliterepo.Repository, taskID, stepID, coordinatorID string) {
+	t.Helper()
+	ctx := context.Background()
+	seedSession(t, repo, taskID, coordinatorID, stepID)
+	_, got, err := repo.ClaimCurrentStepVisitCoordinator(ctx, taskID, stepID, coordinatorID)
+	require.NoError(t, err)
+	require.Equal(t, coordinatorID, got)
+}
+
+func setCoordinatorSessionState(t *testing.T, repo *sqliterepo.Repository, sessionID string, state models.TaskSessionState) {
+	t.Helper()
+	session, err := repo.GetTaskSession(context.Background(), sessionID)
+	require.NoError(t, err)
+	session.State = state
+	require.NoError(t, repo.UpdateTaskSession(context.Background(), session))
+}
+
+func TestLaunchHasHumanIdentity(t *testing.T) {
+	require.False(t, launchHasHumanIdentity(context.Background()))
+	ctx := authn.WithIdentity(context.Background(), authn.Identity{UserID: "default-user"})
+	require.True(t, launchHasHumanIdentity(ctx))
+}
+
+func TestClaimStepVisitCoordinatorForLaunchTransfersIdleCoordinator(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedClaimedStepVisit(t, repo, "t-takeover", "step-implement", "old-coordinator")
+	setCoordinatorSessionState(t, repo, "old-coordinator", models.TaskSessionStateWaitingForInput)
+	require.NoError(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID: "new-coordinator", TaskID: "t-takeover", State: models.TaskSessionStateCreated,
+		StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}))
+	svc := createTestService(repo, newMockStepGetter(), newMockTaskRepo())
+
+	require.NoError(t, svc.claimStepVisitCoordinatorForLaunch(ctx, "t-takeover", "step-implement", "new-coordinator", true))
+	_, got, err := repo.GetStepVisitCoordinator(ctx, "t-takeover", "step-implement")
+	require.NoError(t, err)
+	require.Equal(t, "new-coordinator", got)
+}
+
+func TestClaimStepVisitCoordinatorForLaunchConcurrentTakeoversHaveOneWinner(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedClaimedStepVisit(t, repo, "t-concurrent-takeover", "step-implement", "old-coordinator")
+	setCoordinatorSessionState(t, repo, "old-coordinator", models.TaskSessionStateWaitingForInput)
+	for _, sessionID := range []string{"new-coordinator-a", "new-coordinator-b"} {
+		require.NoError(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+			ID: sessionID, TaskID: "t-concurrent-takeover", State: models.TaskSessionStateCreated,
+			StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+		}))
+	}
+	svc := createTestService(repo, newMockStepGetter(), newMockTaskRepo())
+	start := make(chan struct{})
+	type result struct {
+		sessionID string
+		err       error
+	}
+	results := make(chan result, 2)
+	for _, sessionID := range []string{"new-coordinator-a", "new-coordinator-b"} {
+		go func(id string) {
+			<-start
+			results <- result{id, svc.claimStepVisitCoordinatorForLaunch(ctx, "t-concurrent-takeover", "step-implement", id, true)}
+		}(sessionID)
+	}
+	close(start)
+
+	winners := 0
+	var winningSession string
+	for range 2 {
+		got := <-results
+		if got.err == nil {
+			winners++
+			winningSession = got.sessionID
+		} else if !errors.Is(got.err, models.ErrStepVisitConflict) &&
+			!strings.Contains(got.err.Error(), "changed during takeover") {
+			t.Fatalf("concurrent coordinator claim for %s: %v", got.sessionID, got.err)
+		}
+	}
+	require.Equal(t, 1, winners)
+	_, coordinatorID, err := repo.GetStepVisitCoordinator(ctx, "t-concurrent-takeover", "step-implement")
+	require.NoError(t, err)
+	require.Equal(t, winningSession, coordinatorID)
+}
+
+func TestLaunchFailureCompensatesEmptyCoordinatorAdmission(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedSession(t, repo, "t-launch-compensation", "existing-session", "step-implement")
+	require.NoError(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID: "failed-launch-session", TaskID: "t-launch-compensation", State: models.TaskSessionStateCreated,
+		StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}))
+	svc := createTestService(repo, newMockStepGetter(), newMockTaskRepo())
+	admission, err := svc.claimStepVisitCoordinatorForLaunchAdmission(ctx, "t-launch-compensation", "step-implement", "failed-launch-session", false)
+	require.NoError(t, err)
+	require.True(t, admission.changed)
+	require.Empty(t, admission.previous)
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.NoError(t, svc.compensateStepVisitCoordinatorAdmission(canceled, admission))
+	_, owner, err := repo.GetStepVisitCoordinator(ctx, "t-launch-compensation", "step-implement")
+	require.NoError(t, err)
+	require.Empty(t, owner)
+}
+
+// AC-TASKS-MANUAL-COORDINATOR-002.5: after admission, compensation may only
+// undo the failed attempt's own claim. A later explicit takeover for the same
+// visit must survive a stale launch failure.
+func TestLaunchFailureCompensationDoesNotOverwriteLaterTransfer(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedClaimedStepVisit(t, repo, "t-compensation-stale", "step-implement", "old-coordinator")
+	setCoordinatorSessionState(t, repo, "old-coordinator", models.TaskSessionStateWaitingForInput)
+	for _, sessionID := range []string{"failed-launch-session", "later-coordinator"} {
+		require.NoError(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+			ID: sessionID, TaskID: "t-compensation-stale", State: models.TaskSessionStateCreated,
+			StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+		}))
+	}
+	svc := createTestService(repo, newMockStepGetter(), newMockTaskRepo())
+
+	admission, err := svc.claimStepVisitCoordinatorForLaunchAdmission(
+		ctx, "t-compensation-stale", "step-implement", "failed-launch-session", true,
+	)
+	require.NoError(t, err)
+	require.True(t, admission.changed)
+	require.Equal(t, "old-coordinator", admission.previous)
+
+	// A second explicit start wins the visit while the first launch is still
+	// preparing. Its claim is newer than the admission being compensated.
+	require.NoError(t, svc.claimStepVisitCoordinatorForLaunch(
+		ctx, "t-compensation-stale", "step-implement", "later-coordinator", true,
+	))
+
+	require.NoError(t, svc.compensateStepVisitCoordinatorAdmission(ctx, admission))
+	_, owner, err := repo.GetStepVisitCoordinator(ctx, "t-compensation-stale", "step-implement")
+	require.NoError(t, err)
+	require.Equal(t, "later-coordinator", owner)
+}
+
+func TestClaimStepVisitCoordinatorForLaunchRejectsRunningCoordinator(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedClaimedStepVisit(t, repo, "t-running", "step-implement", "old-coordinator")
+	setCoordinatorSessionState(t, repo, "old-coordinator", models.TaskSessionStateRunning)
+	require.NoError(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID: "new-coordinator", TaskID: "t-running", State: models.TaskSessionStateCreated,
+		StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}))
+	svc := createTestService(repo, newMockStepGetter(), newMockTaskRepo())
+
+	err := svc.claimStepVisitCoordinatorForLaunch(ctx, "t-running", "step-implement", "new-coordinator", true)
+	require.ErrorContains(t, err, "active turn")
+	_, got, readErr := repo.GetStepVisitCoordinator(ctx, "t-running", "step-implement")
+	require.NoError(t, readErr)
+	require.Equal(t, "old-coordinator", got)
+}
+
+func TestClaimStepVisitCoordinatorForLaunchRejectsNonHumanTakeover(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedClaimedStepVisit(t, repo, "t-nonhuman", "step-implement", "old-coordinator")
+	setCoordinatorSessionState(t, repo, "old-coordinator", models.TaskSessionStateWaitingForInput)
+	require.NoError(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID: "new-coordinator", TaskID: "t-nonhuman", State: models.TaskSessionStateCreated,
+		StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}))
+	svc := createTestService(repo, newMockStepGetter(), newMockTaskRepo())
+
+	err := svc.claimStepVisitCoordinatorForLaunch(ctx, "t-nonhuman", "step-implement", "new-coordinator", false)
+	require.ErrorContains(t, err, "step visit coordinator is")
+}
+
+func TestClaimStepVisitCoordinatorForLaunchRejectsRunningSpawnedWorker(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedClaimedStepVisit(t, repo, "t-worker", "step-implement", "old-coordinator")
+	setCoordinatorSessionState(t, repo, "old-coordinator", models.TaskSessionStateWaitingForInput)
+	require.NoError(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID: "worker", TaskID: "t-worker", State: models.TaskSessionStateRunning,
+		Metadata: map[string]interface{}{
+			models.SessionMetaKeySpawnOrigin: map[string]interface{}{"session_id": "old-coordinator"},
+		},
+		StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}))
+	require.NoError(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID: "new-coordinator", TaskID: "t-worker", State: models.TaskSessionStateCreated,
+		StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}))
+	svc := createTestService(repo, newMockStepGetter(), newMockTaskRepo())
+
+	err := svc.claimStepVisitCoordinatorForLaunch(ctx, "t-worker", "step-implement", "new-coordinator", true)
+	require.ErrorContains(t, err, "active turn")
+	_, got, readErr := repo.GetStepVisitCoordinator(ctx, "t-worker", "step-implement")
+	require.NoError(t, readErr)
+	require.Equal(t, "old-coordinator", got)
+}
+
+func TestStartSessionForWorkflowStepFailsWhenCoordinatorClaimFails(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedSession(t, repo, "t-claim-failure", "s-claim-failure", "step-source")
+	session, err := repo.GetTaskSession(ctx, "s-claim-failure")
+	require.NoError(t, err)
+	session.State = models.TaskSessionStateWaitingForInput
+	require.NoError(t, repo.UpdateTaskSession(ctx, session))
+	stepGetter := newMockStepGetter()
+	stepGetter.steps["step-target"] = &wfmodels.WorkflowStep{ID: "step-target", WorkflowID: "wf1", AutoAdvanceRequiresSignal: true}
+	svc := createTestService(repo, stepGetter, newMockTaskRepo())
+	svc.repo = &failedStepVisitCoordinatorClaimRepo{Repository: repo, err: errors.New("injected claim failure")}
+
+	err = svc.StartSessionForWorkflowStep(ctx, "t-claim-failure", "s-claim-failure", "step-target")
+	require.ErrorContains(t, err, "injected claim failure")
+
+	task, taskErr := repo.GetTask(ctx, "t-claim-failure")
+	require.NoError(t, taskErr)
+	require.Equal(t, "step-target", task.WorkflowStepID)
+	stored, getErr := repo.GetTaskSession(ctx, "s-claim-failure")
+	require.NoError(t, getErr)
+	require.Equal(t, models.TaskSessionStateWaitingForInput, stored.State)
 }
 
 // taskEnvironmentFailureRepo injects an error after session creation but before

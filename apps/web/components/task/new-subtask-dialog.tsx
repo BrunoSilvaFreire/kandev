@@ -1,7 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import type { RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@kandev/ui/dialog";
 import { useAppStore } from "@/components/state-provider";
 import { useToast } from "@/components/toast-provider";
@@ -18,7 +17,6 @@ import {
 import { useSettingsData } from "@/hooks/domains/settings/use-settings-data";
 import { useRepositories } from "@/hooks/domains/workspace/use-repositories";
 import { useIsUtilityConfigured } from "@/hooks/use-is-utility-configured";
-import { useSummarizeSession, type SummarizeSessionResult } from "@/hooks/use-summarize-session";
 import { useTaskSessions } from "@/hooks/use-task-sessions";
 import type { ExecutorProfile, ExecutorType, Repository } from "@/lib/types/http";
 import type { AgentProfileOption } from "@/lib/state/slices";
@@ -28,11 +26,12 @@ import {
   useSubtaskFormState,
 } from "./new-subtask-form-state";
 import { PromptZone, SubtaskFormBody } from "./new-subtask-form-parts";
-import { applySummarizeSessionResult, type SummaryToastFn } from "./session-context-summary";
+import { sessionHandoffSourceId, useSessionHandoffDraft } from "./new-session-form-actions";
 import { useSubtaskPromptZone, useSubtaskSubmit } from "./use-subtask-submit";
 import type { KanbanState } from "@/lib/state/slices/kanban/types";
 import type { Message, TaskSession } from "@/lib/types/http";
 import { useTranslation } from "react-i18next";
+import { presentTaskSessions } from "./handoff-session-presentation";
 
 type NewSubtaskDialogProps = {
   open: boolean;
@@ -170,7 +169,6 @@ function useSubtaskDialogState(parentTaskId: string, parentSessions: TaskSession
 }
 
 function useSessionOptions(taskId: string) {
-  const { t } = useTranslation();
   const { sessions, loadSessions } = useTaskSessions(taskId);
   const agentProfiles = useAppStore((s) => s.agentProfiles.items);
   useEffect(() => {
@@ -178,16 +176,18 @@ function useSessionOptions(taskId: string) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return useMemo(() => {
-    const sorted = [...sessions].sort(
-      (a, b) => new Date(a.started_at).getTime() - new Date(b.started_at).getTime(),
-    );
-    return sorted.map((s, idx) => {
-      const profile = agentProfiles.find((p: { id: string }) => p.id === s.agent_profile_id);
+    return presentTaskSessions(sessions).map(({ session, ordinal, label }) => {
+      const profile = agentProfiles.find((p: { id: string }) => p.id === session.agent_profile_id);
       const parts = profile?.label.split(" \u2022 ");
-      const name = parts?.[1] || parts?.[0] || t("task:panelAgent");
-      return { id: s.id, label: name, index: idx + 1, agentName: profile?.agent_name };
+      const profileLabel = parts?.[1] || parts?.[0];
+      return {
+        id: session.id,
+        label: session.name?.trim() || profileLabel || label,
+        index: ordinal,
+        agentName: profile?.agent_name,
+      };
     });
-  }, [sessions, agentProfiles, t]);
+  }, [sessions, agentProfiles]);
 }
 
 function useExecutorProfiles(
@@ -255,29 +255,19 @@ function useSeedAgentProfileId(
 
 /**
  * Centralizes the Context selector's branching logic (Blank / Copy parent
- * prompt / Summarize session N) so the form component stays under the
+ * prompt / Handoff summary from session N) so the form component stays under the
  * complexity cap.
  */
 function useContextChangeHandler(opts: {
   setContextValue: (v: string) => void;
   setHasPrompt: (v: boolean) => void;
   promptRef: React.RefObject<HTMLTextAreaElement | null>;
-  promptValue: string;
   setPromptValue: (value: string) => void;
   initialPrompt: string | null;
-  summarize: (sessionId: string) => Promise<SummarizeSessionResult>;
-  toast: SummaryToastFn;
+  draftHandoff: (sessionId: string) => Promise<void>;
 }) {
-  const {
-    setContextValue,
-    setHasPrompt,
-    promptRef,
-    promptValue,
-    setPromptValue,
-    initialPrompt,
-    summarize,
-    toast,
-  } = opts;
+  const { setContextValue, setHasPrompt, promptRef, setPromptValue, initialPrompt, draftHandoff } =
+    opts;
   return useCallback(
     async (value: string) => {
       if (!value) return;
@@ -294,38 +284,11 @@ function useContextChangeHandler(opts: {
         return;
       }
       if (value.startsWith("summarize:")) {
-        const controlledPromptRef: RefObject<HTMLTextAreaElement | null> = {
-          current: promptRef.current
-            ? ({
-                get value() {
-                  return promptValue;
-                },
-                set value(value: string) {
-                  setPromptValue(value);
-                },
-              } as HTMLTextAreaElement)
-            : null,
-        };
-        const result = await summarize(value.slice("summarize:".length));
-        applySummarizeSessionResult({
-          result,
-          promptRef: controlledPromptRef,
-          setContextValue,
-          setHasPrompt,
-          toast,
-        });
+        // The handoff draft hook applies the composed prompt and reports errors.
+        await draftHandoff(value.slice("summarize:".length));
       }
     },
-    [
-      initialPrompt,
-      promptRef,
-      promptValue,
-      setContextValue,
-      setHasPrompt,
-      setPromptValue,
-      summarize,
-      toast,
-    ],
+    [initialPrompt, promptRef, setContextValue, setHasPrompt, setPromptValue, draftHandoff],
   );
 }
 
@@ -370,7 +333,6 @@ function NewSubtaskForm({
 }: SubtaskFormProps) {
   const { toast } = useToast();
   const isUtilityConfigured = useIsUtilityConfigured();
-  const { summarize, isSummarizing } = useSummarizeSession();
   const [isCreating, setIsCreating] = useState(false);
   const [title, setTitle] = useState(defaultTitle);
   const [hasPrompt, setHasPrompt] = useState(false);
@@ -403,26 +365,36 @@ function NewSubtaskForm({
     !fs.useRemote &&
     isLocalExecutor &&
     fs.repositories.length === 1;
+  const promptZoneTextAreaRef = useRef<HTMLTextAreaElement | null>(null);
+  const sessionHandoff = useSessionHandoffDraft({
+    applyPrompt: (value: string) => {
+      if (!promptZoneTextAreaRef.current) return false;
+      setPromptValue(value);
+      return true;
+    },
+    toast,
+    setContextValue,
+    setHasPrompt,
+  });
   const promptZone = useSubtaskPromptZone({
     parentTaskId,
     workspaceId,
     taskTitle: title,
-    inputDisabled: isCreating || isSummarizing,
+    inputDisabled: isCreating || sessionHandoff.isDrafting,
     contextValue,
     initialPrompt,
     promptValue,
     setPromptValue,
     setHasPrompt,
   });
+  promptZoneTextAreaRef.current = promptZone.promptRef.current;
   const handleContextChange = useContextChangeHandler({
     setContextValue,
     setHasPrompt,
     promptRef: promptZone.promptRef,
-    promptValue,
     setPromptValue,
     initialPrompt,
-    summarize,
-    toast,
+    draftHandoff: sessionHandoff.draftHandoff,
   });
   const { handleSubmit } = useSubtaskSubmit({
     fs,
@@ -465,11 +437,17 @@ function NewSubtaskForm({
     onContextChange: handleContextChange,
     hasInitialPrompt: !!initialPrompt,
     sessionOptions: isUtilityConfigured ? sessionOptions : [],
+    parentTaskId,
+    handoffSourceId: sessionHandoffSourceId(contextValue),
+    handoffOptions: sessionHandoff.handoffOptions,
+    onHandoffOptionsChange: sessionHandoff.updateHandoffOptions,
+    onHandoffRedraft: () => void sessionHandoff.redraft(),
+    handoffNeedsRedraft: sessionHandoff.needsRedraft,
     promptZoneProps: {
       ...promptZone,
       promptValue,
       isCreating,
-      isSummarizing,
+      isDrafting: sessionHandoff.isDrafting,
       isUtilityConfigured,
       onPromptChange: (value: string) => {
         setPromptValue(value);
@@ -480,7 +458,7 @@ function NewSubtaskForm({
       onSubmitShortcut: handleSubmit,
     },
     isCreating,
-    isSummarizing,
+    isDrafting: sessionHandoff.isDrafting,
     hasPrompt,
     onClose,
     onSubmit: handleSubmit,

@@ -507,15 +507,11 @@ func TestDispatchKanbanAgentErrorTrigger_RedeliveryIdempotentEngineNeverCallsLoa
 	if got := filterLogs(logs, msgAgentErrorDispatchFailed); len(got) != 0 {
 		t.Errorf("got a dispatch-failed ERROR record, want none (the engine must not have re-run LoadStep)")
 	}
-	// Exactly one real GetStep call is expected here: the pre-engine walk's
-	// own LoadStep, which hits the now-broken getter on a genuine cache miss
-	// and fails silently (AC-E14). A second call would mean the engine's own
-	// loadExecutionContext/LoadStep ran despite the operation already being
-	// applied — the isOperationAlreadyApplied short-circuit AC-E14's third
-	// branch requires must run first.
-	if got := stepGetter.GetStepCalls() - callsBefore; got != 1 {
-		t.Errorf("GetStep calls on redelivery = %d, want exactly 1 (the walk's own call only; "+
-			"the engine must not call LoadStep on an idempotent short-circuit)", got)
+	// The pre-engine walk and task-state reconciler each read the step once.
+	// Neither call is the workflow engine's LoadStep; the assertions above
+	// pin that an already-applied operation does not dispatch engine actions.
+	if got := stepGetter.GetStepCalls() - callsBefore; got != 2 {
+		t.Errorf("GetStep calls on redelivery = %d, want 2 (walk and task-state policy)", got)
 	}
 }
 

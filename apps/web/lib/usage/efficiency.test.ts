@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { UsageTotals } from "@/lib/api/domains/usage-api";
 import {
   CACHE_EXPIRY_MS,
+  HANDOFF_WARNING_LEAD_MS,
   HIGH_COST_SUBCENTS_THRESHOLD,
   LOW_HIT_RATIO_MIN_EVENTS,
   cacheStatus,
   estimatedExpiryAt,
+  handoffCacheWarning,
   hitRatio,
   usageFlags,
 } from "./efficiency";
@@ -145,5 +147,28 @@ describe("estimatedExpiryAt", () => {
 
   it("adds the expiry window to the newest usage event", () => {
     expect(estimatedExpiryAt(1_000)).toBe(1_000 + CACHE_EXPIRY_MS);
+  });
+});
+
+describe("handoffCacheWarning", () => {
+  const now = 10_000_000;
+  it("is none without usage events (unknown is never a warning)", () => {
+    expect(handoffCacheWarning({ lastUsageEventAt: null, eventCount: 0, now })).toBe("none");
+    expect(handoffCacheWarning({ lastUsageEventAt: now, eventCount: 0, now })).toBe("none");
+  });
+
+  it("is none before the warning lead", () => {
+    const last = now - (CACHE_EXPIRY_MS - HANDOFF_WARNING_LEAD_MS - 1);
+    expect(handoffCacheWarning({ lastUsageEventAt: last, eventCount: 1, now })).toBe("none");
+  });
+
+  it("is near within the warning lead before expiry", () => {
+    const last = now - (CACHE_EXPIRY_MS - HANDOFF_WARNING_LEAD_MS);
+    expect(handoffCacheWarning({ lastUsageEventAt: last, eventCount: 1, now })).toBe("near");
+  });
+
+  it("is cold once the cache has expired", () => {
+    const last = now - CACHE_EXPIRY_MS;
+    expect(handoffCacheWarning({ lastUsageEventAt: last, eventCount: 1, now })).toBe("cold");
   });
 });

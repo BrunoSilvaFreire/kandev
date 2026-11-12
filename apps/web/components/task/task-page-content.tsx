@@ -39,6 +39,10 @@ import { TaskPageInner } from "@/components/task/task-page-inner";
 import { surfaceCapabilities, type AppSurface } from "@/lib/surface/surface-capabilities";
 import { TaskRemovalBoundary } from "@/components/task/task-removal-boundary";
 import { GridSpinner } from "@/components/grid-spinner";
+import {
+  DocumentReferenceIntentHandler,
+  MessageReferenceIntentHandler,
+} from "./kandev-reference-intent-handlers";
 
 type TaskPageContentProps = {
   task: Task | null;
@@ -52,6 +56,10 @@ type TaskPageContentProps = {
   officeTaskHref?: string | null;
   surface?: AppSurface;
   panel?: string;
+  documentReferenceId?: string;
+  documentReferenceSessionId?: string;
+  messageReferenceId?: string;
+  messageReferenceSessionId?: string;
 };
 
 export function useWorkflowStepsMapped(workflowId: string | null | undefined) {
@@ -406,6 +414,8 @@ function TaskPageContentLive({
   officeTaskHref = null,
   surface = "task",
   panel,
+  documentReferenceId,
+  documentReferenceSessionId,
 }: TaskPageContentProps) {
   const [isMounted, setIsMounted] = useState(false);
   const [showDebugOverlay, setShowDebugOverlay] = useState(false);
@@ -460,31 +470,38 @@ function TaskPageContentLive({
   if (!task) return <TaskLoadErrorState />;
 
   return (
-    <TaskPageInner
-      task={task}
-      effectiveSessionId={effectiveSessionId ?? null}
-      repository={repository}
-      merged={merged}
-      resumption={resumption}
-      sessionPanel={sessionPanel}
-      agentctlStatus={agentctlStatus}
-      connectionStatus={connectionStatus}
-      workflowSteps={workflowSteps}
-      archivedValue={archivedValue}
-      isMobile={isMobile}
-      showDebugOverlay={showDebugOverlay}
-      onToggleDebugOverlay={() => setShowDebugOverlay((prev) => !prev)}
-      initialScripts={initialScripts}
-      initialTerminals={initialTerminals}
-      defaultLayouts={defaultLayouts}
-      initialLayout={initialLayout}
-      officeTaskHref={officeTaskHref}
-      ensureSession={ensureSession}
-      onTaskUnarchived={onTaskUnarchived}
-      taskCanvases={taskCanvasesState.canvases}
-      taskCanvasesStatus={taskCanvasesState.status}
-      surface={surface}
-    />
+    <>
+      <DocumentReferenceIntentHandler
+        task={task}
+        documentReferenceId={documentReferenceId}
+        documentReferenceSessionId={documentReferenceSessionId}
+      />
+      <TaskPageInner
+        task={task}
+        effectiveSessionId={effectiveSessionId ?? null}
+        repository={repository}
+        merged={merged}
+        resumption={resumption}
+        sessionPanel={sessionPanel}
+        agentctlStatus={agentctlStatus}
+        connectionStatus={connectionStatus}
+        workflowSteps={workflowSteps}
+        archivedValue={archivedValue}
+        isMobile={isMobile}
+        showDebugOverlay={showDebugOverlay}
+        onToggleDebugOverlay={() => setShowDebugOverlay((prev) => !prev)}
+        initialScripts={initialScripts}
+        initialTerminals={initialTerminals}
+        defaultLayouts={defaultLayouts}
+        initialLayout={initialLayout}
+        officeTaskHref={officeTaskHref}
+        ensureSession={ensureSession}
+        onTaskUnarchived={onTaskUnarchived}
+        taskCanvases={taskCanvasesState.canvases}
+        taskCanvasesStatus={taskCanvasesState.status}
+        surface={surface}
+      />
+    </>
   );
 }
 
@@ -492,8 +509,15 @@ export function TaskPageContent(props: TaskPageContentProps) {
   const taskId = props.taskId ?? props.task?.id ?? null;
 
   return (
-    <TaskRemovalBoundary taskId={taskId}>
-      <TaskPageContentLive {...props} />
-    </TaskRemovalBoundary>
+    <>
+      <TaskRemovalBoundary taskId={taskId}>
+        <TaskPageContentLive {...props} />
+      </TaskRemovalBoundary>
+      <MessageReferenceIntentHandler
+        taskId={taskId}
+        messageReferenceId={props.messageReferenceId}
+        messageReferenceSessionId={props.messageReferenceSessionId}
+      />
+    </>
   );
 }

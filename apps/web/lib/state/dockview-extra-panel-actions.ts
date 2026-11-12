@@ -9,6 +9,7 @@ import {
 } from "./dockview-panel-actions";
 import { buildTerminalPanelActions } from "./dockview-terminal-panel-actions";
 import {
+  COMPLETION_REQUIREMENTS_PANEL_ID,
   DOCUMENTS_PANEL_ID,
   TASK_HISTORY_PANEL_ID,
   USAGE_PANEL_ID,
@@ -195,6 +196,27 @@ function buildSidePanelActions(get: StoreGet) {
   };
 }
 
+/** Build the completion-requirements panel action (its own builder keeps the
+ *  side-panel builder within the function-length limit). */
+function buildCompletionRequirementsPanelActions(get: StoreGet) {
+  return {
+    addCompletionRequirementsPanel: (opts?: SidePanelOpts) => {
+      const { api, centerGroupId } = get();
+      if (!api) return;
+      addSidePanel(
+        api,
+        centerGroupId,
+        {
+          id: COMPLETION_REQUIREMENTS_PANEL_ID,
+          component: COMPLETION_REQUIREMENTS_PANEL_ID,
+          title: panelTitle(COMPLETION_REQUIREMENTS_PANEL_ID),
+        },
+        opts,
+      );
+    },
+  };
+}
+
 /**
  * Build the Documents/Review actions. The Review surface is the existing
  * `plan` singleton parameterized by `documentKey`: retarget it when open,
@@ -228,9 +250,11 @@ function buildDocumentsPanelActions(get: StoreGet) {
  */
 function buildTaskHistoryActions(get: StoreGet) {
   return {
-    openTaskHistory: (stepId?: string) => {
+    openTaskHistory: (stepIdOrOptions?: string | (SidePanelOpts & { stepId?: string })) => {
       const { api, centerGroupId } = get();
       if (!api) return;
+      const options = typeof stepIdOrOptions === "string" ? {} : (stepIdOrOptions ?? {});
+      const stepId = typeof stepIdOrOptions === "string" ? stepIdOrOptions : options.stepId;
       const params = stepId ? { stepId } : undefined;
       const existing = api.getPanel(TASK_HISTORY_PANEL_ID);
       if (existing) {
@@ -238,12 +262,17 @@ function buildTaskHistoryActions(get: StoreGet) {
         existing.api.setActive();
         return;
       }
-      addSidePanel(api, centerGroupId, {
-        id: TASK_HISTORY_PANEL_ID,
-        component: TASK_HISTORY_PANEL_ID,
-        title: panelTitle(TASK_HISTORY_PANEL_ID),
-        params,
-      });
+      addSidePanel(
+        api,
+        centerGroupId,
+        {
+          id: TASK_HISTORY_PANEL_ID,
+          component: TASK_HISTORY_PANEL_ID,
+          title: panelTitle(TASK_HISTORY_PANEL_ID),
+          params,
+        },
+        options,
+      );
     },
   };
 }
@@ -259,6 +288,7 @@ export function buildExtraPanelActions(set: StoreSet, get: StoreGet) {
     ...buildSidePanelActions(get),
     ...buildDocumentsPanelActions(get),
     ...buildTaskHistoryActions(get),
+    ...buildCompletionRequirementsPanelActions(get),
     ...buildReviewPanelActions(get),
     ...buildTerminalPanelActions(get),
   };

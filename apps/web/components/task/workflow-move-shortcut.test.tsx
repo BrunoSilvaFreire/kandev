@@ -3,6 +3,42 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@kandev/ui/tooltip";
 import { WorkflowMoveOptionsForm } from "./workflow-move-options";
 
+vi.mock("@/components/state-provider", () => ({
+  useAppStore: (selector: (state: { tasks: { activeTaskId: null } }) => unknown) =>
+    selector({ tasks: { activeTaskId: null } }),
+}));
+
+vi.mock("@/hooks/use-task-sessions", () => ({
+  useTaskSessions: () => ({ sessions: [] }),
+}));
+
+vi.mock("@kandev/ui/select", () => ({
+  Select: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  SelectTrigger: (props: Record<string, unknown>) => (
+    <button type="button" data-testid={props["data-testid"] as string} />
+  ),
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  SelectItem: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+}));
+
+vi.mock("@/components/task/handoff/handoff-options-fields", () => ({
+  HandoffInstructionsField: ({
+    value,
+    onChange,
+  }: {
+    value: string;
+    onChange: (next: string) => void;
+  }) => (
+    <textarea
+      data-testid="handoff-instructions"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  ),
+  HandoffOptionsFields: () => <div data-testid="handoff-options-fields" />,
+}));
+
 afterEach(cleanup);
 
 function setup(onSubmit = vi.fn().mockResolvedValue(false), isMoving = false) {
@@ -11,7 +47,7 @@ function setup(onSubmit = vi.fn().mockResolvedValue(false), isMoving = false) {
       <WorkflowMoveOptionsForm isMoving={isMoving} isTouchSurface={false} onSubmit={onSubmit} />
     </TooltipProvider>,
   );
-  const input = screen.getByTestId("workflow-move-instructions");
+  const input = screen.getByTestId("handoff-instructions");
   fireEvent.change(input, { target: { value: "  Check timeout\nKeep the context  " } });
   return { input, onSubmit };
 }
@@ -21,13 +57,11 @@ describe("move keyboard submission", () => {
   it.each(["metaKey", "ctrlKey"])("submits the full draft with %s+Enter", async (modifier) => {
     const { input, onSubmit } = setup();
     fireEvent.click(screen.getByTestId("workflow-move-reset-context"));
-    fireEvent.click(screen.getByTestId("workflow-move-skip-step-prompt"));
     fireEvent.keyDown(input, { key: "Enter", [modifier]: true });
     await act(async () => {});
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
       instructions: "Check timeout\nKeep the context",
       reset_context: true,
-      skip_step_prompt: true,
     });
   });
 

@@ -14,6 +14,12 @@ can continue the work without reading the original conversation.
 4. Include the previous agent's planned next steps only if it explicitly stated
    them. If it did not, write "Previous agent did not document planned next
    steps."
+5. The input has up to three headed parts: "## Source conversation",
+   "## Attached by user", and "## Discovery material". Facts taken from
+   "## Attached by user" belong only under "Attached context:"; facts taken
+   from "## Discovery material" belong only under "Discovered context:". Never
+   repeat those facts in the source sections.
+6. When a part is absent, or you use none of its facts, write "none".
 
 ## Output Format:
 Return ONLY the resume prompt text with these sections, no preamble:
@@ -23,3 +29,5 @@ Decisions made: bullet list of decisions stated in the conversation.
 Work completed: bullet list of concrete completed work (files, commits, tests).
 Current state: where things stand, including branch and last known commit.
 Next steps: the previous agent's explicitly stated next steps, or "unknown".
+Attached context: facts used from "## Attached by user", or "none".
+Discovered context: facts used from "## Discovery material", or "none".

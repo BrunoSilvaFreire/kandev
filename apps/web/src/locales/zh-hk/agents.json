@@ -420,5 +420,18 @@
   "watcherKindGithubIssue": "GitHub 議題",
   "watcherKindGithubReview": "GitHub PR 審查",
   "watcherKindJira": "Jira",
-  "watcherKindLinear": "Linear"
+  "watcherKindLinear": "Linear",
+  "dynamicCandidateBaseWeight": "基礎權重",
+  "dynamicCandidateBaseWeightHelp": "權重越高，該候選在符合條件的設定中佔比越大。取值範圍為 1 到 100。",
+  "dynamicCandidateBaseWeightInvalid": "基礎權重必須是 1 到 100 之間的整數。",
+  "dynamicSelectionLegacy": "舊版排序",
+  "dynamicSelectionLegacyHelp": "使用現有排序方式，根據偏好標籤、剩餘配額和提供方健康狀態進行排序。",
+  "dynamicSelectionOrdered": "設定順序",
+  "dynamicSelectionOrderedHelp": "按上方顯示的順序嘗試符合條件的候選項。",
+  "dynamicSelectionPreferencesIgnored": "此策略不會根據偏好標籤調整候選項順序。",
+  "dynamicSelectionRoundRobin": "輪詢",
+  "dynamicSelectionRoundRobinHelp": "每次路由提交後輪換起始候選項。",
+  "dynamicSelectionStrategy": "選擇策略",
+  "dynamicSelectionWeighted": "加權",
+  "dynamicSelectionWeightedHelp": "根據基礎權重和近期使用情況，從符合條件的候選項中進行選擇。"
 }

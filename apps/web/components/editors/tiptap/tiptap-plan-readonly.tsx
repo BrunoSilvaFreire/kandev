@@ -6,7 +6,6 @@ import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Highlight from "@tiptap/extension-highlight";
 import Underline from "@tiptap/extension-underline";
-import Link from "@tiptap/extension-link";
 import TaskList from "@tiptap/extension-task-list";
 import TaskItem from "@tiptap/extension-task-item";
 import { Table } from "@tiptap/extension-table";
@@ -17,6 +16,8 @@ import { Markdown } from "tiptap-markdown";
 import { common, createLowlight } from "lowlight";
 import { createCodeBlockWithMermaid } from "./tiptap-mermaid-extension";
 import { cn } from "@/lib/utils";
+import { useKandevReferenceClick } from "@/lib/kandev-links/use-kandev-reference-click";
+import { KandevReferenceLink } from "./kandev-reference-link";
 
 type Props = {
   /** Markdown source. The editor's tiptap-markdown extension parses it via
@@ -40,6 +41,7 @@ const lowlight = createLowlight(common);
  */
 export function PlanReadOnlyMarkdown({ content, className, testId }: Props) {
   const { resolvedTheme } = useTheme();
+  const handleReferenceClick = useKandevReferenceClick();
   const editor = useEditor({
     immediatelyRender: false,
     editable: false,
@@ -47,7 +49,10 @@ export function PlanReadOnlyMarkdown({ content, className, testId }: Props) {
       StarterKit.configure({ codeBlock: false }),
       createCodeBlockWithMermaid(lowlight),
       Markdown.configure({ html: true, transformPastedText: false, transformCopiedText: false }),
-      Link.configure({ openOnClick: false }),
+      KandevReferenceLink.configure({
+        openOnClick: false,
+        protocols: [{ scheme: "kandev", optionalSlashes: true }],
+      }),
       Highlight,
       Underline,
       TaskList,
@@ -73,6 +78,7 @@ export function PlanReadOnlyMarkdown({ content, className, testId }: Props) {
   return (
     <EditorContent
       editor={editor}
+      onClick={handleReferenceClick}
       data-testid={testId}
       className={cn(
         "tiptap-plan-wrapper markdown-body !h-auto",

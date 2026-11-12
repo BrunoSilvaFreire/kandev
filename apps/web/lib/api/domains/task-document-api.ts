@@ -3,6 +3,7 @@ import type {
   TaskDocumentCatalogGroup,
   TaskDocumentDetail,
   TaskDocumentRevision,
+  TaskDocumentReference,
 } from "@/lib/types/task-document";
 
 // i18n-exempt: diagnostic thrown to the caller, never rendered.
@@ -34,6 +35,21 @@ export async function getTaskDocument(taskId: string, key: string): Promise<Task
   }
   const response = await client.request("task.document.get", { task_id: taskId, key });
   return response as TaskDocumentDetail;
+}
+
+/** Resolve a reference only when the source session produced a persisted revision. */
+export async function resolveTaskDocumentReference(
+  taskId: string,
+  sessionId: string,
+  documentId: string,
+): Promise<TaskDocumentReference> {
+  const client = getWebSocketClient();
+  if (!client) throw new Error(WS_CLIENT_UNAVAILABLE);
+  return (await client.request("task.document.reference", {
+    task_id: taskId,
+    session_id: sessionId,
+    document_id: documentId,
+  })) as TaskDocumentReference;
 }
 
 export type DocumentRevisionPage = {

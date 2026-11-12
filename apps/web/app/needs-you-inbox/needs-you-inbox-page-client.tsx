@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { TabsContent } from "@kandev/ui/tabs";
 import { PageShell } from "@/components/page-shell";
@@ -21,11 +21,8 @@ import {
   selectFailedInboxTruncated,
 } from "@/lib/state/slices/failed-inbox/selectors";
 import type { NeedsYouInboxReadStatus } from "@/lib/state/slices/needs-you-inbox/types";
-import type { ClarificationInboxBundle } from "@/lib/types/clarification-inbox";
-import { NeedsYouInboxRow } from "@/components/needs-you-inbox/needs-you-inbox-row";
 import { NeedsYouInboxEmptyState } from "@/components/needs-you-inbox/needs-you-inbox-empty-state";
 import { NeedsYouInboxErrorState } from "@/components/needs-you-inbox/needs-you-inbox-error-state";
-import { NeedsYouInboxHiddenPanel } from "@/components/needs-you-inbox/needs-you-inbox-hidden-panel";
 import { InboxTabStrip } from "@/components/needs-you-inbox/inbox-tab-strip";
 import { TriageTabPanel } from "@/components/needs-you-inbox/triage-tab-panel";
 import { useInboxTriageNudge } from "@/hooks/domains/inbox-triage/use-inbox-triage";
@@ -45,7 +42,11 @@ import {
 import { InboxHistoryList } from "@/components/inbox-history/inbox-history-list";
 import { InboxHistoryEmptyState } from "@/components/inbox-history/inbox-history-empty-state";
 import { InboxHistoryErrorState } from "@/components/inbox-history/inbox-history-error-state";
-import { useLateClarificationMessage } from "@/hooks/use-late-clarification-message";
+import { useTriageView } from "@/hooks/domains/needs-you-inbox/use-triage-view";
+import { applyTriageView } from "@/lib/needs-you-inbox/triage-view";
+import { TriageList } from "@/components/needs-you-inbox/triage-list";
+import { TriageToolbar } from "@/components/needs-you-inbox/triage-toolbar";
+import { defaultTriageView } from "@/lib/needs-you-inbox/triage-view";
 
 type ViewMode = "error" | "loading" | "empty" | "list";
 
@@ -74,48 +75,6 @@ function resolveViewMode(
   return "list";
 }
 
-function NeedsYouInboxList({
-  bundles,
-  hasMore,
-  hiddenCount,
-  listRevision,
-}: {
-  bundles: readonly ClarificationInboxBundle[];
-  hasMore: boolean;
-  hiddenCount: number;
-  listRevision: number;
-}) {
-  const { t } = useTranslation();
-  return (
-    <>
-      <div className="overflow-hidden rounded-lg border border-border divide-y divide-border">
-        {bundles.map((bundle) => (
-          <NeedsYouInboxRowWithLateAnswer key={bundle.pending_id} bundle={bundle} />
-        ))}
-      </div>
-      {hasMore && (
-        <p className="text-xs text-muted-foreground" data-testid="needs-you-inbox-truncated">
-          {t("needsYouInbox:truncatedNotice")}
-        </p>
-      )}
-      {hiddenCount > 0 && (
-        <NeedsYouInboxHiddenPanel hiddenCount={hiddenCount} listRevision={listRevision} />
-      )}
-    </>
-  );
-}
-
-function NeedsYouInboxRowWithLateAnswer({ bundle }: { bundle: ClarificationInboxBundle }) {
-  const lateAnswer = useLateClarificationMessage(bundle.messages[0]);
-  return (
-    <NeedsYouInboxRow
-      bundle={bundle}
-      onLateAnswer={lateAnswer.send}
-      lateAnswerState={lateAnswer.state}
-    />
-  );
-}
-
 // "Needs you" is the tab strip's default-selected tab, and this content,
 // count and behavior are unchanged by the strip's presence.
 function NeedsYouInboxTabContent({ retry }: { retry: () => void }) {
@@ -128,7 +87,9 @@ function NeedsYouInboxTabContent({ retry }: { retry: () => void }) {
   const failedCount = useAppStore(selectFailedInboxCount);
   const failedCountKnown = useAppStore(selectFailedInboxCountIsKnown);
   const lastAppliedOk = useAppStore(selectNeedsYouInboxLastAppliedOk);
-  const hasActiveWorkspace = useAppStore((s) => s.workspaces.activeId !== null);
+  const workspaceId = useAppStore((s) => s.workspaces.activeId);
+  const hasActiveWorkspace = workspaceId !== null;
+  const { view, setView } = useTriageView(workspaceId);
 
   const viewMode = resolveViewMode(
     status,
@@ -137,6 +98,8 @@ function NeedsYouInboxTabContent({ retry }: { retry: () => void }) {
     lastAppliedOk,
     hasActiveWorkspace,
   );
+
+  const groups = useMemo(() => applyTriageView(bundles, view, Date.now()), [bundles, view]);
 
   return (
     <>
@@ -155,8 +118,11 @@ function NeedsYouInboxTabContent({ retry }: { retry: () => void }) {
         />
       )}
       {viewMode === "list" && (
-        <NeedsYouInboxList
+        <TriageList
           bundles={bundles}
+          groups={groups}
+          view={view}
+          setView={setView}
           hasMore={hasMore}
           hiddenCount={hiddenCount}
           listRevision={listRevision}
@@ -201,6 +167,16 @@ function InboxHistoryTabContent({ controller }: { controller: InboxHistoryContro
   return (
     <>
       {viewMode === "error" && <InboxHistoryErrorState onRetry={retry} />}
+      {viewMode !== "list" && (
+        <TriageToolbar
+          view={defaultTriageView()}
+          onChange={() => undefined}
+          tasks={[]}
+          sessionStates={[]}
+          limited={false}
+          scope="history"
+        />
+      )}
       {viewMode === "loading" && (
         <p className="text-sm text-muted-foreground" role="status" aria-live="polite">
           {t("common:loading")}

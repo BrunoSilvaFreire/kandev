@@ -773,6 +773,7 @@ func (s *Service) publishAgentTurnCompleteForTurn(ctx context.Context, payload *
 		"agent_text":          payload.Data.Text,
 		metaKeyAgentID:        payload.AgentID,
 		metaKeyAgentProfileID: payload.AgentProfileID,
+		"run_id":              payload.RunID,
 		"turn_id":             turnID,
 	}
 	event := bus.NewEvent(events.AgentTurnMessageSaved, "orchestrator", data)
@@ -2767,6 +2768,14 @@ func (s *Service) writeTaskReviewState(ctx context.Context, taskID, completedSes
 		s.logger.Debug("skipping REVIEW transition for archived task",
 			zap.String("task_id", taskID))
 		return
+	}
+	if s.workflowStepGetter != nil && dbTask != nil && dbTask.WorkflowStepID != "" {
+		if step, stepErr := s.workflowStepGetter.GetStep(ctx, dbTask.WorkflowStepID); stepErr == nil &&
+			step != nil && len(step.Events.OnHeartbeat) > 0 {
+			s.logger.Debug("keeping heartbeat task in progress after clean turn",
+				zap.String("task_id", taskID), zap.String("workflow_step_id", dbTask.WorkflowStepID))
+			return
+		}
 	}
 
 	ctx, releaseCeilingEntry := s.lockCeilingEntryAdmission(ctx, taskID)

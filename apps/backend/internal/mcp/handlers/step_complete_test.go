@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"expvar"
 	"strconv"
 	"sync"
@@ -18,6 +19,8 @@ import (
 	"github.com/kandev/kandev/internal/task/models"
 	sqliterepo "github.com/kandev/kandev/internal/task/repository/sqlite"
 	"github.com/kandev/kandev/internal/task/service"
+	workflowcontroller "github.com/kandev/kandev/internal/workflow/controller"
+	workflowmodels "github.com/kandev/kandev/internal/workflow/models"
 	v1 "github.com/kandev/kandev/pkg/api/v1"
 	ws "github.com/kandev/kandev/pkg/websocket"
 )
@@ -195,6 +198,148 @@ func TestHandleStepComplete_SessionDoesNotBelongToTask(t *testing.T) {
 	require.NoError(t, err)
 	assertWSError(t, resp, ws.ErrorCodeValidation)
 	assert.Empty(t, bus.events, "ownership rejection must not publish an event")
+}
+
+func TestHandleStepComplete_RejectsSiblingWorkerSignal(t *testing.T) {
+	ctx := context.Background()
+	svc, repo := newTestTaskService(t)
+	seedStepCompleteTarget(t, repo, "task-step-coordinator", "session-coordinator", "step-implement", models.TaskSessionStateRunning)
+	require.NoError(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID: "session-worker", TaskID: "task-step-coordinator", State: models.TaskSessionStateRunning,
+		StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}))
+	_, coordinatorID, err := repo.ClaimCurrentStepVisitCoordinator(ctx, "task-step-coordinator", "step-implement", "session-coordinator")
+	require.NoError(t, err)
+	require.Equal(t, "session-coordinator", coordinatorID)
+	bus := &mcpRecordingEventBus{}
+	h := newStepCompleteHandler(t, svc, repo, bus)
+
+	msg := makeWSMessage(t, ws.ActionMCPStepComplete, map[string]interface{}{
+		"task_id": "task-step-coordinator", "session_id": "session-worker", "summary": "worker must not advance the task",
+	})
+	resp, err := h.handleStepComplete(ctx, msg)
+	require.NoError(t, err)
+	assertWSError(t, resp, ws.ErrorCodeForbidden)
+	assert.Empty(t, bus.events)
+}
+
+type stepVisitCoordinatorReaderStub struct {
+	SessionRepository
+	visitID, coordinatorID string
+	err                    error
+}
+
+type stepCompleteSessionRepoStub struct{}
+
+func newStepCompleteSessionRepoStub() SessionRepository { return stepCompleteSessionRepoStub{} }
+
+func (stepCompleteSessionRepoStub) UpdateTaskSessionState(context.Context, string, models.TaskSessionState, string) error {
+	return nil
+}
+
+func (stepCompleteSessionRepoStub) GetTaskSession(context.Context, string) (*models.TaskSession, error) {
+	return nil, nil
+}
+
+func (stepCompleteSessionRepoStub) SetSessionMetadataKeyIfAbsentOrDifferentStep(context.Context, string, string, string, interface{}) (bool, error) {
+	return true, nil
+}
+
+func (r stepVisitCoordinatorReaderStub) GetStepVisitCoordinator(context.Context, string, string) (string, string, error) {
+	return r.visitID, r.coordinatorID, r.err
+}
+
+func TestAuthorizeWorkflowStepCoordinatorFailsClosed(t *testing.T) {
+	tests := []struct {
+		name string
+		repo SessionRepository
+	}{
+		{name: "missing reader", repo: newStepCompleteSessionRepoStub()},
+		{name: "empty coordinator", repo: stepVisitCoordinatorReaderStub{SessionRepository: newStepCompleteSessionRepoStub(), visitID: "visit-1"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &Handlers{sessionRepo: tt.repo}
+			err := h.authorizeWorkflowStepCoordinator(context.Background(), "task", "implement", "worker", true)
+			require.Error(t, err)
+		})
+	}
+
+	h := &Handlers{sessionRepo: stepVisitCoordinatorReaderStub{SessionRepository: newStepCompleteSessionRepoStub(), visitID: "visit-1", coordinatorID: "coordinator"}}
+	require.NoError(t, h.authorizeWorkflowStepCoordinator(context.Background(), "task", "implement", "coordinator", true))
+	require.Error(t, h.authorizeWorkflowStepCoordinator(context.Background(), "task", "implement", "worker", true))
+	require.NoError(t, h.authorizeWorkflowStepCoordinator(context.Background(), "task", "legacy", "worker", false))
+}
+
+func TestWorkflowStepRequiresCoordinatorFailsClosedOnReadFailures(t *testing.T) {
+	ctx := context.Background()
+	// A missing durable reader cannot establish a gated step's authority.
+	workflowCtrl := newGatedWorkflowController(t, "step")
+	h := &Handlers{workflowCtrl: workflowCtrl}
+	required, err := h.workflowStepRequiresCoordinator(ctx, "task", "step")
+	require.NoError(t, err)
+	require.True(t, required)
+	err = h.authorizeWorkflowStepCoordinator(ctx, "task", "step", "worker", required)
+	require.Error(t, err)
+
+	// A repository error while resolving an existing visit must not fall back
+	// to legacy single-session behavior.
+	h = &Handlers{sessionRepo: stepVisitCoordinatorReaderStub{
+		SessionRepository: newStepCompleteSessionRepoStub(), err: errors.New("database unavailable"),
+	}}
+	required, err = h.workflowStepRequiresCoordinator(ctx, "task", "step")
+	require.Error(t, err)
+	require.False(t, required)
+}
+
+func TestWorkflowStepRequiresCoordinatorUsesDurableClaimAndFailsClosedOnGatedClaim(t *testing.T) {
+	ctx := context.Background()
+	workflowCtrl := newGatedWorkflowController(t, "step")
+
+	// A signal-gated policy must require a claim even when the repository has
+	// no visit reader, and authority resolution then rejects that composition.
+	h := &Handlers{workflowCtrl: workflowCtrl, sessionRepo: newStepCompleteSessionRepoStub()}
+	required, err := h.workflowStepRequiresCoordinator(ctx, "task", "step")
+	require.NoError(t, err)
+	require.True(t, required)
+	require.Error(t, h.authorizeWorkflowStepCoordinator(ctx, "task", "step", "worker", required))
+
+	// If there is no workflow policy, a durable coordinator claim still makes
+	// the step coordinator-owned.
+	h = &Handlers{sessionRepo: stepVisitCoordinatorReaderStub{
+		SessionRepository: newStepCompleteSessionRepoStub(), visitID: "visit-1", coordinatorID: "coordinator",
+	}}
+	required, err = h.workflowStepRequiresCoordinator(ctx, "task", "legacy")
+	require.NoError(t, err)
+	require.True(t, required)
+	require.NoError(t, h.authorizeWorkflowStepCoordinator(ctx, "task", "legacy", "coordinator", required))
+}
+
+func TestWorkflowStepRequiresCoordinatorAllowsOnlyAbsentPolicyAsLegacy(t *testing.T) {
+	ctx := context.Background()
+	workflowCtrl := newGatedWorkflowController(t, "step")
+	h := &Handlers{workflowCtrl: workflowCtrl, sessionRepo: newStepCompleteSessionRepoStub()}
+
+	required, err := h.workflowStepRequiresCoordinator(ctx, "task", "step")
+	require.NoError(t, err)
+	require.True(t, required)
+
+	required, err = h.workflowStepRequiresCoordinator(ctx, "task", "absent-step")
+	require.NoError(t, err)
+	require.False(t, required)
+}
+
+func newGatedWorkflowController(t *testing.T, stepID string) *workflowcontroller.Controller {
+	t.Helper()
+	_, repo, controller, workflowRepository := newTestTaskServiceWithWorkflow(t)
+	ctx := context.Background()
+	require.NoError(t, repo.CreateWorkspace(ctx, &models.Workspace{ID: "workspace", Name: "Workspace"}))
+	workflow := &models.Workflow{ID: "workflow-coordinator", WorkspaceID: "workspace", Name: "Workflow"}
+	require.NoError(t, repo.CreateWorkflow(ctx, workflow))
+	require.NoError(t, workflowRepository.CreateStep(ctx, &workflowmodels.WorkflowStep{
+		ID: stepID, WorkflowID: workflow.ID, Name: "Implement", Position: 1, AutoAdvanceRequiresSignal: true,
+	}))
+	return controller
 }
 
 // TestHandleStepComplete_TerminalSessionRejected covers the
@@ -539,4 +684,68 @@ func TestHandleStepComplete_ConcurrentCallsClaimOneSignal(t *testing.T) {
 	require.True(t, ok, "the winning request must persist the completion signal")
 	assert.Equal(t, "step-1", signal.StepID)
 	assert.Contains(t, []string{"first concurrent signal", "second concurrent signal"}, signal.Summary)
+}
+
+func TestHandleStepComplete_CoordinatorWinsRaceAgainstWorker(t *testing.T) {
+	ctx := context.Background()
+	svc, repo := newTestTaskService(t)
+	seedStepCompleteTarget(t, repo, "task-coordinator-race", "session-race-coordinator", "step-implement", models.TaskSessionStateWaitingForInput)
+	require.NoError(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID: "session-race-worker", TaskID: "task-coordinator-race", State: models.TaskSessionStateWaitingForInput,
+		StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}))
+	_, coordinatorID, err := repo.ClaimCurrentStepVisitCoordinator(ctx, "task-coordinator-race", "step-implement", "session-race-coordinator")
+	require.NoError(t, err)
+	require.Equal(t, "session-race-coordinator", coordinatorID)
+	ready := make(chan struct{}, 2)
+	release := make(chan struct{})
+	gatedRepo := &stepCompleteSessionReadBarrier{Repository: repo, ready: ready, release: release}
+	eventBus := &concurrentStepCompleteEventBus{}
+	h := &Handlers{taskSvc: svc, sessionRepo: gatedRepo, eventBus: eventBus, logger: testLogger(t).WithFields()}
+	type result struct {
+		sessionID string
+		message   *ws.Message
+		err       error
+	}
+	results := make(chan result, 2)
+	for _, sessionID := range []string{"session-race-worker", "session-race-coordinator"} {
+		sessionID := sessionID
+		go func() {
+			msg := makeWSMessage(t, ws.ActionMCPStepComplete, map[string]interface{}{
+				"task_id": "task-coordinator-race", "session_id": sessionID, "summary": "complete step",
+			})
+			response, callErr := h.handleStepComplete(ctx, msg)
+			results <- result{sessionID: sessionID, message: response, err: callErr}
+		}()
+	}
+	<-ready
+	<-ready
+	close(release)
+	var coordinatorAccepted bool
+	for range 2 {
+		got := <-results
+		require.NoError(t, got.err)
+		if got.sessionID == "session-race-worker" {
+			assertWSError(t, got.message, ws.ErrorCodeForbidden)
+			continue
+		}
+		var payload map[string]interface{}
+		require.NoError(t, json.Unmarshal(got.message.Payload, &payload))
+		coordinatorAccepted = payload["accepted"] == true
+	}
+	require.True(t, coordinatorAccepted)
+	require.Equal(t, 1, eventBus.eventCount())
+}
+
+func TestCoordinatorConflictFailureIsUserActionableWithoutIncident(t *testing.T) {
+	failure := coordinatorConflictFailure(errors.New("only the coordinator session may signal or exit this workflow step"))
+	if failure.Code != "task_move_coordinator_conflict" {
+		t.Fatalf("code = %q, want task_move_coordinator_conflict", failure.Code)
+	}
+	if failure.Actionability != "user" || failure.IncidentID != "" {
+		t.Fatalf("actionability/incident = %q/%q, want user and no incident", failure.Actionability, failure.IncidentID)
+	}
+	if len(failure.Reasons) != 1 || failure.Reasons[0].Rule != "move.coordinator_conflict" {
+		t.Fatalf("reasons = %+v, want one move.coordinator_conflict", failure.Reasons)
+	}
 }

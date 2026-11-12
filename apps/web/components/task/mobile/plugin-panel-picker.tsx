@@ -3,6 +3,7 @@
 import { useTranslation } from "react-i18next";
 import {
   IconChartBar,
+  IconChecklist,
   IconFileDescription,
   IconLayoutGrid,
   IconTimeline,
@@ -23,6 +24,7 @@ type PluginPanelPickerProps = {
   showUsage?: boolean;
   showDocuments?: boolean;
   showTaskHistory?: boolean;
+  showCompletionRequirements?: boolean;
   taskCanvases?: Canvas[];
   onOpenCanvas?: (canvasId: string) => void;
   taskId?: string | null;
@@ -58,11 +60,13 @@ function CorePanelOptions({
   showUsage,
   showDocuments,
   showTaskHistory,
+  showCompletionRequirements,
   onSelect,
 }: {
   showUsage: boolean;
   showDocuments: boolean;
   showTaskHistory: boolean;
+  showCompletionRequirements: boolean;
   onSelect: (panel: MobileSessionPanel) => void;
 }) {
   const { t } = useTranslation();
@@ -92,6 +96,14 @@ function CorePanelOptions({
           onSelect={() => onSelect("task-history")}
         />
       )}
+      {showCompletionRequirements && (
+        <PickerOption
+          testId="mobile-completion-requirements-option"
+          icon={<IconChecklist className="h-5 w-5 shrink-0 text-muted-foreground" />}
+          label={t("task:panelCompletionRequirements")}
+          onSelect={() => onSelect("completion-requirements")}
+        />
+      )}
     </>
   );
 }
@@ -104,6 +116,7 @@ export function PluginPanelPicker({
   showUsage = false,
   showDocuments = false,
   showTaskHistory = false,
+  showCompletionRequirements = false,
   taskCanvases = [],
   onOpenCanvas,
   taskId = null,
@@ -150,6 +163,7 @@ export function PluginPanelPicker({
           showUsage={showUsage}
           showDocuments={showDocuments}
           showTaskHistory={showTaskHistory}
+          showCompletionRequirements={showCompletionRequirements}
           onSelect={(panel) => {
             onSelect(panel);
             onOpenChange(false);

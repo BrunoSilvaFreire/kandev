@@ -16,5 +16,8 @@
   "errorDescription": "加载此工作区中失败的任务时出错,系统将自动重试。",
   "truncatedNotice": "仅显示最先出现的失败任务,还有更多等待处理。",
   "reasonKindQuota": "已达到用量上限",
-  "reasonKindProviderUnavailable": "提供方不可用"
+  "reasonKindProviderUnavailable": "提供方不可用",
+  "searchLoadedPlaceholder": "搜索已加载的失败任务",
+  "loadedPageScope": "搜索范围为当前已加载的失败任务。",
+  "noMatches": "没有符合搜索条件的已加载失败任务。"
 }

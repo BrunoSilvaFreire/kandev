@@ -1,4 +1,8 @@
 import type { TaskState } from "@/lib/types/http";
+import type {
+  TaskStatusSummaryActiveError,
+  TaskStatusSummaryCompletionGate,
+} from "@/lib/types/task-status-summary";
 
 /**
  * Triage lane input: the minimal task shape the lane needs. Kept structural so
@@ -16,6 +20,14 @@ export type TriageTaskInput = {
    * suppress the nudge for the new one.
    */
   possible_question_turn_id?: string | null;
+  completion_gate?:
+    | (Pick<TaskStatusSummaryCompletionGate, "blocked" | "blocker_count"> &
+        Partial<Pick<TaskStatusSummaryCompletionGate, "revision">>)
+    | null;
+  active_error?:
+    | (Pick<TaskStatusSummaryActiveError, "scope" | "stamp"> &
+        Partial<Pick<TaskStatusSummaryActiveError, "session_id" | "occurred_at" | "preview">>)
+    | null;
   interrupted?: boolean | null;
   /** Legacy marker time; identifies an interruption with no typed episode. */
   interrupted_at?: string | null;
@@ -38,6 +50,8 @@ export type TriageBundleInput = {
 
 export type InboxTriageKind =
   | "clarification"
+  | "completion_gate"
+  | "session_failure"
   | "interrupted"
   | "stale_review"
   | "review"
@@ -47,6 +61,8 @@ export type InboxTriageKind =
 /** Why the row exists. Closed so every value has localized copy. */
 export type InboxTriageReason =
   | "clarification"
+  | "completion_gate"
+  | "session_failure"
   | "backend_restart"
   | "execution_lost"
   | "interrupted_unknown"
@@ -63,6 +79,10 @@ export type InboxTriageItem = {
   taskId: string;
   sessionId: string | null;
   title: string;
+  /** Open criteria count for completion_gate rows. */
+  count?: number;
+  /** Backend-bounded summary for a failed session, when available. */
+  reasonDetail?: string;
   /** When the incident began; never the task's last edit for Review rows. */
   since: string | null;
 };
@@ -79,11 +99,13 @@ export const STALE_REVIEW_MS = 24 * 60 * 60 * 1000;
 // because a finished turn already puts its task in Review.
 const KIND_RANK: Record<InboxTriageKind, number> = {
   clarification: 0,
-  interrupted: 1,
-  stale_review: 2,
-  possible_question: 3,
-  review: 4,
-  dependency: 5,
+  session_failure: 1,
+  completion_gate: 2,
+  interrupted: 3,
+  stale_review: 4,
+  possible_question: 5,
+  review: 6,
+  dependency: 7,
 };
 
 /**
@@ -92,6 +114,8 @@ const KIND_RANK: Record<InboxTriageKind, number> = {
  */
 export const NUDGE_KINDS: ReadonlySet<InboxTriageKind> = new Set([
   "clarification",
+  "session_failure",
+  "completion_gate",
   "interrupted",
   "stale_review",
   "possible_question",
@@ -112,6 +136,38 @@ function clarificationItem(bundle: TriageBundleInput): InboxTriageItem {
     sessionId,
     title: bundle.task_title,
     since: bundle.created_at ?? null,
+  };
+}
+
+function completionGateItem(task: TriageTaskInput): InboxTriageItem | null {
+  const gate = task.completion_gate;
+  const blockerCount = Math.max(0, gate?.blocker_count ?? 0);
+  if (!gate?.blocked || blockerCount === 0) return null;
+  const revision = gate.revision ?? 0;
+  return {
+    id: `completion_gate:${task.id}:${revision}`,
+    kind: "completion_gate",
+    reason: "completion_gate",
+    taskId: task.id,
+    sessionId: task.primary_session_id ?? null,
+    title: task.title,
+    count: blockerCount,
+    since: task.updated_at ?? null,
+  };
+}
+
+function sessionFailureItem(task: TriageTaskInput): InboxTriageItem | null {
+  const failure = task.active_error;
+  if (!failure || failure.scope !== "session" || !failure.session_id || !failure.stamp) return null;
+  return {
+    id: `session_failure:${task.id}:${failure.session_id}:${failure.stamp}`,
+    kind: "session_failure",
+    reason: "session_failure",
+    taskId: task.id,
+    sessionId: failure.session_id,
+    title: task.title,
+    reasonDetail: failure.preview ?? undefined,
+    since: failure.occurred_at ?? task.updated_at ?? null,
   };
 }
 
@@ -186,8 +242,9 @@ function compareIds(a: string, b: string): number {
 
 /**
  * Builds the ordered triage lane with one row per task, at its highest-ranked
- * kind: real clarifications, then interrupted work, stale reviews, advisory
- * possible-question hints, reviews, and dependency waits. Ties order
+ * kind: real clarifications, session failures, completion gates, then
+ * interrupted work, stale reviews, advisory possible-question hints, reviews,
+ * and dependency waits. Ties order
  * newest-first with the id as a stable final key.
  */
 export function buildInboxTriage(
@@ -207,6 +264,8 @@ export function buildInboxTriage(
 
   for (const bundle of bundles) consider(clarificationItem(bundle));
   for (const task of tasks) {
+    consider(sessionFailureItem(task));
+    consider(completionGateItem(task));
     consider(interruptedItem(task));
     consider(reviewItem(task, nowMs));
     consider(dependencyItem(task));

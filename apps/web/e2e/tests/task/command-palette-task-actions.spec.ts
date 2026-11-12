@@ -38,7 +38,7 @@ test("moves the current task from the keyboard and retains failed instructions",
     palette.getByRole("option").filter({ has: testPage.getByText("Verify", { exact: true }) }),
   ).toHaveAttribute("aria-selected", "true");
   await testPage.keyboard.press("Enter");
-  const input = testPage.getByTestId("workflow-move-instructions");
+  const input = testPage.getByTestId("handoff-instructions");
   await expect(input).toBeFocused();
   await input.fill(MOVE_INSTRUCTIONS);
   await testPage.screenshot({ path: "test-results/desktop-task-command-move.png" });
@@ -139,7 +139,7 @@ test("shows destination colors and moves immediately with the modified Enter sho
   const request = waitForMoveRequest(testPage, fixture.taskId);
   await testPage.keyboard.press("Control+Enter");
   expect((await request).postDataJSON()).toMatchObject({ workflow_step_id: fixture.targetStepId });
-  await expect(testPage.getByTestId("workflow-move-instructions")).toHaveCount(0);
+  await expect(testPage.getByTestId("handoff-instructions")).toHaveCount(0);
   await expect
     .poll(async () => (await apiClient.getTask(fixture.taskId)).workflow_step_id)
     .toBe(fixture.targetStepId);

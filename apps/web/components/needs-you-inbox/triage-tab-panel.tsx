@@ -6,6 +6,10 @@ import { Badge } from "@kandev/ui/badge";
 import Link from "@/components/routing/app-link";
 import { linkToTask } from "@/lib/links";
 import { formatRelativeTime } from "@/lib/i18n/formats";
+import { useMemo, useState } from "react";
+import { TriageToolbar } from "@/components/needs-you-inbox/triage-toolbar";
+import { defaultTriageView, type TriageView } from "@/lib/needs-you-inbox/triage-view";
+import { applyLoadedPageView } from "@/lib/needs-you-inbox/loaded-page-view";
 import {
   useInboxTriageNudge,
   type InboxTriageNudge,
@@ -18,6 +22,8 @@ import type {
 
 const KIND_LABEL_KEYS: Record<InboxTriageKind, string> = {
   clarification: "needsYouInbox:triageKindClarification",
+  completion_gate: "needsYouInbox:triageKindCompletionGate",
+  session_failure: "needsYouInbox:triageKindSessionFailure",
   interrupted: "needsYouInbox:triageKindInterrupted",
   stale_review: "needsYouInbox:triageKindStaleReview",
   review: "needsYouInbox:triageKindReview",
@@ -27,6 +33,8 @@ const KIND_LABEL_KEYS: Record<InboxTriageKind, string> = {
 
 const KIND_ACTION_KEYS: Record<InboxTriageKind, string> = {
   clarification: "needsYouInbox:triageActionAnswer",
+  completion_gate: "needsYouInbox:triageActionReview",
+  session_failure: "needsYouInbox:triageActionResume",
   interrupted: "needsYouInbox:triageActionResume",
   stale_review: "needsYouInbox:triageActionReview",
   review: "needsYouInbox:triageActionReview",
@@ -36,6 +44,8 @@ const KIND_ACTION_KEYS: Record<InboxTriageKind, string> = {
 
 const REASON_KEYS: Record<InboxTriageReason, string> = {
   clarification: "needsYouInbox:triageReasonClarification",
+  completion_gate: "needsYouInbox:triageReasonCompletionGate",
+  session_failure: "needsYouInbox:triageReasonSessionFailure",
   backend_restart: "needsYouInbox:triageReasonBackendRestart",
   execution_lost: "needsYouInbox:triageReasonExecutionLost",
   interrupted_unknown: "needsYouInbox:triageReasonInterruptedUnknown",
@@ -47,6 +57,8 @@ const REASON_KEYS: Record<InboxTriageReason, string> = {
 
 const KIND_BADGE_VARIANT: Record<InboxTriageKind, "default" | "secondary" | "outline"> = {
   clarification: "default",
+  completion_gate: "default",
+  session_failure: "default",
   interrupted: "default",
   stale_review: "outline",
   review: "outline",
@@ -87,17 +99,74 @@ function TriageRow({ item }: { item: InboxTriageItem }) {
 
 function TriageList({ items }: { items: readonly InboxTriageItem[] }) {
   const { t } = useTranslation();
+  const [view, setView] = useState<TriageView>(() => ({
+    ...defaultTriageView(),
+    sort: "priority",
+  }));
+  const tasks = useMemo(
+    () =>
+      [...new Map(items.map((item) => [item.taskId, item.title])).entries()].map(([id, title]) => ({
+        id,
+        title,
+      })),
+    [items],
+  );
+  const groups = useMemo(
+    () =>
+      applyLoadedPageView(
+        items.map((item) => ({
+          ...item,
+          task_id: item.taskId,
+          task_title: item.title,
+          created_at: item.since ?? undefined,
+        })),
+        view,
+        Date.now(),
+        (item) => `${item.title} ${item.reason} ${item.kind}`,
+      ),
+    [items, view],
+  );
+  const visibleCount = groups.reduce((count, group) => count + group.items.length, 0);
   return (
-    <div
-      className="overflow-hidden rounded-lg border border-border divide-y divide-border"
-      data-testid="inbox-triage-list"
-    >
-      {items.map((item) => (
-        <TriageRow key={item.id} item={item} />
-      ))}
+    <div className="space-y-3">
+      <TriageToolbar
+        scope="triage"
+        view={view}
+        onChange={setView}
+        tasks={tasks}
+        sessionStates={[]}
+        limited={false}
+      />
+      {visibleCount > 0 && (
+        <div
+          className="overflow-hidden rounded-lg border border-border divide-y divide-border"
+          data-testid="inbox-triage-list"
+        >
+          {groups.map((group) => (
+            <div key={group.key}>
+              {group.label && (
+                <h3 className="bg-muted/40 px-3 py-2 text-xs font-medium text-muted-foreground">
+                  {group.label}
+                </h3>
+              )}
+              {group.items.map((item) => (
+                <TriageRow key={item.id} item={item} />
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
       <p className="px-4 py-3 text-xs text-muted-foreground" data-testid="inbox-triage-caption">
         {t("needsYouInbox:triageCaption")}
       </p>
+      {visibleCount === 0 && (
+        <p
+          className="text-sm text-muted-foreground"
+          data-testid={items.length === 0 ? "inbox-triage-empty" : "inbox-triage-no-matches"}
+        >
+          {t(items.length === 0 ? "needsYouInbox:triageEmpty" : "needsYouInbox:triageNoMatches")}
+        </p>
+      )}
     </div>
   );
 }
@@ -108,21 +177,12 @@ function TriageList({ items }: { items: readonly InboxTriageItem[] }) {
  * surfaced identities so the in-app nudge fires once per new incident.
  */
 export function TriageTabPanel({ controller }: { controller?: InboxTriageNudge }) {
-  const { t } = useTranslation();
   const fallback = useInboxTriageNudge();
   const { items, acknowledgeAll } = controller ?? fallback;
 
   useEffect(() => {
     acknowledgeAll();
   }, [acknowledgeAll]);
-
-  if (items.length === 0) {
-    return (
-      <p className="text-sm text-muted-foreground" data-testid="inbox-triage-empty">
-        {t("needsYouInbox:triageEmpty")}
-      </p>
-    );
-  }
 
   return <TriageList items={items} />;
 }

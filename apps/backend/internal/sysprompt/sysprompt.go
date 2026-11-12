@@ -228,6 +228,8 @@ func KandevContext() string {
 		"task_title_section":               "",
 		"autopilot_section":                "",
 		"question_tool_section":            userQuestionSection,
+		"tool_index_section":               kandevToolIndexSection,
+		"tool_routing_section":             kandevToolRoutingSection,
 	})
 }
 
@@ -247,6 +249,37 @@ Use these tools only when the user explicitly asks for a Kandev canvas: create_c
 `
 
 const richOutputSection = `- show_rich_output_kandev: For a chart, graph, plot, file preview, KPI, or metrics request with data, call this now. Do not implement it as ASCII, SVG, HTML, or another app. Otherwise use prose or a small Markdown table. Get the schema and examples from tool discovery. Paths are workspace-relative; Kandev owns layout, axes, legends, and tooltips. Label series with units.
+`
+
+// kandevToolIndexSection lists every unconditional task-mode tool by exact MCP
+// name. Capability-gated tools (ask_user_question, request_approval,
+// step_complete, set_task_title, message_task, stop_task, cancel_step_worker)
+// stay in their own sections so restricted modes never advertise controls they
+// cannot call.
+//
+// Why a complete index: clients such as Claude resolve MCP tools by exact name
+// (ToolSearch `select:mcp__kandev__<name>`); there is no fuzzy Kandev search.
+// When a tool is missing from the prompt it is effectively undiscoverable, and
+// session evidence showed zero use for every tool that was never named.
+const kandevToolIndexSection = `TOOL INDEX (task mode; exact MCP names):
+Orient: get_task_health_kandev, get_task_plan_kandev, get_task_conversation_kandev, list_task_documents_kandev, get_task_document_kandev, list_task_sessions_kandev, list_task_transitions_kandev, list_related_tasks_kandev, list_tasks_kandev, list_workflows_kandev, list_workflow_steps_kandev, list_workspaces_kandev
+Plans/docs: create_task_plan_kandev, update_task_plan_kandev, edit_task_plan_kandev, get_task_plan_revision_kandev, list_task_plan_revisions_kandev, restore_task_plan_revision_kandev, delete_task_plan_kandev, write_task_document_kandev, publish_review_findings_kandev, show_walkthrough_kandev, get_walkthrough_kandev, delete_walkthrough_kandev
+Move/verify: move_task_kandev, bulk_task_operation_kandev, get_task_completion_gate_kandev, set_task_completion_criteria_kandev, manage_task_completion_criteria_kandev, verify_task_completion_criterion_kandev, enroll_task_plan_increments_kandev, record_plan_minor_approval_kandev
+Sessions: resume_session_with_handoff_kandev, get_session_resume_approval_kandev, spawn_session_kandev
+Board/admin: create_task_kandev, update_task_kandev, archive_task_kandev, delete_task_kandev, add_task_dependency_kandev, remove_task_dependency_kandev, add_branch_to_task_kandev, add_workspace_sources_kandev, update_repository_base_branch_kandev, list_repositories_kandev, get_agent_profile_utilization_kandev, list_pending_questions_kandev, get_diagnostic_bundle_kandev, show_rich_output_kandev
+`
+
+// kandevToolRoutingSection teaches the recovery paths that were repeatedly
+// missing from sessions: health-before-retry, transitions-before-move,
+// resume-with-handoff, prior-work search, board triage, and review publishing.
+const kandevToolRoutingSection = `ROUTING (before substituting shell or guessing):
+- Task state, a stalled session, or a failed move: get_task_health_kandev (sessions, cache, blockers, pending questions, last transition failure) + list_task_transitions_kandev. Never read kandev.db or call /api/v1/tasks from a task session.
+- Any move whose transition is not named in your step prompt: list_task_transitions_kandev first; preview with move_task_kandev dry_run=true. On task_move_stale, task_transition_unknown, or a blocked gate, re-read health + transitions and retry at most once.
+- Cold or stalled session: resume_session_with_handoff_kandev for your task or a direct child. Cross-task returns approval_required; poll get_session_resume_approval_kandev. Do not hand-write a summary as a substitute.
+- Find prior work: list_tasks_kandev with state/workflow_step_id/query filters + list_related_tasks_kandev; if the ` + "`agents`" + ` CLI is available, ` + "`agents search --source kandev`" + `.
+- Board triage: list_tasks_kandev(state=REVIEW) + get_task_health_kandev per task + list_pending_questions_kandev; move or archive batches with bulk_task_operation_kandev; check get_agent_profile_utilization_kandev before resuming.
+- Review: publish_review_findings_kandev for blockers/majors, plus the review document and show_walkthrough_kandev on PASS.
+- Charts, KPIs, or metrics: show_rich_output_kandev; do not hand-render ASCII, SVG, or HTML.
 `
 
 // stepCompleteSection is the description + instruction block for the
@@ -280,7 +313,9 @@ const coordinatorTaskControlSection = " Optional: session_id, delivery_mode. " +
 	"- stop_task_kandev: Halt all live sessions observed for a direct child, with no prompt and no replacement turn. " +
 	"Only the target task's direct parent may call it. Required params: task_id. " +
 	"A stopped session is CANCELLED and cannot be resumed, so message_task_kandev will not restart it: " +
-	"use spawn_session_kandev to put the task back to work."
+	"use spawn_session_kandev to put the task back to work.\n" +
+	"- cancel_step_worker_kandev: Cancel a same-task worker session that the current step coordinator spawned in the current visit. " +
+	"Required params: task_id, worker_session_id. Use it only for a worker this coordinator created, then reassign any incomplete increment."
 
 // taskTitleSection is included only for task sessions whose task metadata says
 // the provisional title still needs an agent-generated replacement. It ends in
@@ -367,6 +402,8 @@ func FormatKandevContextWithOptions(taskID, sessionID string, options KandevCont
 		"rich_output_section":              richOutputSection,
 		"autopilot_section":                autopilot,
 		"question_tool_section":            questionTool,
+		"tool_index_section":               kandevToolIndexSection,
+		"tool_routing_section":             kandevToolRoutingSection,
 	})
 }
 

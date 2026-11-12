@@ -79,6 +79,22 @@ type TaskActivityEventDTO struct {
 	Route            *TaskActivityRouteDTO            `json:"route,omitempty"`
 	DocumentRevision *TaskActivityDocumentRevisionDTO `json:"document_revision,omitempty"`
 	ReviewRun        *TaskActivityReviewRunDTO        `json:"review_run,omitempty"`
+	StepVisit        *TaskActivityStepVisitDTO        `json:"step_visit,omitempty"`
+	GateHistory      *TaskActivityGateHistoryDTO      `json:"gate_history,omitempty"`
+}
+
+type TaskActivityStepVisitDTO struct {
+	ID         string    `json:"id"`
+	StepID     string    `json:"step_id"`
+	Ordinal    int64     `json:"ordinal"`
+	Provenance string    `json:"provenance"`
+	EnteredAt  time.Time `json:"entered_at"`
+}
+type TaskActivityGateHistoryDTO struct {
+	Action    string `json:"action"`
+	ActorKind string `json:"actor_kind"`
+	Revision  int64  `json:"revision"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 // TaskActivityListResponse is one bounded activity page.
@@ -191,6 +207,12 @@ func TaskActivityEventFromModel(event *models.TaskActivityEvent) TaskActivityEve
 			CreatedAt:    event.ReviewRun.CreatedAt,
 			CompletedAt:  event.ReviewRun.CompletedAt,
 		}
+	}
+	if event.StepVisit != nil && event.StepVisit.EnteredAt != nil {
+		out.StepVisit = &TaskActivityStepVisitDTO{ID: event.StepVisit.ID, StepID: event.StepVisit.StepID, Ordinal: event.StepVisit.Ordinal, Provenance: event.StepVisit.Provenance, EnteredAt: *event.StepVisit.EnteredAt}
+	}
+	if event.GateHistory != nil {
+		out.GateHistory = &TaskActivityGateHistoryDTO{Action: event.GateHistory.Action, ActorKind: event.GateHistory.ActorKind, Revision: event.GateHistory.Revision, Reason: event.GateHistory.Reason}
 	}
 	return out
 }

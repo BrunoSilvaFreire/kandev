@@ -21,5 +21,8 @@
   "stepStartsNoAgent": "このタスクの現在ステップはエージェントを開始しない。",
   "truncatedNotice": "過去の質問はさらにある。",
   "loadMore": "履歴をさらに読み込む",
-  "loadMoreError": "履歴をさらに読み込めなかった。もう一度試して。"
+  "loadMoreError": "履歴をさらに読み込めなかった。もう一度試して。",
+  "searchLoadedPlaceholder": "読み込み済みの履歴を検索",
+  "loadedPageScope": "現在読み込まれている履歴が検索対象です。",
+  "noMatches": "検索に一致する読み込み済みの履歴はありません。"
 }

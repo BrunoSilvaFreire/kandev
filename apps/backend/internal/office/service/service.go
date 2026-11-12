@@ -77,6 +77,11 @@ type TaskStarterWithLaunchContextSession interface {
 		launch LaunchContext) (sessionID string, err error)
 }
 
+// PlainTaskRunLauncher starts a task-bound run through the task orchestrator.
+type PlainTaskRunLauncher interface {
+	LaunchPlainTaskRun(ctx context.Context, run *models.Run, taskID string) (sessionID string, err error)
+}
+
 // RunSessionLaunch is the durable identity returned by a run-owned runtime
 // launch. SessionID is the Office run-session ID, not a task_sessions row.
 type RunSessionLaunch struct {
@@ -440,7 +445,8 @@ type Service struct {
 	// routineRunSyncer closes out a heavy routine run when its linked
 	// task reaches a terminal step. Wired to the routines.RoutineService
 	// at startup; nil in tests that don't exercise routines.
-	routineRunSyncer RoutineRunSyncer
+	routineRunSyncer     RoutineRunSyncer
+	plainTaskRunLauncher PlainTaskRunLauncher
 
 	// pauseGate is the workspace-pause read used to block run queuing
 	// (QueueRun) and finalize processing terminally (see
@@ -470,6 +476,11 @@ type RoutineRunSyncer interface {
 // terminal step. Without this wired, a heavy routine's run stays in
 // task_created until routines.activeRunMaxAge lets a later fire through.
 func (s *Service) SetRoutineRunSyncer(r RoutineRunSyncer) { s.routineRunSyncer = r }
+
+// SetPlainTaskRunLauncher wires workspace-less task-profile run dispatch.
+func (s *Service) SetPlainTaskRunLauncher(launcher PlainTaskRunLauncher) {
+	s.plainTaskRunLauncher = launcher
+}
 
 // BudgetEvaluator is the surface the office service needs from the
 // costs feature for budget evaluation. Implemented by

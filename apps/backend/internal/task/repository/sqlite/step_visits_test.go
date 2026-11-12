@@ -69,6 +69,146 @@ func TestStepVisitsPersistReentryAndAssociateNewSession(t *testing.T) {
 	}
 }
 
+func TestStepVisitCoordinatorClaimIsWriteOnce(t *testing.T) {
+	repo := newStepTransitionsTestRepo(t)
+	ctx := context.Background()
+	task := createStepTransitionsTestTask(t, repo, "task-visit-coordinator", "wf-visit-coordinator", "step-implement")
+	for _, sessionID := range []string{"coordinator-a", "coordinator-b"} {
+		if err := repo.CreateTaskSession(ctx, &models.TaskSession{ID: sessionID, TaskID: task.ID}); err != nil {
+			t.Fatalf("create %s: %v", sessionID, err)
+		}
+	}
+	// The coordinator can be a profile session reused across workflow steps.
+	// Its visit association remains historical, but the trusted auto-start
+	// callback still binds it to the newly entered visit.
+	task.WorkflowStepID = "step-other"
+	if err := repo.UpdateTask(ctx, task); err != nil {
+		t.Fatalf("leave coordinator step: %v", err)
+	}
+	task.WorkflowStepID = "step-implement"
+	if err := repo.UpdateTask(ctx, task); err != nil {
+		t.Fatalf("re-enter coordinator step: %v", err)
+	}
+	firstVisit, first, err := repo.ClaimCurrentStepVisitCoordinator(ctx, task.ID, task.WorkflowStepID, "coordinator-a")
+	if err != nil {
+		t.Fatalf("first coordinator claim: %v", err)
+	}
+	secondVisit, second, err := repo.ClaimCurrentStepVisitCoordinator(ctx, task.ID, task.WorkflowStepID, "coordinator-b")
+	if err != nil {
+		t.Fatalf("second coordinator claim: %v", err)
+	}
+	if firstVisit == "" || firstVisit != secondVisit || first != "coordinator-a" || second != first {
+		t.Fatalf("coordinator claims = (%q, %q), then (%q, %q); want stable visit and coordinator-a", firstVisit, first, secondVisit, second)
+	}
+	if err := repo.initStepVisitsSchema(); err != nil {
+		t.Fatalf("replay visit migration after coordinator claim: %v", err)
+	}
+	visitAfterReplay, coordinatorAfterReplay, err := repo.GetStepVisitCoordinator(ctx, task.ID, task.WorkflowStepID)
+	if err != nil {
+		t.Fatalf("load coordinator after migration replay: %v", err)
+	}
+	if visitAfterReplay != firstVisit || coordinatorAfterReplay != first {
+		t.Fatalf("coordinator after migration replay = (%q, %q), want (%q, %q)", visitAfterReplay, coordinatorAfterReplay, firstVisit, first)
+	}
+}
+
+func TestRestoreStepVisitCoordinatorCompareAndSet(t *testing.T) {
+	repo := newStepTransitionsTestRepo(t)
+	ctx := context.Background()
+	task := createStepTransitionsTestTask(t, repo, "task-visit-coordinator-restore", "wf-restore", "step-implement")
+	for _, sessionID := range []string{"previous", "failed", "newer"} {
+		if err := repo.CreateTaskSession(ctx, &models.TaskSession{ID: sessionID, TaskID: task.ID}); err != nil {
+			t.Fatalf("create %s: %v", sessionID, err)
+		}
+	}
+	visitID, _, _, err := repo.GetCurrentStepVisitCoordinator(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repo.ClaimCurrentStepVisitCoordinator(ctx, task.ID, task.WorkflowStepID, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RestoreStepVisitCoordinator(ctx, task.ID, visitID, "failed", "previous"); err != nil {
+		t.Fatalf("restore prior coordinator: %v", err)
+	}
+	if err := repo.RestoreStepVisitCoordinator(ctx, task.ID, visitID, "failed", "previous"); err != nil {
+		t.Fatalf("duplicate restore should be a no-op: %v", err)
+	}
+	if _, err := repo.TransferStepVisitCoordinator(ctx, task.ID, visitID, "previous", "newer"); err != nil {
+		t.Fatalf("install newer coordinator: %v", err)
+	}
+	if err := repo.RestoreStepVisitCoordinator(ctx, task.ID, visitID, "failed", ""); err != nil {
+		t.Fatalf("stale restore should be a no-op: %v", err)
+	}
+	_, _, owner, err := repo.GetCurrentStepVisitCoordinator(ctx, task.ID)
+	if err != nil || owner != "newer" {
+		t.Fatalf("coordinator after stale restore = %q, err %v; want newer", owner, err)
+	}
+}
+
+func TestRestoreStepVisitCoordinatorDoesNotTouchRetiredVisit(t *testing.T) {
+	repo := newStepTransitionsTestRepo(t)
+	ctx := context.Background()
+	task := createStepTransitionsTestTask(t, repo, "task-visit-coordinator-retired", "wf-retired", "step-implement")
+	if err := repo.CreateTaskSession(ctx, &models.TaskSession{ID: "failed", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	oldVisit, _, _, err := repo.GetCurrentStepVisitCoordinator(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repo.ClaimCurrentStepVisitCoordinator(ctx, task.ID, task.WorkflowStepID, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	task.WorkflowStepID = "step-other"
+	if err := repo.UpdateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	task.WorkflowStepID = "step-implement"
+	if err := repo.UpdateTask(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RestoreStepVisitCoordinator(ctx, task.ID, oldVisit, "failed", ""); err != nil {
+		t.Fatalf("restore retired visit should be a no-op: %v", err)
+	}
+	newVisit, _, owner, err := repo.GetCurrentStepVisitCoordinator(ctx, task.ID)
+	if err != nil || newVisit == oldVisit || owner != "" {
+		t.Fatalf("current coordinator = (%q, %q), err %v; want new visit and empty owner", newVisit, owner, err)
+	}
+	var retiredOwner string
+	if err := repo.db.GetContext(ctx, &retiredOwner, repo.db.Rebind(
+		`SELECT coordinator_session_id FROM task_step_visits WHERE visit_id = ?`,
+	), oldVisit); err != nil {
+		t.Fatalf("read retired visit owner: %v", err)
+	}
+	if retiredOwner != "failed" {
+		t.Fatalf("retired visit owner = %q, want unchanged failed owner", retiredOwner)
+	}
+}
+
+func TestRestoreStepVisitCoordinatorToEmptyOwner(t *testing.T) {
+	repo := newStepTransitionsTestRepo(t)
+	ctx := context.Background()
+	task := createStepTransitionsTestTask(t, repo, "task-visit-coordinator-empty-restore", "wf-empty-restore", "step-implement")
+	if err := repo.CreateTaskSession(ctx, &models.TaskSession{ID: "failed", TaskID: task.ID}); err != nil {
+		t.Fatal(err)
+	}
+	visitID, _, _, err := repo.GetCurrentStepVisitCoordinator(ctx, task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repo.ClaimCurrentStepVisitCoordinator(ctx, task.ID, task.WorkflowStepID, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.RestoreStepVisitCoordinator(context.WithoutCancel(ctx), task.ID, visitID, "failed", ""); err != nil {
+		t.Fatalf("restore empty coordinator: %v", err)
+	}
+	_, _, owner, err := repo.GetCurrentStepVisitCoordinator(ctx, task.ID)
+	if err != nil || owner != "" {
+		t.Fatalf("coordinator after empty restore = %q, err %v; want empty", owner, err)
+	}
+}
+
 func TestStepVisitMigrationCreatesActivationBaselineWithoutLedgerOrLegacyAssociation(t *testing.T) {
 	repo := newStepTransitionsTestRepo(t)
 	ctx := context.Background()

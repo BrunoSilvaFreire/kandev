@@ -91,6 +91,64 @@ describe("moveTask completion override", () => {
   });
 });
 
+describe("moveTask entry handoff", () => {
+  const HANDOFF_TASK_ID = "task-1";
+  const HANDOFF_STEP_ID = "step-verify";
+
+  function mockMoveResponse() {
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ task: { id: HANDOFF_TASK_ID } }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+  }
+
+  it("keeps the explicit attached/discovery wire shape for an empty handoff", async () => {
+    mockMoveResponse();
+
+    await moveTask(
+      HANDOFF_TASK_ID,
+      {
+        workflow_id: WORKFLOW_ID,
+        workflow_step_id: HANDOFF_STEP_ID,
+        entry_options: { handoff: { attached_session_ids: [], discovery: "none" } },
+      },
+      { baseUrl: API_BASE_URL },
+    );
+
+    const [, init] = fetchSpy.mock.calls[0];
+    expect(JSON.parse(String(init?.body))).toEqual({
+      workflow_id: WORKFLOW_ID,
+      workflow_step_id: HANDOFF_STEP_ID,
+      entry_options: { handoff: { attached_session_ids: [], discovery: "none" } },
+    });
+  });
+
+  it("drops blank attachment ids but keeps the handoff present", async () => {
+    mockMoveResponse();
+
+    await moveTask(
+      HANDOFF_TASK_ID,
+      {
+        workflow_id: WORKFLOW_ID,
+        workflow_step_id: HANDOFF_STEP_ID,
+        entry_options: {
+          handoff: { attached_session_ids: ["session-1", "  "], discovery: "task" },
+        },
+      },
+      { baseUrl: API_BASE_URL },
+    );
+
+    const [, init] = fetchSpy.mock.calls[0];
+    expect(JSON.parse(String(init?.body))).toEqual({
+      workflow_id: WORKFLOW_ID,
+      workflow_step_id: HANDOFF_STEP_ID,
+      entry_options: { handoff: { attached_session_ids: ["session-1"], discovery: "task" } },
+    });
+  });
+});
+
 describe("getTaskDeletePreflight", () => {
   it("posts the exact scope and bypasses caches", async () => {
     fetchSpy.mockResolvedValueOnce(
@@ -468,6 +526,40 @@ describe("moveTask", () => {
           skip_step_prompt: true,
           instructions: "Start the verification pass.",
         },
+      }),
+    );
+  });
+
+  it("hoists the coordinator takeover out of entry options", async () => {
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ task: { id: "task-1" }, workflow_step: { id: workflowStepId } }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      ),
+    );
+
+    await moveTask(
+      "task-1",
+      {
+        workflow_id: workflowId,
+        workflow_step_id: workflowStepId,
+        position: 0,
+        entry_options: { override_coordinator: true, instructions: "take over" },
+      },
+      { baseUrl: API_BASE_URL },
+    );
+
+    const [, init] = fetchSpy.mock.calls[0];
+    expect(init?.body).toBe(
+      JSON.stringify({
+        workflow_id: workflowId,
+        workflow_step_id: workflowStepId,
+        position: 0,
+        entry_options: { instructions: "take over" },
+        override_coordinator: true,
       }),
     );
   });

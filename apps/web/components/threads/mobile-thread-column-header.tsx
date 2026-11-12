@@ -8,6 +8,7 @@ import type { ThreadStatus } from "@/lib/threads/thread-session-status";
 import type { TaskSession } from "@/lib/types/http";
 import { ThreadSessionStatusIcon, ThreadSessionSwitcher } from "./thread-session-switcher";
 import { ThreadTaskMenuButton } from "./thread-task-actions";
+import { taskAuxClickProps } from "@/lib/routing/task-aux-click";
 
 export type MobileThreadNavigation = {
   onChoose: () => void;
@@ -56,6 +57,7 @@ export function MobileThreadColumnHeader({
           className="h-11 w-11 shrink-0 cursor-pointer"
           aria-label={t("threads:openTask")}
           onClick={() => onOpenTask(thread.taskId)}
+          {...taskAuxClickProps(thread.taskId)}
         >
           <IconArrowsMaximize className="h-4 w-4" />
         </Button>

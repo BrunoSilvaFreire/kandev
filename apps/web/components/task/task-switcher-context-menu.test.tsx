@@ -18,7 +18,7 @@ const STEP_ID = "step-1";
 const SEPARATOR_SLOT = "context-menu-separator";
 const MOVE_TO_TEST_ID = "task-context-move-to";
 const STEP_2_TEST_ID = "task-context-step-step-2";
-const INSTRUCTIONS_TEST_ID = "workflow-move-instructions";
+const INSTRUCTIONS_TEST_ID = "handoff-instructions";
 const workflowMoveMock = vi.hoisted(() => ({
   move: vi.fn(),
   isMoving: false,
@@ -509,7 +509,7 @@ describe("TaskItemWithContextMenu — single-task move options", () => {
     fireEvent.pointerMove(await screen.findByTestId(STEP_2_TEST_ID), {
       pointerType: "mouse",
     });
-    expect(await screen.findByTestId("workflow-move-skip-step-prompt")).toBeTruthy();
+    expect(await screen.findByTestId("workflow-move-auto-start")).toBeTruthy();
     expect(screen.getByTestId(INSTRUCTIONS_TEST_ID)).toBeTruthy();
     expect(screen.getByTestId("workflow-move-submit")).toBeTruthy();
     expect(screen.queryByTestId("task-context-step-options-step-2")).toBeNull();

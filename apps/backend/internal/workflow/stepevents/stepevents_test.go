@@ -140,9 +140,15 @@ func TestPayloadCoversEveryModelField(t *testing.T) {
 		if !field.IsExported() {
 			continue
 		}
-		exported++
 		key := strings.Split(field.Tag.Get("json"), ",")[0]
-		if key == "" || key == "-" {
+		// A field tagged `json:"-"` is deliberately transient (one-shot entry
+		// routing) and is never part of the wire payload, so it is neither a
+		// required key nor counted in the key total.
+		if key == "-" {
+			continue
+		}
+		exported++
+		if key == "" {
 			t.Fatalf("field %s has no usable json tag", field.Name)
 		}
 		if _, ok := got[key]; !ok {

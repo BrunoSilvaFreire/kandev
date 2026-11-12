@@ -19,6 +19,46 @@ function episode(id: string, reason = "backend_restart", session = "s1") {
   return { episode_id: id, reason, session_id: session };
 }
 
+describe("completion and session failure triage", () => {
+  it("surfaces open criteria and unresolved session failures with stable identities", () => {
+    const items = buildInboxTriage(
+      [
+        task({ id: "gate", completion_gate: { blocked: true, blocker_count: 2, revision: 7 } }),
+        task({
+          id: "failed",
+          active_error: { scope: "session", session_id: "s9", stamp: "err-1", occurred_at: OLD },
+        }),
+        task({
+          id: "clear",
+          active_error: { scope: "session", session_id: "s10", stamp: "err-2" },
+        }),
+        task({ id: "task-error", active_error: { scope: "task", stamp: "err-3" } }),
+        task({
+          id: "open-gate",
+          completion_gate: { blocked: false, blocker_count: 0, revision: 8 },
+        }),
+      ],
+      [],
+      NOW,
+    );
+    const gate = items.find((item) => item.kind === "completion_gate");
+    const failure = items.find(
+      (item) => item.kind === "session_failure" && item.sessionId === "s9",
+    );
+    expect(gate).toMatchObject({
+      kind: "completion_gate",
+      reason: "completion_gate",
+      id: "completion_gate:gate:7",
+      count: 2,
+    });
+    expect(failure).toMatchObject({
+      kind: "session_failure",
+      reason: "session_failure",
+      sessionId: "s9",
+    });
+  });
+});
+
 describe("buildInboxTriage", () => {
   it("ranks every kind in a deterministic order", () => {
     const tasks: TriageTaskInput[] = [
@@ -27,12 +67,19 @@ describe("buildInboxTriage", () => {
       task({ id: "review", state: "REVIEW", review_entered_at: FRESH }),
       task({ id: "stale", state: "REVIEW", review_entered_at: OLD }),
       task({ id: "lost", interrupted: true, interruption: episode("e1") }),
+      task({ id: "gate", completion_gate: { blocked: true, blocker_count: 2, revision: 4 } }),
+      task({
+        id: "failed",
+        active_error: { scope: "session", session_id: "s9", stamp: "err-1", occurred_at: OLD },
+      }),
     ];
     const bundles: TriageBundleInput[] = [
       { task_id: "clar", session_id: "s", task_title: "Clarification" },
     ];
     expect(buildInboxTriage(tasks, bundles, NOW).map((i) => i.kind)).toEqual([
       "clarification",
+      "session_failure",
+      "completion_gate",
       "interrupted",
       "stale_review",
       "possible_question",
@@ -57,7 +104,27 @@ describe("buildInboxTriage", () => {
     expect(items).toHaveLength(1);
     expect(items[0].kind).toBe("clarification");
   });
+});
 
+describe("clarification priority", () => {
+  it("keeps a structured clarification ahead of a gate or failed session", () => {
+    const items = buildInboxTriage(
+      [
+        task({
+          id: "t1",
+          completion_gate: { blocked: true, blocker_count: 1 },
+          active_error: { scope: "session", session_id: "s1", stamp: "e1" },
+        }),
+      ],
+      [{ task_id: "t1", session_id: "s2", task_title: "Needs answer" }],
+      NOW,
+    );
+    expect(items).toHaveLength(1);
+    expect(items[0].kind).toBe("clarification");
+  });
+});
+
+describe("interruption triage", () => {
   it("presents an interrupted Review task as resumable work, never a stale review", () => {
     const items = buildInboxTriage(
       [

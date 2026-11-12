@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@kandev/ui/tooltip";
 import { StateProvider } from "@/components/state-provider";
 import { pluginRegistry } from "@/lib/plugins/registry";
@@ -353,5 +353,20 @@ describe("TasksListView row — task-row-metadata slot", () => {
     renderWithWorkspace(false);
     expect(screen.queryByTestId(METADATA_TEST_ID)).toBeNull();
     expect(screen.queryByTestId("task-row-metadata")).toBeNull();
+  });
+});
+
+describe("TasksListView row — middle click", () => {
+  it("opens the task page in a new tab", () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    renderList(makeTask({}));
+
+    fireEvent(
+      screen.getByTestId("tasks-list-row"),
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    );
+
+    expect(open).toHaveBeenCalledWith("/t/task-1", "_blank", "noopener,noreferrer");
+    open.mockRestore();
   });
 });

@@ -28,6 +28,7 @@ export const RENDERABLE_COMPONENT_NAMES = [
   "usage",
   "documents",
   "task-history",
+  "completion-requirements",
   "pr-detail",
   "mr-detail",
   "review-detail",

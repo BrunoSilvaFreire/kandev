@@ -21,5 +21,8 @@
   "stepStartsNoAgent": "A etapa atual desta tarefa não iniciará um agente.",
   "truncatedNotice": "Há mais perguntas históricas disponíveis.",
   "loadMore": "Carregar mais histórico",
-  "loadMoreError": "Não foi possível carregar mais histórico. Tente novamente."
+  "loadMoreError": "Não foi possível carregar mais histórico. Tente novamente.",
+  "searchLoadedPlaceholder": "Pesquisar histórico carregado",
+  "loadedPageScope": "A pesquisa aplica-se ao histórico carregado.",
+  "noMatches": "Nenhuma entrada do histórico carregado corresponde à pesquisa."
 }

@@ -21,5 +21,8 @@
   "stepStartsNoAgent": "이 작업의 현재 단계는 에이전트를 시작하지 않습니다.",
   "truncatedNotice": "더 많은 과거 질문이 있습니다.",
   "loadMore": "기록 더 불러오기",
-  "loadMoreError": "기록을 더 불러오지 못했습니다. 다시 시도하세요."
+  "loadMoreError": "기록을 더 불러오지 못했습니다. 다시 시도하세요.",
+  "searchLoadedPlaceholder": "불러온 기록 검색",
+  "loadedPageScope": "현재 불러온 기록에 검색이 적용됩니다.",
+  "noMatches": "검색과 일치하는 불러온 기록이 없습니다."
 }

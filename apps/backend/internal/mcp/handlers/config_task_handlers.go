@@ -38,7 +38,11 @@ type moveTaskRequest struct {
 	Position        int                        `json:"position"`
 	Prompt          string                     `json:"prompt"`
 	SenderSessionID string                     `json:"sender_session_id"`
+	SenderTaskID    string                     `json:"sender_task_id"`
 	EntryOptions    *workflowmove.EntryOptions `json:"entry_options,omitempty"`
+	// DryRun asks the handler to run every pre-move check and report the
+	// disposition without applying the move or deferring it.
+	DryRun bool `json:"dry_run,omitempty"`
 }
 
 const (
@@ -90,6 +94,23 @@ func (h *Handlers) handleMoveTask(ctx context.Context, msg *ws.Message) (*ws.Mes
 		return h.moveTaskFailure(ctx, msg, req.TaskID, ws.ErrorCodeValidation,
 			"workflow_step_id is required", nil)
 	}
+	if req.SenderSessionID != "" && req.SenderTaskID == req.TaskID && h.taskSvc != nil {
+		currentTask, taskErr := h.taskSvc.GetTask(ctx, req.TaskID)
+		if taskErr != nil || currentTask == nil {
+			return h.moveTaskFailure(ctx, msg, req.TaskID, ws.ErrorCodeInternalError, "failed to load task for coordinator authorization", nil)
+		}
+		if currentTask.WorkflowID != req.WorkflowID || currentTask.WorkflowStepID != req.WorkflowStepID {
+			required, checkErr := h.workflowStepRequiresCoordinator(ctx, req.TaskID, currentTask.WorkflowStepID)
+			if checkErr != nil {
+				return h.moveTaskFailure(ctx, msg, req.TaskID, ws.ErrorCodeInternalError, checkErr.Error(), nil)
+			}
+			if err := h.authorizeWorkflowStepCoordinator(ctx, req.TaskID, currentTask.WorkflowStepID, req.SenderSessionID, required); err != nil {
+				cause := transitionfailure.RuleObserved(
+					transitionfailure.RuleCoordinatorConflict, err.Error(), err.Error())
+				return h.moveTaskFailure(ctx, msg, req.TaskID, ws.ErrorCodeForbidden, err.Error(), cause)
+			}
+		}
+	}
 
 	// Fold the legacy top-level prompt into entry_options.instructions and trim
 	// all fields. Supplying both a legacy prompt and a nested instructions value
@@ -105,6 +126,9 @@ func (h *Handlers) handleMoveTask(ctx context.Context, msg *ws.Message) (*ws.Mes
 	}
 	req.EntryOptions = entryOptions
 	req.Prompt = ""
+	if req.DryRun {
+		return h.dryRunMoveTask(ctx, msg, req)
+	}
 	if response, handled, err := h.completeSameStepMove(ctx, msg, req); handled || err != nil {
 		return response, err
 	}
@@ -174,11 +198,25 @@ func (h *Handlers) completeSameStepMove(ctx context.Context, msg *ws.Message, re
 }
 
 func (h *Handlers) validateSameStepMove(ctx context.Context, req moveTaskRequest, task *models.Task) (string, string) {
+	return h.validateMoveTargetAndScope(ctx, req, task, workflowmove.MoveChangePositionOnly)
+}
+
+// validateMoveTargetAndScope runs the checks both a real move and a dry run
+// need before any state changes: task-write scope, archived state, target
+// workflow/step existence and workspace, and entry-option validity for the
+// classified change. change is MoveChangePositionOnly for a current-step move
+// and MoveChangeStep for a real step change.
+func (h *Handlers) validateMoveTargetAndScope(
+	ctx context.Context,
+	req moveTaskRequest,
+	task *models.Task,
+	change workflowmove.MoveChange,
+) (string, string) {
 	if err := h.taskSvc.AuthorizeWorkspaceScope(ctx, task.WorkspaceID, authz.ScopeTaskWrite); err != nil {
 		if service.IsForbidden(err) {
 			return ws.ErrorCodeForbidden, "task is not writable"
 		}
-		h.logger.Error("move_task: failed to authorize task for same-step completion",
+		h.logger.Error("move_task: failed to authorize task for move",
 			zap.String("task_id", req.TaskID), zap.Error(err))
 		return ws.ErrorCodeInternalError, "failed to authorize task for move"
 	}
@@ -188,7 +226,7 @@ func (h *Handlers) validateSameStepMove(ctx context.Context, req moveTaskRequest
 	if code, message := h.validateSameStepMoveTargets(ctx, req, task); code != "" {
 		return code, message
 	}
-	if err := workflowmove.ValidateEntryOptions(req.EntryOptions, workflowmove.MoveChangePositionOnly); err != nil {
+	if err := workflowmove.ValidateEntryOptions(req.EntryOptions, change); err != nil {
 		return ws.ErrorCodeValidation, err.Error()
 	}
 	return "", ""
@@ -598,27 +636,8 @@ func (h *Handlers) taskCompletionGateBlockedMoveResponse(
 	if h.taskSvc != nil {
 		gate, err := h.taskSvc.GetTaskCompletionGate(ctx, req.TaskID)
 		if err == nil && gate != nil {
-			blockersList := make([]map[string]interface{}, 0, len(gate.Blockers))
-			for _, b := range gate.Blockers {
-				blockersList = append(blockersList, map[string]interface{}{
-					"criterion_id": b.CriterionID,
-					"reason":       b.Reason,
-				})
-			}
-			details["blockers"] = blockersList
-
-			unverifiedList := make([]map[string]interface{}, 0)
-			for _, c := range gate.Criteria {
-				if c.VerifiedRevision != c.CriterionRevision {
-					unverifiedList = append(unverifiedList, map[string]interface{}{
-						"id":                 c.ID,
-						"description":        c.Description,
-						"criterion_revision": c.CriterionRevision,
-						"verified_revision":  c.VerifiedRevision,
-					})
-				}
-			}
-			details["unverified_criteria"] = unverifiedList
+			details["blockers"] = gateBlockersList(gate)
+			details["unverified_criteria"] = gateUnverifiedCriteriaList(gate)
 			details["gate_revision"] = gate.Revision
 		}
 
@@ -629,15 +648,7 @@ func (h *Handlers) taskCompletionGateBlockedMoveResponse(
 				stepResp, stepErr := h.workflowCtrl.GetStep(ctx, task.WorkflowStepID)
 				if stepErr == nil && stepResp != nil && stepResp.Step != nil {
 					details["current_step"] = stepResp.Step.Name
-					var transitions []map[string]interface{}
-					for _, tr := range stepResp.Step.Events.Transitions {
-						transitions = append(transitions, map[string]interface{}{
-							"name":       tr.Name,
-							"direction":  tr.Direction,
-							"to_step_id": tr.ToStepID,
-						})
-					}
-					details["available_transitions"] = transitions
+					details["available_transitions"] = h.transitionsForStep(ctx, stepResp.Step)
 				}
 			}
 		}
@@ -660,10 +671,7 @@ func classifyMoveTaskError(err error) string {
 	if errors.Is(err, workflowmove.ErrMoveConflict) {
 		return ws.ErrorCodeConflict
 	}
-	if errors.Is(err, workflowmove.ErrConflictingInstructions) ||
-		errors.Is(err, workflowmove.ErrEntryOptionsRequireStepChange) ||
-		errors.Is(err, workflowmove.ErrEntryOptionsUnsupported) ||
-		errors.Is(err, workflowmove.ErrEntryTargetUnavailable) {
+	if workflowmove.IsEntryOptionValidationError(err) {
 		return ws.ErrorCodeValidation
 	}
 	msg := strings.ToLower(err.Error())

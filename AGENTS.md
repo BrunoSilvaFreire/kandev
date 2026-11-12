@@ -202,6 +202,14 @@ and user communication. Platform-provided investigation and explorer agents
 remain available. Launch planned native implementation subagents only after the
 user explicitly authorizes them; this repository does not prescribe their roles
 or model tiers.
+
+The Role Pipeline has a narrow execution exception: during its Implement visit,
+the coordinator may use same-task Kandev worker sessions only after the user
+explicitly authorizes delegation for that task. A plan's approval or parallel
+label alone is not authorization. Keep workers scoped to independent increments
+and the current step visit; if the session controls cannot safely observe and
+cancel them, execute sequentially. This exception does not permit Kandev tasks or
+sessions as generic repository workers outside that workflow.
 The read-only `pr-poller` is the sole repository-defined exception: use it only
 after the user explicitly asks to wait for or monitor PR updates.
 
@@ -234,7 +242,11 @@ planning.
 Use Kandev task/session MCP APIs only when the user explicitly asks to create or
 manage persistent Kandev platform tasks or sessions. Never use
 `create_task_kandev`, `spawn_session_kandev`, or `message_task_kandev` as a
-repository-work mechanism or fallback.
+repository-work mechanism or fallback, except for same-task worker sessions in
+the Role Pipeline Implement visit when the user explicitly authorized delegation
+for that task. That exception does not authorize child tasks, unrelated sessions,
+or delegation in another workflow. Plan approval and parallel-safety labels do
+not supply the required authorization.
 
 When the user explicitly requests related Kandev follow-up work, use
 `create_task_kandev` with `parent_id: "self"`. That preserves workspace,

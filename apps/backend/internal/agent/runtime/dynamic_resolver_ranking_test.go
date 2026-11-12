@@ -146,6 +146,28 @@ func TestDynamicRankingPreferredMatchesEqualCapacity(t *testing.T) {
 	}
 }
 
+func TestOrderedStrategyIgnoresLegacyQuotaAndTagPreferences(t *testing.T) {
+	strategy := string(agentsettingsmodels.DynamicSelectionOrdered)
+	usage := &fakeUsageProvider{byID: map[string]*agentusage.ProviderUsage{
+		"first": usageWithRemaining(10), "second": usageWithRemaining(95),
+	}}
+	resolver := buildRankingResolver(
+		&agentsettingsmodels.DynamicAgentProfile{
+			ProfileID: "dynamic-profile", Version: 1, SelectionStrategy: &strategy,
+			PreferredTags: []string{"preferred"},
+		},
+		[]*agentsettingsmodels.AgentProfile{concreteProfile("first", "neutral"), concreteProfile("second", "preferred")},
+		usage,
+	)
+	result, err := resolver.Resolve(context.Background(), "session-ordered", "dynamic-profile", 0, "")
+	if err != nil {
+		t.Fatalf("Resolve ordered profile: %v", err)
+	}
+	if result.ExecutionProfileID != "first" || result.Decision.Reason != selection.ReasonOrderedPriority {
+		t.Fatalf("ordered result = %+v, want first configured candidate with ordered reason", result)
+	}
+}
+
 func TestDynamicRankingSkipsZeroPreferredForFallback(t *testing.T) {
 	usage := &fakeUsageProvider{byID: map[string]*agentusage.ProviderUsage{
 		"preferred": usageWithRemaining(0),

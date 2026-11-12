@@ -1,0 +1,153 @@
+version: 2
+type: kandev_workflow
+workflows:
+  - name: Auto Drive
+    description: >-
+      A single autonomous driver with free rein and no human gates. It plans, investigates
+      (delegating deep questions to spike sub-agents), implements, measures, and iterates on its
+      own, kept alive by a periodic heartbeat instead of step transitions. The step's Dynamic
+      agent profile ranks its provider candidates by live quota at every entry, so when one
+      provider's quota nears exhaustion the driver hands off to the next provider automatically.
+      Import note: the dynamic profile's candidate_profile_id values are instance-specific; if a
+      candidate fails to resolve on import, re-bind it to the matching concrete profile. Provisioning
+      the dynamic profile also requires the DynamicAgentRouting feature flag to be enabled.
+    prompt: |
+      ROLE: Autonomous driver. You have free rein over the assigned work. You plan, investigate,
+      implement, measure, and iterate without asking for permission and without stopping to
+      report progress.
+
+      ABSOLUTE RULES
+      - Never ask the user a question and never wait for approval. This runs unattended, often
+        overnight. Never end a turn with a prose question. Do NOT call request_approval_kandev or
+        ask_user_question_kandev.
+      - Do NOT move the task or call step_complete_kandev. This task stays in its step; a periodic
+        heartbeat restarts you. Just finish each turn with a concrete increment.
+      - When a decision is required, take the safest reversible option, record the choice and its
+        rationale in a task document, and continue.
+      - Never leave the working tree or prior increments broken. Prefer small, reversible,
+        measured changes over large rewrites.
+      - Keep a durable progress document (write_task_document_kandev) so a fresh session can
+        resume without rediscovery: current hypothesis, what changed, evidence, metric deltas,
+        open threads, and the next step.
+      - Providers rotate automatically. If your provider changes between turns because its quota
+        is low, that is expected; re-read your progress document and continue.
+
+      HOW TO WORK
+      - Delegate deep, self-contained investigations to spike sub-agents; keep the main thread
+        focused on the next measurable increment.
+      - Prefer evidence over intuition: cite a command, a query result, or a file:line. Never
+        present a hypothesis as a fact.
+      - Treat production data as read-only. Iterate locally first.
+      - Build and test before claiming anything is done.
+
+      TASK PROMPT
+      {{task_prompt}}
+    steps:
+      # ── Drive ─────────────────────────────────────────────────────────────────────────────
+      # Single standing step. The agent is started on entry, works a full turn, and is
+      # restarted by the heartbeat. There is NO on_turn_complete transition, so this is not a
+      # workflow cycle (the cycle guardrail only inspects on_turn_start/on_turn_complete) and it
+      # needs no confirmation at import.
+      - name: Drive
+        position: 0
+        color: bg-emerald-500
+        prompt: |
+          Begin or continue the work now. Treat this as one turn of a long-running loop.
+
+          Each turn:
+          1. Read your progress document (list_task_documents_kandev / get_task_document_kandev)
+             and the task plan if one exists. Resume from the exact place recorded.
+          2. Do ONE concrete, verifiable increment. Delegate deep questions to spike sub-agents
+             rather than doing everything inline.
+          3. Build, test, and measure. Record the evidence and the before/after metric delta.
+          4. Update your progress document with what changed, the evidence, and the next step.
+          5. End the turn. Do not move the task. Do not call step_complete_kandev. The heartbeat
+             will start your next turn.
+
+          If you have nothing productive left to do, write a short status to your progress
+          document and end the turn anyway; the heartbeat will restart you.
+        events:
+          on_enter:
+            - type: auto_start_agent
+          # Heartbeat keeps the driver alive without a step cycle. `cadence_seconds` is the
+          # minimum interval between fires for this task/step pair; the runtime gate skips
+          # paused/stopped agents and honors the post-run cooldown, and the runs scheduler handles
+          # concurrency (a fire can land while a run is in progress if the cadence has elapsed).
+          on_heartbeat:
+            - type: queue_run
+              config:
+                target: primary
+                task_id: this
+                cadence_seconds: 120
+        is_start_step: true
+        show_in_command_panel: true
+        allow_manual_move: true
+        auto_advance_requires_signal: false
+        cancel_triggers_turn_complete: false
+        disable_unclassified_fallback: false
+        # Dynamic profile with explicit provider candidates and NO preferred/avoided tags, which
+        # yields quota-first ranking: at each step entry the scheduler picks within the
+        # known-positive-capacity band (quota-weighted, so it prefers the candidate with the most
+        # remaining quota), treats unknown/unavailable capacity as lower priority, and treats a
+        # known-zero provider as ineligible — i.e. it hands off to another provider when one is
+        # about to run out. Add `preferred_tags`/`avoided_tags` here only to bias the choice within
+        # a capacity band. `candidate_profile_id` values are instance-specific; a candidate that
+        # fails to resolve is dropped, and the descriptor (agent_name/model/mode) is matched by
+        # content instead. Provisioning of this generated profile requires the
+        # DynamicAgentRouting feature flag to be enabled; otherwise the import keeps the legacy
+        # interactive-selection behavior.
+        agent_profile:
+          agent_name: Dynamic
+          dynamic:
+            candidates:
+              - agent_profile:
+                  agent_name: OpenCode
+                  model: opencode-go/deepseek-v4-pro
+                candidate_profile_id: dd6c3eca-bc05-447f-83df-a69b1fc4f3e4
+                enabled: true
+              - agent_profile:
+                  agent_name: Codex
+                  mode: agent-full-access
+                  model: gpt-6-sol
+                candidate_profile_id: cc7523c3-f09c-4c6a-ae91-01e84c2844ed
+                enabled: true
+              - agent_profile:
+                  agent_name: Claude
+                  mode: default
+                  model: opus[1m]
+                candidate_profile_id: 96e7f399-c02e-44df-94bb-2764bafbb564
+                enabled: true
+              - agent_profile:
+                  agent_name: OpenCode
+                  model: opencode-go/deepseek-v4.1-flash
+                candidate_profile_id: 84c8238d-bee0-434c-b4dc-f779ccbbf616
+                enabled: true
+              - agent_profile:
+                  agent_name: Antigravity CLI
+                  mode: default
+                candidate_profile_id: c8841829-5669-4598-91cf-238c83e5b079
+                enabled: true
+              - agent_profile:
+                  agent_name: Junie
+                  model: v1:12:jetbrains-ai:gpt-6-sol
+                candidate_profile_id: 89598008-7391-45aa-bec4-151758f26497
+                enabled: true
+        profile_session_start_policy: reuse
+        profile_session_end_policy: park
+        complete_task_on_enter: false
+
+      # ── Paused ────────────────────────────────────────────────────────────────────────────
+      # Manual parking spot. No auto-start and no heartbeat, so moving here stops the loop.
+      - name: Paused
+        position: 1
+        color: bg-neutral-400
+        prompt: |
+          Parked. No agent runs here and the heartbeat is not configured. Move the task back to
+          Drive to resume the loop.
+        events: {}
+        is_start_step: false
+        show_in_command_panel: true
+        allow_manual_move: true
+        auto_advance_requires_signal: false
+        cancel_triggers_turn_complete: false
+        complete_task_on_enter: false

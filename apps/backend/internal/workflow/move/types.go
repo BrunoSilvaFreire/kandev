@@ -26,6 +26,17 @@ type EntryOptions struct {
 	// agent auto-starts a turn carrying only those instructions; without
 	// instructions, no turn starts and the task lands idle.
 	SkipStepPrompt bool `json:"skip_step_prompt,omitempty"`
+	// SessionID names the recipient session for this entry only. It takes
+	// precedence over the step's primary-session designation and start policy
+	// for one entry without changing the durable step configuration.
+	SessionID string `json:"session_id,omitempty"`
+	// NewSession forces a fresh session with the step's profile for this entry,
+	// regardless of the step's start policy.
+	NewSession bool `json:"new_session,omitempty"`
+	// Handoff, when non-nil, enables a move handoff for this entry: the entry
+	// prompt is led by a handoff extracted from the session active before the
+	// move, regardless of the cache estimate.
+	Handoff *HandoffOptions `json:"handoff,omitempty"`
 }
 
 // UnmarshalJSON keeps all request transports fail-closed when a caller sends
@@ -97,7 +108,7 @@ func DecodeEntryOptionsJSON(encoded []byte) (*EntryOptions, error) {
 	if fields == nil {
 		return nil, errors.New("workflow move entry options must be a JSON object")
 	}
-	for _, field := range []string{"reset_context", "instructions", "skip_step_prompt"} {
+	for _, field := range []string{"reset_context", "instructions", "skip_step_prompt", "session_id", "new_session", "handoff"} {
 		if raw, ok := fields[field]; ok && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			return nil, fmt.Errorf("workflow move entry option %s cannot be null", field)
 		}
@@ -137,8 +148,44 @@ func normalizedCopy(options *EntryOptions) *EntryOptions {
 	}
 	copy := *options
 	copy.Instructions = strings.TrimSpace(copy.Instructions)
-	if copy == (EntryOptions{}) {
+	copy.SessionID = strings.TrimSpace(copy.SessionID)
+	copy.Handoff = normalizedHandoff(options.Handoff)
+	if emptyEntryOptions(&copy) {
 		return nil
 	}
 	return &copy
+}
+
+// normalizedHandoff trims the handoff fields and normalizes the discovery
+// scope. A non-nil handoff is preserved even when every field is empty: its
+// presence is what enables a move handoff.
+func normalizedHandoff(handoff *HandoffOptions) *HandoffOptions {
+	if handoff == nil {
+		return nil
+	}
+	copy := *handoff
+	copy.Discovery = NormalizeHandoffDiscovery(copy.Discovery)
+	if len(copy.AttachedSessionIDs) > 0 {
+		trimmed := make([]string, 0, len(copy.AttachedSessionIDs))
+		for _, id := range copy.AttachedSessionIDs {
+			trimmed = append(trimmed, strings.TrimSpace(id))
+		}
+		copy.AttachedSessionIDs = trimmed
+	}
+	return &copy
+}
+
+// emptyEntryOptions reports whether nothing effective is set. It replaces the
+// former struct comparison, which no longer compiles now that the struct holds
+// a pointer and a slice.
+func emptyEntryOptions(options *EntryOptions) bool {
+	if options == nil {
+		return true
+	}
+	return !options.ResetContext &&
+		options.Instructions == "" &&
+		!options.SkipStepPrompt &&
+		options.SessionID == "" &&
+		!options.NewSession &&
+		options.Handoff == nil
 }

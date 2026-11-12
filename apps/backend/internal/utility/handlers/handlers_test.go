@@ -23,8 +23,9 @@ type stubInferenceExecutor struct {
 	// resp/err drive the session-bound execution path; when both are unset the
 	// stub reports a trivially successful run so a caller that only cares
 	// about routing does not have to configure one.
-	resp *agentctlutil.PromptResponse
-	err  error
+	resp      *agentctlutil.PromptResponse
+	err       error
+	returnNil bool
 	// calls records every (sessionID, agentID, model, prompt) tuple the
 	// handler forwarded, so a test can assert what was actually executed.
 	calls []inferenceCall
@@ -47,6 +48,9 @@ func (s *stubInferenceExecutor) ExecuteInferencePrompt(
 	}
 	if s.resp != nil {
 		return s.resp, nil
+	}
+	if s.returnNil {
+		return nil, nil
 	}
 	return &agentctlutil.PromptResponse{Success: true}, nil
 }

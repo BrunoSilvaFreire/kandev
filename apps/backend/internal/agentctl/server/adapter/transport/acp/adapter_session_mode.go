@@ -34,10 +34,10 @@ func selectSessionModeOption(config []streams.ConfigOption, modes []streams.Sess
 		}
 	}
 	if found && !configOptionAdvertisesValue(option, modeID) {
-		return option, true, fmt.Errorf("requested mode %q is not advertised by config option %q", modeID, option.ID)
+		return option, true, fmt.Errorf("requested mode %q is not advertised by config option %q: %w", modeID, option.ID, streams.ErrSessionModeNotAdvertised)
 	}
 	if !found && !legacyModesAdvertise(modes, modeID) {
-		return option, false, fmt.Errorf("requested mode %q is not advertised by the active session", modeID)
+		return option, false, fmt.Errorf("requested mode %q is not advertised by the active session: %w", modeID, streams.ErrSessionModeNotAdvertised)
 	}
 	return option, found, nil
 }

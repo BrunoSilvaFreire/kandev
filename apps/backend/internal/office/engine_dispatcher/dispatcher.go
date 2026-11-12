@@ -198,7 +198,7 @@ func (d *Dispatcher) resolveSession(
 	if err != nil && !errors.Is(err, taskmodels.ErrTaskSessionNotFound) {
 		return nil, fmt.Errorf("active session lookup: %w", err)
 	}
-	if trigger != engine.TriggerOnComment && trigger != engine.TriggerOnAgentError {
+	if trigger != engine.TriggerOnComment && trigger != engine.TriggerOnAgentError && trigger != engine.TriggerOnHeartbeat {
 		return nil, nil
 	}
 	// Comment wakes are allowed after an office task's agent session has
@@ -265,6 +265,9 @@ func agentErrorFailedSessionID(payload any) string {
 func isReusableSessionForTrigger(trigger engine.Trigger, state taskmodels.TaskSessionState) bool {
 	if trigger == engine.TriggerOnAgentError {
 		return state == taskmodels.TaskSessionStateFailed
+	}
+	if trigger == engine.TriggerOnHeartbeat {
+		return state == taskmodels.TaskSessionStateFailed || state == taskmodels.TaskSessionStateCompleted || state == taskmodels.TaskSessionStateIdle
 	}
 	return state == taskmodels.TaskSessionStateCompleted || state == taskmodels.TaskSessionStateIdle
 }

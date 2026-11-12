@@ -231,15 +231,16 @@ func TestPlanIncrementCompletionCriterionLifecycle(t *testing.T) {
 		t.Fatalf("terminal transition guard error after full verification = %v, want nil", guardErr)
 	}
 
-	// 7. Modifying an increment's definition bumps criterion revision and invalidates prior proof
+	// 7. Replacing an increment set preserves proof for unchanged criteria.
 	seedApprovedPlanRevision(t, ctx, repo, task.ID, "rev-approved-2")
 	modifyI1Change := models.TaskCompletionCriteriaChange{
-		TaskID:           task.ID,
-		WorkspaceID:      task.WorkspaceID,
-		ExpectedRevision: snapshot.Revision,
-		PlanRevisionID:   "rev-approved-2",
-		ActorKind:        "agent",
-		ActorID:          "architect-agent",
+		TaskID:            task.ID,
+		WorkspaceID:       task.WorkspaceID,
+		ExpectedRevision:  snapshot.Revision,
+		ReplacementIntent: true,
+		PlanRevisionID:    "rev-approved-2",
+		ActorKind:         "agent",
+		ActorID:           "architect-agent",
 		Criteria: []models.TaskCompletionCriterion{
 			{
 				ID:          "I1",
@@ -266,13 +267,11 @@ func TestPlanIncrementCompletionCriterionLifecycle(t *testing.T) {
 	if !snapshot.Blocked {
 		t.Fatal("expected snapshot to be blocked after modifying I1")
 	}
-	// I1 was modified so its criterion_revision became 2 and its proof is unverified/stale.
-	// I2 was unchanged so its verified proof remains!
 	if len(snapshot.Blockers) != 1 || snapshot.Blockers[0].CriterionID != "I1" {
-		t.Fatalf("blockers after modifying I1 = %+v, want only I1 blocked", snapshot.Blockers)
+		t.Fatalf("blockers after replacement = %+v, want only changed criterion I1 blocked", snapshot.Blockers)
 	}
 
-	// 8. Re-verifying I1 with new revision "2" unblocks it
+	// 8. Re-verifying changed I1 completes the set; unchanged I2 keeps proof.
 	reverifyI1 := models.TaskCompletionEvidenceChange{
 		TaskID:           task.ID,
 		WorkspaceID:      task.WorkspaceID,
@@ -294,7 +293,7 @@ func TestPlanIncrementCompletionCriterionLifecycle(t *testing.T) {
 		t.Fatalf("reverify I1: %v", err)
 	}
 	if snapshot.Blocked {
-		t.Fatalf("snapshot after reverifying I1 with revision 2 = %+v, want unblocked", snapshot)
+		t.Fatalf("snapshot after verifying changed criterion = %+v, unchanged I2 evidence should remain valid", snapshot)
 	}
 }
 
@@ -321,11 +320,12 @@ func TestPlanIncrementHumanConfirmationForWeakening(t *testing.T) {
 
 	// Attempting to remove unmet I2 without human confirmation fails
 	_, err = repo.SetTaskCompletionCriteria(ctx, models.TaskCompletionCriteriaChange{
-		TaskID:           task.ID,
-		WorkspaceID:      task.WorkspaceID,
-		ExpectedRevision: snapshot.Revision,
-		ActorKind:        "agent",
-		ActorID:          "agent-1",
+		TaskID:            task.ID,
+		WorkspaceID:       task.WorkspaceID,
+		ExpectedRevision:  snapshot.Revision,
+		ReplacementIntent: true,
+		ActorKind:         "agent",
+		ActorID:           "agent-1",
 		Criteria: []models.TaskCompletionCriterion{
 			{ID: "I1", Description: "Increment 1", EvidenceSubject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidencePlanIncrement, ID: "I1"}},
 		},
@@ -339,6 +339,7 @@ func TestPlanIncrementHumanConfirmationForWeakening(t *testing.T) {
 		TaskID:                    task.ID,
 		WorkspaceID:               task.WorkspaceID,
 		ExpectedRevision:          snapshot.Revision,
+		ReplacementIntent:         true,
 		ActorKind:                 "human",
 		ActorID:                   "user-1",
 		HumanConfirmationRevision: snapshot.Revision,
@@ -628,6 +629,21 @@ func TestPlanIncrementApprovalReceiptRequiredForAgentEnrollment(t *testing.T) {
 	}
 	if snapshot.PlanWriteVersion != "wv-rev-valid-1" {
 		t.Fatalf("snapshot plan write version = %q, want wv-rev-valid-1", snapshot.PlanWriteVersion)
+	}
+}
+
+func TestHasApprovedTaskPlanRevisionRequiresCurrentUneditedReceipt(t *testing.T) {
+	repo := newRepoForCompletionGateTests(t)
+	ctx := context.Background()
+	task := createTestTaskForGate(t, ctx, repo, "task-receipt-read")
+	seedApprovedPlanRevision(t, ctx, repo, task.ID, "rev-receipt-read")
+	approved, err := repo.HasApprovedTaskPlanRevision(ctx, task.ID, "rev-receipt-read", "wv-rev-receipt-read")
+	if err != nil || !approved {
+		t.Fatalf("approved receipt = (%v, %v), want true", approved, err)
+	}
+	approved, err = repo.HasApprovedTaskPlanRevision(ctx, task.ID, "rev-receipt-read", "wrong-write-version")
+	if err != nil || approved {
+		t.Fatalf("mismatched receipt = (%v, %v), want false", approved, err)
 	}
 }
 

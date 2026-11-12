@@ -16,5 +16,8 @@
   "errorDescription": "Something went wrong loading the tasks that failed in this workspace. This will retry automatically.",
   "truncatedNotice": "Showing the first failed tasks. More are waiting.",
   "reasonKindQuota": "Usage limit reached",
-  "reasonKindProviderUnavailable": "Provider unavailable"
+  "reasonKindProviderUnavailable": "Provider unavailable",
+  "searchLoadedPlaceholder": "Search loaded failed tasks",
+  "loadedPageScope": "Search applies to the failed tasks currently loaded.",
+  "noMatches": "No loaded failed tasks match this search."
 }

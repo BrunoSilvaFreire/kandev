@@ -686,6 +686,45 @@ func TestManager_RestartAgentProcess_Success(t *testing.T) {
 	}
 }
 
+func TestManager_ResetAgentContext_FencedExecutionRestartsAndClearsFence(t *testing.T) {
+	mgr := newTestManager(t)
+	mock := newRestartMockAgentctlServer(t, false, false)
+	client := createTestClient(t, mock.server.URL)
+	t.Cleanup(client.Close)
+	exec := &AgentExecution{
+		ID: "exec-fenced-recovery", TaskID: "task-fenced-recovery", SessionID: "session-fenced-recovery",
+		AgentProfileID: "profile-1", ACPSessionID: "old-session", AgentCommand: "auggie --model test",
+		Status: v1.AgentStatusRunning, WorkspacePath: "/workspace", agentctl: client,
+	}
+	exec.failContextReset(true, "previous reset timed out")
+	require.NoError(t, mgr.executionStore.Add(exec))
+
+	require.NoError(t, mgr.ResetAgentContext(context.Background(), exec.ID))
+	require.NoError(t, exec.contextResetAdmissionError())
+	require.Equal(t, []string{"stop", "configure", "start"}, mock.getHTTPActions())
+	require.Equal(t, []string{"agent.initialize", "agent.session.new"}, mock.getWSActions()[:2])
+
+	_, err := mgr.PromptAgent(context.Background(), exec.ID, "continue after recovery", nil, true)
+	require.NoError(t, err)
+}
+
+func TestManager_ResetAgentContext_FencedExecutionRestartFailureRetainsFence(t *testing.T) {
+	mgr := newTestManager(t)
+	mock := newRestartMockAgentctlServer(t, false, true)
+	client := createTestClient(t, mock.server.URL)
+	t.Cleanup(client.Close)
+	exec := &AgentExecution{
+		ID: "exec-fenced-recovery-failure", TaskID: "task-fenced-recovery-failure", SessionID: "session-fenced-recovery-failure",
+		AgentProfileID: "profile-1", ACPSessionID: "old-session", AgentCommand: "auggie --model test",
+		Status: v1.AgentStatusRunning, WorkspacePath: "/workspace", agentctl: client,
+	}
+	exec.failContextReset(true, "previous reset timed out")
+	require.NoError(t, mgr.executionStore.Add(exec))
+
+	require.Error(t, mgr.ResetAgentContext(context.Background(), exec.ID))
+	require.ErrorIs(t, exec.contextResetAdmissionError(), ErrContextResetFenced)
+}
+
 func TestManager_RestartAgentProcessAppliesCursorAuthPreference(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

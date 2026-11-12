@@ -505,6 +505,9 @@ type wsMoveTaskRequest struct {
 	EntryOptions       *workflowmove.EntryOptions                 `json:"entry_options,omitempty"`
 	WorkflowChange     *models.WorkflowChangeRequest              `json:"workflow_change,omitempty"`
 	CompletionOverride *service.TaskCompletionMoveOverrideRequest `json:"completion_override,omitempty"`
+	// OverrideCoordinator is a human-confirmed takeover. It is honored only
+	// when the WS message carries an authenticated user identity.
+	OverrideCoordinator bool `json:"override_coordinator,omitempty"`
 }
 
 func (h *TaskHandlers) wsMoveTask(ctx context.Context, msg *ws.Message) (*ws.Message, error) {
@@ -521,6 +524,10 @@ func (h *TaskHandlers) wsMoveTask(ctx context.Context, msg *ws.Message) (*ws.Mes
 	if req.WorkflowStepID == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "workflow_step_id is required", nil)
 	}
+	if req.OverrideCoordinator && !humanCoordinatorOverrideAllowed(ctx) {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeForbidden,
+			"coordinator override requires an authenticated human", nil)
+	}
 
 	result, err := h.service.MoveTaskWithOptions(
 		ctx,
@@ -530,6 +537,7 @@ func (h *TaskHandlers) wsMoveTask(ctx context.Context, msg *ws.Message) (*ws.Mes
 		req.Position,
 		service.MoveTaskOptions{
 			AllowActivePrimarySession: true,
+			ForceCoordinatorOverride:  req.OverrideCoordinator,
 			StepHistoryActor:          wfmodels.StepTransitionActorHuman,
 			EntryOptions:              req.EntryOptions,
 			WorkflowChange:            req.WorkflowChange,

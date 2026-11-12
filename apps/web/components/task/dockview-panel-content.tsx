@@ -38,6 +38,7 @@ import { VscodePanel } from "./vscode-panel";
 import { DocumentsPanel } from "./documents-panel";
 import { TaskDocumentReviewContent } from "./task-document-review-content";
 import { TaskHistoryPanel } from "./task-history-panel";
+import { CompletionRequirementsPanelContent } from "./completion-requirements-panel";
 import { useActivateTaskSession } from "./use-activate-task-session";
 import { PLAN_DOCUMENT_KEY } from "@/lib/types/task-document";
 import { panelTitle } from "@/lib/state/layout-manager/panel-title";
@@ -336,6 +337,7 @@ const PANEL_RENDERERS: Record<string, PanelRenderer> = {
   usage: () => <UsagePanelHost />,
   documents: () => <DocumentsContent />,
   "task-history": (_panelId, params) => <TaskHistoryContent params={params} />,
+  "completion-requirements": () => <CompletionRequirementsPanelContent />,
   canvas: (_panelId, params) => <CanvasContent params={params} />,
   "pr-detail": (panelId, params) => (
     <ReviewDetailPanelComponent panelId={panelId} params={params} />

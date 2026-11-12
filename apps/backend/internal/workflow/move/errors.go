@@ -11,6 +11,9 @@ var (
 	ErrEntryOptionsRequireStepChange = errors.New("entry options require a workflow step change")
 	ErrEntryTargetUnavailable        = errors.New("workflow move entry target has no session or auto-start")
 	ErrEntryOptionsUnsupported       = errors.New("workflow move entry options unsupported")
+	ErrConflictingEntryRecipient     = errors.New("workflow move entry options choose both a session and a new session")
+	ErrHandoffWithoutDelivery        = errors.New("workflow move handoff has nothing to deliver")
+	ErrRecipientSessionUnavailable   = errors.New("workflow move recipient session is not available")
 	ErrMoveConflict                  = errors.New("another workflow move is already pending")
 	ErrPermanentPendingMoveMismatch  = errors.New("pending workflow move is permanently invalid")
 	// ErrPendingMoveActiveSession is transient: a deferred move must remain
@@ -46,4 +49,24 @@ func (e EntryOptionsNotAllowedError) Error() string {
 
 func (EntryOptionsNotAllowedError) Unwrap() error {
 	return ErrEntryOptionsRequireStepChange
+}
+
+// IsEntryOptionValidationError reports whether err is one of the move entry
+// option validation failures a caller should surface as a validation error
+// rather than an internal fault. It keeps the transport mappings (WS, HTTP,
+// MCP, transition failure) in one place as new option rules are added.
+func IsEntryOptionValidationError(err error) bool {
+	switch {
+	case errors.Is(err, ErrConflictingInstructions),
+		errors.Is(err, ErrEntryOptionsRequireStepChange),
+		errors.Is(err, ErrEntryOptionsUnsupported),
+		errors.Is(err, ErrEntryTargetUnavailable),
+		errors.Is(err, ErrConflictingEntryRecipient),
+		errors.Is(err, ErrHandoffWithoutDelivery),
+		errors.Is(err, ErrRecipientSessionUnavailable),
+		errors.Is(err, ErrInvalidHandoffRequest):
+		return true
+	default:
+		return false
+	}
 }

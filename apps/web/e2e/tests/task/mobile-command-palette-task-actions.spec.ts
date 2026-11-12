@@ -41,7 +41,7 @@ test("uses nested task commands and the move drawer on a phone", async ({
   await expect(palette).toBeHidden();
   const drawer = testPage.locator('[data-slot="drawer-content"]:visible');
   await expect(drawer).toBeVisible();
-  await testPage.getByTestId("workflow-move-instructions").fill(MOVE_INSTRUCTIONS);
+  await testPage.getByTestId("handoff-instructions").fill(MOVE_INSTRUCTIONS);
   const submit = testPage.getByTestId("workflow-move-submit");
   await submit.scrollIntoViewIfNeeded();
   expect((await submit.boundingBox())!.height).toBeGreaterThanOrEqual(44);

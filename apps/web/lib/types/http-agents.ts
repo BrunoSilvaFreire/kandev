@@ -343,14 +343,37 @@ export type ClarificationRequestMetadata = {
   agent_disconnected?: boolean;
   approval?: ClarificationApprovalMeta;
   continuation_recovery?: ClarificationContinuationRecoveryMeta;
+  session_resume?: ClarificationSessionResumeMeta;
 };
 
 // ClarificationApprovalMeta marks a bundle created by request_approval_kandev.
 export type ClarificationApprovalMeta = {
-  subject: "task_plan" | "document";
+  subject:
+    | "task_plan"
+    | "document"
+    | "task_completion_criterion"
+    | "task_completion_criteria_change";
   document_key?: string;
   title: string;
   version_at_request?: string;
+  criterion_id?: string;
+  criteria_change?: {
+    expected_revision: number;
+    plan_revision_id: string;
+    plan_write_version: string;
+    old_criteria: Array<{
+      id: string;
+      description: string;
+      evidence_subject: { kind: string; id: string };
+    }>;
+    proposed_criteria: Array<{
+      id: string;
+      description: string;
+      evidence_subject: { kind: string; id: string };
+    }>;
+    full_removal?: boolean;
+    rationale: string;
+  };
 };
 
 // ClarificationContinuationRecoveryMeta marks a system-authored recovery
@@ -362,8 +385,27 @@ export type ClarificationContinuationRecoveryMeta = {
   reason: "extraction_failed" | "reset_failed" | "no_available_profile";
 };
 
+// ClarificationSessionResumeMeta marks a system-authored cross-task resume
+// approval. The full instructions stay server-side; only this preview reaches
+// the inbox.
+export type ClarificationSessionResumeMeta = {
+  approval_id: string;
+  caller_task_id: string;
+  caller_session_id: string;
+  caller_task_title?: string;
+  target_task_id: string;
+  target_session_id: string;
+  target_session_name?: string;
+  instructions_preview?: string;
+  attached_session_ids?: string[];
+  discovery?: string;
+  requested_at: string;
+  expires_at: string;
+};
+
 // ClarificationApprovalOutcome is the resolver-filled approval result.
 export type ClarificationApprovalOutcome = {
+  subject?: string;
   decision: "approve" | "revise" | "reject";
   feedback?: string;
   plan_comments?: string;

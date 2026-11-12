@@ -546,6 +546,21 @@ func TestDispatcher_UsesLatestFailedSessionForAgentError(t *testing.T) {
 	}
 }
 
+func TestDispatcher_HeartbeatReusesLatestTerminalSession(t *testing.T) {
+	for _, state := range []taskmodels.TaskSessionState{taskmodels.TaskSessionStateFailed, taskmodels.TaskSessionStateCompleted} {
+		t.Run(string(state), func(t *testing.T) {
+			eng := &fakeEngine{}
+			sessions := &fakeSessions{activeErr: taskmodels.ErrTaskSessionNotFound, latestSession: &taskmodels.TaskSession{ID: "terminal-session", State: state}}
+			if err := New(eng, sessions, logger.Default()).HandleTrigger(context.Background(), "task-1", engine.TriggerOnHeartbeat, engine.OnHeartbeatPayload{}, "heartbeat:1"); err != nil {
+				t.Fatalf("handle heartbeat: %v", err)
+			}
+			if !eng.called || eng.captured.SessionID != "terminal-session" {
+				t.Fatalf("heartbeat session = %q, called=%v; want terminal-session", eng.captured.SessionID, eng.called)
+			}
+		})
+	}
+}
+
 // TestDispatcher_SkipsLatestSessionForAgentErrorWhenNotFailed pins that
 // on_agent_error only reuses a latest session that is actually FAILED —
 // an unrelated non-terminal-failure session state must not be treated

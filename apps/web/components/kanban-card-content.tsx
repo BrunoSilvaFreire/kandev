@@ -21,6 +21,7 @@ import { KanbanCardPriorityIndicator } from "@/components/kanban-card-priority-i
 import { CardTitle } from "@/components/kanban-card-title";
 import { RemoteCloudTooltip } from "@/components/task/remote-cloud-tooltip";
 import { taskPRInfoFromSummary } from "@/lib/task-pr-info";
+import { taskAuxClickProps } from "@/lib/routing/task-aux-click";
 import { cn } from "@/lib/utils";
 import { needsAction } from "@/lib/utils/needs-action";
 import type { KanbanPresentation, RepositoryChip, Task } from "@/components/kanban-card";
@@ -257,6 +258,7 @@ export function KanbanCardShell({
       })}
       aria-grabbed={(presentation !== "mobile" && isPickedUpForReorder) || undefined}
       onClick={onClick}
+      {...taskAuxClickProps(task.id)}
       {...getDragInteractionProps(
         presentation === "mobile",
         isMultiSelectMode,

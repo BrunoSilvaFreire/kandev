@@ -17,11 +17,23 @@ import (
 // itself stays off this surface (spec S3), and neither tool needs a
 // system-prompt entry (spec S4).
 func (s *Server) registerQuestionAnsweringTools() {
+	s.registerListPendingQuestionsTool()
+	s.registerAnswerQuestionTool()
+}
+
+// registerListPendingQuestionsTool registers the read-only pending-question
+// listing. It is also exposed to a task agent so it can see pending questions
+// without gaining the authority to answer them.
+func (s *Server) registerListPendingQuestionsTool() {
 	s.mcpServer.AddTool(
 		mcp.NewTool("list_pending_questions_kandev",
 			mcp.WithDescription(`List clarification bundles that are still waiting on an answer.
 
 A bundle is pending when no resolution has been recorded for it and at least one of its questions is still open. Each bundle groups every question the agent asked in one ask_user_question_kandev call; answer with answer_question_kandev using the returned pending_id.`),
+			mcp.WithReadOnlyHintAnnotation(true),
+			mcp.WithDestructiveHintAnnotation(false),
+			mcp.WithIdempotentHintAnnotation(true),
+			mcp.WithOpenWorldHintAnnotation(false),
 			mcp.WithString("workspace_id", mcp.Description("Optional workspace ID filter. Omit to list across every workspace visible to the caller.")),
 			mcp.WithString("created_since", mcp.Description("Optional RFC3339 timestamp; only bundles created at or after this time are returned.")),
 			mcp.WithString("cursor", mcp.Description("Optional opaque pagination cursor from a previous call's next_cursor.")),
@@ -29,6 +41,11 @@ A bundle is pending when no resolution has been recorded for it and at least one
 		),
 		s.wrapHandler("list_pending_questions_kandev", s.listPendingQuestionsHandler()),
 	)
+}
+
+// registerAnswerQuestionTool registers the bundle resolver. External and
+// automation only; a task agent must not clear its own question.
+func (s *Server) registerAnswerQuestionTool() {
 	s.mcpServer.AddTool(
 		mcp.NewTool("answer_question_kandev",
 			mcp.WithDescription(`Answer or reject a pending clarification bundle by its pending_id (from list_pending_questions_kandev).

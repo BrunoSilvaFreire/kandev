@@ -16,5 +16,8 @@
   "errorDescription": "載入此工作區中失敗的任務時出錯,系統將自動重試。",
   "truncatedNotice": "僅顯示最先出現的失敗任務,還有更多等待處理。",
   "reasonKindQuota": "已達到用量上限",
-  "reasonKindProviderUnavailable": "提供方不可用"
+  "reasonKindProviderUnavailable": "提供方不可用",
+  "searchLoadedPlaceholder": "搜尋已載入的失敗任務",
+  "loadedPageScope": "搜尋範圍為目前已載入的失敗任務。",
+  "noMatches": "沒有符合搜尋條件的已載入失敗任務。"
 }

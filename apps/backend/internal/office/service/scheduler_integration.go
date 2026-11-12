@@ -230,8 +230,12 @@ func (si *SchedulerIntegration) processRun(ctx context.Context, run *models.Run)
 	// neither disposition may queue a run for any other agent
 	// (AC-OFFICE-BUDGET-001.17), so neither uses the generic
 	// HandleRunFailure/escalateFailure path, which does exactly that.
-	agent, err := si.svc.GetAgentFromConfig(ctx, agentInstanceID)
+	agent, err := si.svc.repo.GetAgentInstance(ctx, agentInstanceID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) && si.svc.plainTaskRunLauncher != nil {
+			si.processPlainTaskRun(ctx, run)
+			return
+		}
 		si.logger.Error("failed to get agent instance",
 			zap.String("run_id", runID), zap.Error(err))
 		if errors.Is(err, sql.ErrNoRows) {

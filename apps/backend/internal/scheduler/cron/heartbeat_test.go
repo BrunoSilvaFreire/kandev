@@ -58,6 +58,18 @@ func (f *fakeRuntime) AllowFire(_ context.Context, agentID string, _ time.Time) 
 	return f.allow[agentID], nil
 }
 
+type fakeTaskRuntime struct {
+	fakeRuntime
+	openTurn bool
+}
+
+func (f *fakeTaskRuntime) AllowTaskFire(ctx context.Context, agentID, _ string, now time.Time) (bool, error) {
+	if f.openTurn {
+		return false, nil
+	}
+	return f.AllowFire(ctx, agentID, now)
+}
+
 // fakeDispatcher records every fire call.
 type fakeDispatcher struct {
 	calls []dispatchCall
@@ -112,6 +124,51 @@ func TestHeartbeatHandler_FiresForEligibleTasks(t *testing.T) {
 		if _, ok := c.payload.(engine.OnHeartbeatPayload); !ok {
 			t.Errorf("payload type = %T, want OnHeartbeatPayload", c.payload)
 		}
+	}
+}
+
+func TestHeartbeatHandler_SkipsLiveTurnAndFiresAfterCompletion(t *testing.T) {
+	steps := &fakeStepLister{steps: []HeartbeatStepInfo{{StepID: "s1", CadenceSeconds: 1}}}
+	tasks := &fakeTaskLister{byStep: map[string][]HeartbeatTaskInfo{"s1": {{TaskID: "t1", WorkflowStepID: "s1", AssigneeAgentProfileID: "p1"}}}}
+	runtime := &fakeTaskRuntime{openTurn: true}
+	dispatcher := &fakeDispatcher{}
+	now := time.Now().UTC()
+	h := NewHeartbeatHandler(steps, tasks, runtime, dispatcher, func() time.Time { return now }, logger.Default())
+	if err := h.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(dispatcher.calls) != 0 {
+		t.Fatalf("dispatches during open turn = %d, want 0", len(dispatcher.calls))
+	}
+	runtime.openTurn = false
+	now = now.Add(2 * time.Second)
+	if err := h.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(dispatcher.calls) != 1 {
+		t.Fatalf("dispatches after turn completion = %d, want 1", len(dispatcher.calls))
+	}
+}
+
+func TestHeartbeatHandler_CountsBlockedGateWithClosedReason(t *testing.T) {
+	steps := &fakeStepLister{steps: []HeartbeatStepInfo{{StepID: "step"}}}
+	tasks := &fakeTaskLister{byStep: map[string][]HeartbeatTaskInfo{"step": {{TaskID: "task-private", AssigneeAgentProfileID: "profile-private"}}}}
+	runtime := &fakeTaskRuntime{openTurn: true}
+	h := NewHeartbeatHandler(steps, tasks, runtime, &fakeDispatcher{}, time.Now, logger.Default())
+	before := heartbeatBlockedTotal.Get("gate_blocked").(interface{ Value() int64 }).Value()
+	_ = h.Tick(context.Background())
+	_ = h.Tick(context.Background())
+	after := heartbeatBlockedTotal.Get("gate_blocked").(interface{ Value() int64 }).Value()
+	if after-before != 2 {
+		t.Fatalf("blocked counter delta = %d, want 2", after-before)
+	}
+	if len(h.lastBlocked) != 1 || h.lastBlocked[pairKey("task-private", "step")] != "gate_blocked" {
+		t.Fatalf("last blocked reasons = %#v", h.lastBlocked)
+	}
+	runtime.openTurn = false
+	_ = h.Tick(context.Background())
+	if len(h.lastBlocked) != 0 {
+		t.Fatalf("blocked reason was not cleared on recovery: %#v", h.lastBlocked)
 	}
 }
 

@@ -51,6 +51,7 @@ import { UsagePanelHost } from "./usage-panel/usage-panel-host";
 import { DocumentsPanel } from "./documents-panel";
 import { TaskDocumentReviewContent } from "./task-document-review-content";
 import { TaskHistoryPanel } from "./task-history-panel";
+import { CompletionRequirementsPanelContent } from "./completion-requirements-panel";
 import { useActivateTaskSession } from "./use-activate-task-session";
 import { PLAN_DOCUMENT_KEY } from "@/lib/types/task-document";
 import { BackgroundWorkPanel } from "./chat/background-work/background-work-panel";
@@ -136,6 +137,7 @@ export const dockviewComponents: Record<string, React.FunctionComponent<IDockvie
   usage: PortalSlot,
   documents: PortalSlot,
   "task-history": PortalSlot,
+  "completion-requirements": PortalSlot,
   "pr-detail": PortalSlot,
   "mr-detail": PortalSlot,
   "review-detail": PortalSlot,
@@ -494,6 +496,7 @@ const PANEL_RENDERERS: Record<string, PanelRenderer> = {
   usage: () => <UsagePanelHost />,
   documents: () => <DocumentsContent />,
   "task-history": (_panelId, params) => <TaskHistoryContent params={params} />,
+  "completion-requirements": () => <CompletionRequirementsPanelContent />,
   "pr-detail": (panelId, params) => (
     <ReviewDetailPanelComponent panelId={panelId} params={params} />
   ),

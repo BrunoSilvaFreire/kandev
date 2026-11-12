@@ -522,7 +522,8 @@ func (sm *SessionManager) InitializeAndPromptWithLayers(
 	if requestedMode == "" {
 		requestedMode = profileMode
 	}
-	if err := sm.applyExplicitSessionMode(ctx, execution, result.SessionID, requestedMode); err != nil {
+	if err := sm.applyExplicitSessionMode(ctx, execution, result.SessionID, requestedMode,
+		runtimeMode != "" || startModelPolicy.RequireExactMode); err != nil {
 		return err
 	}
 	execution.setSessionInitialized(true)
@@ -865,7 +866,7 @@ func sanitizeProviderRestoredConfigOptions(options map[string]string, state *Cac
 	return sanitized
 }
 
-func (sm *SessionManager) applyExplicitSessionMode(ctx context.Context, execution *AgentExecution, sessionID, mode string) error {
+func (sm *SessionManager) applyExplicitSessionMode(ctx context.Context, execution *AgentExecution, sessionID, mode string, requireExact bool) error {
 	if mode == "" {
 		return nil
 	}
@@ -880,6 +881,11 @@ func (sm *SessionManager) applyExplicitSessionMode(ctx context.Context, executio
 	}
 	result, err := client.SetMode(ctx, sessionID, mode)
 	if err != nil {
+		if errors.Is(err, streams.ErrSessionModeNotAdvertised) && !requireExact {
+			sm.logger.Warn("requested profile session mode is unavailable; using provider default",
+				zap.String("execution_id", execution.ID), zap.String("session_id", sessionID), zap.String("requested_mode", mode))
+			return nil
+		}
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return err
 		}

@@ -141,8 +141,7 @@ func (e *ACPInferenceExecutor) Execute(ctx context.Context, req *PromptRequest) 
 	if err != nil {
 		e.logger.Error("ACP inference failed",
 			zap.String("agent_id", req.AgentID),
-			zap.Error(err),
-			zap.String("stderr", stderr.tail()))
+			zap.String("failure_code", "execution_failed"))
 		return &PromptResponse{
 			Success:    false,
 			Error:      withUpstreamHint(err, cfg.ProviderGatewayAuth, stderr.tail()),

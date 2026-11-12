@@ -149,5 +149,5 @@
   "subagentCount_one": "{{count}} 個子代理程式",
   "subagentCount_other": "{{count}} 個子代理程式",
   "title": "對話流",
-  "filterRepositoryGroup": "倉庫組"
+  "filterRepositoryGroup": "儲存庫組"
 }

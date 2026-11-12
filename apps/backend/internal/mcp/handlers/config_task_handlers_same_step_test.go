@@ -380,6 +380,35 @@ func TestHandleMoveTask_SameStepValidation(t *testing.T) {
 	}
 }
 
+func TestHandleMoveTask_RejectsWorkflowExitFromSiblingWorker(t *testing.T) {
+	ctx := context.Background()
+	f := newSameStepMoveFixture(t)
+	now := time.Now().UTC()
+	require.NoError(t, f.workflowRepo.CreateStep(ctx, &workflowmodels.WorkflowStep{
+		ID: "step-next", WorkflowID: f.workflowID, Name: "Review", Position: 1, CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, f.repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID: "session-coordinator", TaskID: f.taskID, State: models.TaskSessionStateRunning, StartedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, f.repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID: "session-worker", TaskID: f.taskID, State: models.TaskSessionStateRunning, StartedAt: now, UpdatedAt: now,
+	}))
+	_, coordinatorID, err := f.repo.ClaimCurrentStepVisitCoordinator(ctx, f.taskID, f.stepID, "session-coordinator")
+	require.NoError(t, err)
+	require.Equal(t, "session-coordinator", coordinatorID)
+	h := f.handler(t, nil)
+	h.sessionRepo = f.repo
+	msg := makeWSMessage(t, ws.ActionMCPMoveTask, map[string]interface{}{
+		"task_id": f.taskID, "sender_task_id": f.taskID, "workflow_id": f.workflowID, "workflow_step_id": "step-next", "sender_session_id": "session-worker",
+	})
+	response, err := h.handleMoveTask(ctx, msg)
+	require.NoError(t, err)
+	assertWSError(t, response, ws.ErrorCodeForbidden)
+	task, err := f.repo.GetTask(ctx, f.taskID)
+	require.NoError(t, err)
+	require.Equal(t, f.stepID, task.WorkflowStepID)
+}
+
 func TestHandleMoveTask_SameStepStepLookupDatabaseFailure(t *testing.T) {
 	fixture := newSameStepMoveFixture(t)
 	_, _, failedStepController, _, failedDB := newTestTaskServiceWithWorkflowDB(t)

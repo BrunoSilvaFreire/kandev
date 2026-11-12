@@ -84,6 +84,7 @@ func isSessionOpenRecoveryContext(ctx context.Context) bool {
 // LaunchSessionRequest is the unified request for session.launch.
 type LaunchSessionRequest struct {
 	TaskID                string                        `json:"task_id"`
+	RunID                 string                        `json:"-"`
 	Intent                SessionIntent                 `json:"intent,omitempty"`
 	SessionID             string                        `json:"session_id,omitempty"`
 	SessionSettingsPolicy executor.ResumeSettingsPolicy `json:"-"`
@@ -476,7 +477,12 @@ func (s *Service) launchStart(ctx context.Context, req *LaunchSessionRequest) (*
 		ctx, req.TaskID, req.AgentProfileID, req.ExecutorID,
 		req.ExecutorProfileID, req.Priority, req.Prompt,
 		req.WorkflowStepID, req.PlanMode, autoStart, req.Attachments,
-		startTaskOptions{ProfileExplicit: req.ProfileExplicit, SpawnOrigin: req.SpawnOrigin},
+		startTaskOptions{
+			ProfileExplicit:  req.ProfileExplicit,
+			SpawnOrigin:      req.SpawnOrigin,
+			RunID:            req.RunID,
+			ActivationSource: req.ActivationSource,
+		},
 	)
 	if errors.Is(err, ErrCeilingLaunchDeferred) {
 		return s.deferredLaunchResponse(ctx, req, "")
@@ -538,6 +544,7 @@ func (s *Service) launchStartCreated(ctx context.Context, req *LaunchSessionRequ
 	autoStart := req.AutoStart || req.ActivationSource == LaunchActivationSourceSessionOpen
 	parkingStamp := s.captureWorkflowParkingStamp(ctx, req.SessionID)
 	options := startCreatedSessionOptions{}
+	options.runID = req.RunID
 	if req.NoInitialPrompt {
 		options.skipTaskDescriptionFallback = true
 		options.promptAlreadyComposed = true

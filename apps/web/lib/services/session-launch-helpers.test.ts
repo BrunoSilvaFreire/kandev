@@ -21,4 +21,18 @@ describe("buildStartRequest", () => {
 
     expect(request.priority).toBe("critical");
   });
+
+  it("serializes an explicit human activation source", () => {
+    const { request } = buildStartRequest("task-1", "profile-a", {
+      activationSource: "user_action",
+    });
+
+    expect(request.activation_source).toBe("user_action");
+  });
+
+  it("omits activation_source unless the caller sets it", () => {
+    const { request } = buildStartRequest("task-1", "profile-a");
+
+    expect(request).not.toHaveProperty("activation_source");
+  });
 });

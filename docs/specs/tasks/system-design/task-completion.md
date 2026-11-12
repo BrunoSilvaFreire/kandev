@@ -12,6 +12,15 @@ updated: 2026-09-10
 
 ## Purpose and boundaries
 
+An explicit user move into a profile-reuse step may reclaim a nonterminal
+`completion_follow_up` session when the destination profile and ordinary
+eligibility checks match. This exception is carried on a transient workflow
+step copy, including moves without entry options. Automatic entries continue
+to exclude follow-up sessions. After a parked transfer succeeds, clear the
+marker with a conditional metadata removal matching the selected snapshot;
+surface write errors and do not return an adopted session when the marker
+changed or the removal failed.
+
 The task system owns workflow completion and conversation admission. Runtime
 shutdown releases execution resources; it does not establish permanent loss of
 conversation access. Agent runtime restoration and workspace recovery retain

@@ -497,6 +497,7 @@ func TestServerModeTask_RegistersCorrectTools(t *testing.T) {
 	assert.Contains(t, tools, "list_workflows_kandev")
 	assert.Contains(t, tools, "list_workflow_steps_kandev")
 	assert.Contains(t, tools, "list_tasks_kandev")
+	assert.Contains(t, tools, "list_repositories_kandev")
 	assert.Contains(t, tools, "create_task_kandev")
 	assert.Contains(t, tools, "update_task_kandev")
 	assert.Contains(t, tools, "move_task_kandev")
@@ -612,6 +613,8 @@ func TestServerSurfaceAutomationHasFixedCoordinatorCatalog(t *testing.T) {
 	want := []string{
 		"list_workspaces_kandev", "list_workflows_kandev", "list_workflow_steps_kandev",
 		"list_repositories_kandev", "list_tasks_kandev", "list_agents_kandev",
+		"list_task_transitions_kandev", "get_task_health_kandev", "get_session_resume_approval_kandev", "get_agent_profile_utilization_kandev",
+		"manage_inbox_item_kandev",
 		"list_executors_kandev", "list_executor_profiles_kandev", "list_related_tasks_kandev",
 		"get_task_conversation_kandev", "list_task_sessions_kandev", "create_task_kandev",
 		"update_task_kandev", "move_task_kandev", "archive_task_kandev",
@@ -844,7 +847,7 @@ drained:
 	// as in TestServerModeTask_ToolCount and
 	// TestRegisterTools_LoggedCountMatchesRegisteredTools (list_task_sessions_test.go),
 	// which pin the per-mode registration rather than this SetProviders rebuild.
-	require.Len(t, tools, 51, "final registry should contain the complete GitLab-only task tool set")
+	require.Len(t, tools, 60, "final registry should contain the complete GitLab-only task tool set")
 	assert.Contains(t, tools, "get_task_change_requests_kandev")
 	assert.Contains(t, tools, "manage_task_change_request_kandev")
 	assert.Contains(t, tools, "update_task_change_request_automation_kandev")
@@ -1043,7 +1046,7 @@ func TestServerModeTask_ToolCount(t *testing.T) {
 	assert.Contains(t, tools, "record_plan_minor_approval_kandev")
 	assert.Contains(t, tools, "verify_task_completion_criterion_kandev")
 	assert.Contains(t, tools, "manage_task_completion_criteria_kandev")
-	assert.Equal(t, 52, len(tools))
+	assert.Equal(t, 61, len(tools))
 }
 
 func TestServerStepCompleteTool_TaskAndOfficeOnlyAndDiscoverable(t *testing.T) {
@@ -1081,7 +1084,7 @@ func TestServerModeConfig_ToolCount(t *testing.T) {
 	tools := getRegisteredToolNames(s)
 	// Existing configuration tools plus the five compact settings tools.
 	assert.NotContains(t, tools, "step_complete_kandev", "step_complete_kandev requires a live task session; must NOT register in config mode")
-	assert.Equal(t, 45, len(tools))
+	assert.Equal(t, 50, len(tools))
 }
 
 func TestServerModeConfig_ToolDescriptions(t *testing.T) {
@@ -1142,6 +1145,7 @@ func TestServerModeOffice_RegistersCorrectTools(t *testing.T) {
 	assert.NotContains(t, tools, "create_task_kandev")
 	assert.NotContains(t, tools, "create_office_task_kandev")
 	assert.NotContains(t, tools, "list_tasks_kandev")
+	assert.NotContains(t, tools, "list_repositories_kandev")
 	assert.NotContains(t, tools, "update_task_kandev")
 	assert.NotContains(t, tools, "list_workspaces_kandev")
 	assert.NotContains(t, tools, "list_workflows_kandev")
@@ -1262,7 +1266,7 @@ func TestServerModeExternal_ToolCount(t *testing.T) {
 	tools := getRegisteredToolNames(s)
 	// External configuration tools include the five compact settings tools.
 	// add_branch_to_task_kandev is task-mode only — external coding agents have no live session to attach a worktree to.
-	assert.Equal(t, 49, len(tools))
+	assert.Equal(t, 55, len(tools))
 	assert.NotContains(t, tools, "add_branch_to_task_kandev")
 }
 

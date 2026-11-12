@@ -1,6 +1,9 @@
 package sysprompt
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"unicode/utf8"
 
@@ -12,9 +15,9 @@ import (
 func TestKandevContext_UsesConditionalMCPDiscoveryGuidance(t *testing.T) {
 	context := FormatKandevContext("task", "session", false)
 
-	assert.Contains(t, context, "These instructions list selected Kandev tools, not the complete MCP catalog.")
-	assert.Contains(t, context, "native tool search or discovery")
-	assert.Contains(t, context, "An omitted entry here does not mean that the tool is unavailable.")
+	assert.Contains(t, context, "This index is complete for task mode.")
+	assert.Contains(t, context, "select it by exact name")
+	assert.Contains(t, context, "An unlisted tool is not available in this session.")
 }
 
 func TestFormatKandevContext_CanvasGuidanceFollowsCapability(t *testing.T) {
@@ -59,7 +62,10 @@ func TestKandevContext_RenderedSizesDeliverRecordedCompaction(t *testing.T) {
 		// 130-byte request_approval_kandev line to the user-question section, so
 		// the fork baseline is raised by the same amount to keep the reduction
 		// assertion measuring the rich-output compaction rather than the added line.
-		recordedOrdinaryPromptBytesBeforeCompaction = 4934
+		// The fork also adds a 263-byte cancel_step_worker_kandev line to the
+		// coordinator controls so task-mode coordinators can discover the scoped
+		// worker cancellation tool; the baseline is raised by that amount too.
+		recordedOrdinaryPromptBytesBeforeCompaction = 8300
 		minimumRenderedReductionBytes               = 400
 	)
 	// This baseline is a recorded rendered prompt from before rich-output
@@ -72,4 +78,42 @@ func TestKandevContext_RenderedSizesDeliverRecordedCompaction(t *testing.T) {
 	t.Logf("rendered prompt sizes: ordinary=%d bytes, canvas=%d bytes, baseline=%d bytes, reduction=%d bytes",
 		len([]byte(ordinary)), len([]byte(canvas)), recordedOrdinaryPromptBytesBeforeCompaction,
 		recordedOrdinaryPromptBytesBeforeCompaction-len([]byte(ordinary)))
+}
+
+// TestKandevContext_IndexesEveryTaskModeTool prevents the prompt from drifting
+// back to a curated subset. Clients such as Claude resolve MCP tools by exact
+// name, so a tool that is absent from the prompt is effectively undiscoverable.
+// The generated catalog is the source of truth for the task surface.
+func TestKandevContext_IndexesEveryTaskModeTool(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "..", "docs", "public", "mcp-tool-catalog.json")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err, "generated MCP tool catalog is missing")
+	var entries []struct {
+		Surface string `json:"surface"`
+		Name    string `json:"name"`
+	}
+	require.NoError(t, json.Unmarshal(data, &entries))
+
+	context := FormatKandevContextWithOptions("task", "session", KandevContextOptions{
+		RequiresCompletionSignal:       true,
+		IncludeCoordinatorTaskControls: true,
+		IncludeTaskTitleTool:           true,
+		IncludeUserQuestionTool:        true,
+		IncludeCanvasGuidance:          true,
+	})
+	checked := 0
+	for _, entry := range entries {
+		if entry.Surface != "kanban-task" {
+			continue
+		}
+		// These resolve IDs for create_task but are configuration-surface
+		// concerns; TestKandevContext_DoesNotContainConfigTools keeps them out
+		// of the task prompt on purpose.
+		if entry.Name == "list_agents_kandev" || entry.Name == "list_executor_profiles_kandev" {
+			continue
+		}
+		checked++
+		assert.Contains(t, context, entry.Name, "task-mode prompt must name %s", entry.Name)
+	}
+	require.NotZero(t, checked, "catalog must contain the kanban-task surface")
 }

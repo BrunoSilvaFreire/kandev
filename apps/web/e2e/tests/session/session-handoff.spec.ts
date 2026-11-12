@@ -6,21 +6,17 @@ const DONE_STATES = ["COMPLETED", "WAITING_FOR_INPUT"];
 
 const HANDOFF_SUMMARY = "Handoff summary: completed the prior session work.";
 
-async function mockSummarizeUtility(testPage: import("@playwright/test").Page) {
-  let summarizeRequestCount = 0;
-  await testPage.route("**/api/v1/utility/execute", async (route) => {
-    const request = route.request().postDataJSON() as { utility_agent_id?: string };
-    if (request.utility_agent_id === "builtin-summarize-session") summarizeRequestCount += 1;
+async function mockHandoffDraft(testPage: import("@playwright/test").Page) {
+  let draftRequestCount = 0;
+  await testPage.route("**/api/v1/task-sessions/*/handoff-draft", async (route) => {
+    draftRequestCount += 1;
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({
-        success: true,
-        response: HANDOFF_SUMMARY,
-      }),
+      body: JSON.stringify({ handoff: HANDOFF_SUMMARY, prompt: HANDOFF_SUMMARY, attached: [] }),
     });
   });
-  return () => summarizeRequestCount;
+  return () => draftRequestCount;
 }
 
 async function createProfiles(
@@ -47,7 +43,7 @@ test.describe("Session handoff", () => {
     test.setTimeout(120_000);
 
     const { profileA, profileB } = await createProfiles(apiClient);
-    const getSummarizeRequestCount = await mockSummarizeUtility(testPage);
+    const getDraftRequestCount = await mockHandoffDraft(testPage);
 
     const task = await apiClient.createTaskWithAgent(
       seedData.workspaceId,
@@ -103,7 +99,7 @@ test.describe("Session handoff", () => {
       "negative-assertion",
       "prove opening a handoff does not invoke the summary utility",
     );
-    expect(getSummarizeRequestCount()).toBe(0);
+    expect(getDraftRequestCount()).toBe(0);
 
     await contextTrigger.click();
     const summaryOption = testPage.getByRole("option", {
@@ -112,7 +108,7 @@ test.describe("Session handoff", () => {
     await expect(summaryOption).toBeVisible();
     await summaryOption.click();
     await expect(prompt).toHaveValue(HANDOFF_SUMMARY, { timeout: 15_000 });
-    await expect.poll(getSummarizeRequestCount).toBe(1);
+    await expect.poll(getDraftRequestCount).toBe(1);
 
     await handoffDialog.getByRole("button", { name: "Cancel" }).click();
     await expect(handoffDialog).not.toBeVisible({ timeout: 5_000 });
@@ -123,7 +119,7 @@ test.describe("Session handoff", () => {
     await expect(
       session.handoffDialog().locator("button").filter({ hasText: "Blank" }),
     ).toBeVisible();
-    expect(getSummarizeRequestCount()).toBe(1);
+    expect(getDraftRequestCount()).toBe(1);
 
     await prompt.fill("/e2e:simple-message");
     await session.newSessionStartButton().click();
@@ -149,7 +145,7 @@ test.describe("Session handoff", () => {
     const handoffSession = updated.find(({ id }) => id !== session1Id);
     expect(handoffSession?.id).toBe(handoffSessionId);
     expect(handoffSession?.agent_profile_id).toBe(profileB.id);
-    expect(getSummarizeRequestCount()).toBe(1);
+    expect(getDraftRequestCount()).toBe(1);
   });
 
   test("handoff can move the task to a destination step", async ({
@@ -160,7 +156,7 @@ test.describe("Session handoff", () => {
     test.setTimeout(120_000);
 
     const { profileA, profileB } = await createProfiles(apiClient);
-    await mockSummarizeUtility(testPage);
+    await mockHandoffDraft(testPage);
 
     const task = await apiClient.createTaskWithAgent(
       seedData.workspaceId,
@@ -233,4 +229,233 @@ test.describe("Session handoff", () => {
     expect(handoffId).toBeDefined();
     expect(handoffId).not.toBe(session1Id);
   });
+});
+
+async function openResumeHandoffPanel(
+  testPage: import("@playwright/test").Page,
+): Promise<import("@playwright/test").Locator> {
+  const control = testPage.getByTestId("resume-handoff-control");
+  await expect(control).toBeVisible({ timeout: 20_000 });
+  await control.click();
+  const panel = testPage.getByTestId("resume-handoff-popover");
+  await expect(panel).toBeVisible({ timeout: 5_000 });
+  return panel;
+}
+
+test.describe("Resume with handoff control", () => {
+  test("stays compact and opens the handoff panel", async ({ testPage, apiClient, seedData }) => {
+    test.setTimeout(120_000);
+    const { profileA } = await createProfiles(apiClient);
+    await apiClient.saveUserSettings({ default_utility_agent_profile_id: profileA.id });
+
+    const task = await apiClient.createTaskWithAgent(
+      seedData.workspaceId,
+      "Resume Control Task",
+      profileA.id,
+      {
+        description: "/e2e:simple-message",
+        workflow_id: seedData.workflowId,
+        workflow_step_id: seedData.startStepId,
+        repository_ids: [seedData.repositoryId],
+      },
+    );
+    await expect
+      .poll(
+        async () => {
+          const { sessions } = await apiClient.listTaskSessions(task.id);
+          return DONE_STATES.includes(sessions[0]?.state ?? "");
+        },
+        { timeout: 30_000, message: "Waiting for the session to settle" },
+      )
+      .toBe(true);
+
+    await testPage.goto(`/t/${task.id}`);
+    const session = new SessionPage(testPage);
+    await session.waitForLoad();
+
+    const control = testPage.getByTestId("resume-handoff-control");
+    await expect(control).toBeVisible({ timeout: 20_000 });
+    // No cache warning yet: the control is the compact icon form.
+    await expect(control).not.toContainText("Resume with handoff");
+
+    await control.click();
+    const panel = testPage.getByTestId("resume-handoff-popover");
+    await expect(panel).toBeVisible({ timeout: 5_000 });
+    await expect(panel.getByTestId("resume-handoff-action")).toBeVisible();
+    await expect(panel.getByTestId("handoff-instructions")).toBeVisible();
+  });
+
+  test("stays visible when the desktop toolbar collapses", async ({
+    testPage,
+    apiClient,
+    seedData,
+  }) => {
+    test.setTimeout(120_000);
+    const { profileA } = await createProfiles(apiClient);
+    await apiClient.saveUserSettings({ default_utility_agent_profile_id: profileA.id });
+
+    const task = await apiClient.createTaskWithAgent(
+      seedData.workspaceId,
+      "Resume Collapsed Toolbar Task",
+      profileA.id,
+      {
+        description: "/e2e:simple-message",
+        workflow_id: seedData.workflowId,
+        workflow_step_id: seedData.startStepId,
+        repository_ids: [seedData.repositoryId],
+      },
+    );
+    await expect
+      .poll(
+        async () => {
+          const { sessions } = await apiClient.listTaskSessions(task.id);
+          return DONE_STATES.includes(sessions[0]?.state ?? "");
+        },
+        { timeout: 30_000, message: "Waiting for the session to settle" },
+      )
+      .toBe(true);
+
+    // A narrow-but-desktop width collapses the collapsible toolbar items; the
+    // resume control lives outside them and must stay reachable.
+    await testPage.setViewportSize({ width: 900, height: 800 });
+    await testPage.goto(`/t/${task.id}`);
+    const session = new SessionPage(testPage);
+    await session.waitForLoad();
+
+    await expect(testPage.getByTestId("resume-handoff-control")).toBeVisible({
+      timeout: 20_000,
+    });
+  });
+
+  test("resumes with instructions and an attached session", async ({
+    testPage,
+    apiClient,
+    seedData,
+  }) => {
+    test.setTimeout(120_000);
+    const { profileA } = await createProfiles(apiClient);
+    await apiClient.saveUserSettings({ default_utility_agent_profile_id: profileA.id });
+
+    const task = await apiClient.createTaskWithAgent(
+      seedData.workspaceId,
+      "Resume Options Task",
+      profileA.id,
+      {
+        description: "/e2e:simple-message",
+        workflow_id: seedData.workflowId,
+        workflow_step_id: seedData.startStepId,
+        repository_ids: [seedData.repositoryId],
+      },
+    );
+    await expect
+      .poll(
+        async () => {
+          const { sessions } = await apiClient.listTaskSessions(task.id);
+          return DONE_STATES.includes(sessions[0]?.state ?? "");
+        },
+        { timeout: 30_000, message: "Waiting for the session to settle" },
+      )
+      .toBe(true);
+
+    const { sessions } = await apiClient.listTaskSessions(task.id);
+    const sourceId = sessions[0].id;
+    const prior = await apiClient.seedTaskSession(task.id, {
+      state: "WAITING_FOR_INPUT",
+      sessionId: "resume-attach-prior",
+      agentProfileId: profileA.id,
+    });
+
+    await testPage.goto(`/t/${task.id}`);
+    const session = new SessionPage(testPage);
+    await session.waitForLoad();
+
+    const panel = await openResumeHandoffPanel(testPage);
+    await panel.getByTestId("handoff-instructions").fill("Include the review constraints");
+    await panel.getByTestId(`handoff-attach-${prior.session_id}`).click();
+
+    const resumeRequest = testPage.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === `/api/v1/task-sessions/${sourceId}/resume-with-handoff`,
+    );
+    await panel.getByTestId("resume-handoff-action").click();
+
+    expect((await resumeRequest).postDataJSON()).toMatchObject({
+      instructions: "Include the review constraints",
+      attached_session_ids: [prior.session_id],
+      discovery: "none",
+    });
+  });
+});
+
+/** Usage totals whose newest event is ~55 minutes old: the "near expiry" band. */
+function nearExpiryUsageBody(sessionId: string) {
+  const lastEventAt = new Date(Date.now() - 55 * 60 * 1000).toISOString();
+  return {
+    scope: "session",
+    scope_id: sessionId,
+    tokens_in: 120,
+    tokens_cached_read: 0,
+    tokens_cached_write: 0,
+    tokens_out: 20,
+    tokens_thought: 0,
+    tokens_total: 140,
+    cost_subcents: 0,
+    event_count: 1,
+    estimated_event_count: 0,
+    unpriced_event_count: 0,
+    output_tokens_complete: true,
+    first_event_at: lastEventAt,
+    last_event_at: lastEventAt,
+  };
+}
+
+test("warns near cache expiry with a labeled highlighted control", async ({
+  testPage,
+  apiClient,
+  seedData,
+}) => {
+  test.setTimeout(120_000);
+  const { profileA } = await createProfiles(apiClient);
+  await apiClient.saveUserSettings({ default_utility_agent_profile_id: profileA.id });
+  await mockHandoffDraft(testPage);
+
+  const task = await apiClient.createTaskWithAgent(
+    seedData.workspaceId,
+    "Resume Warning Task",
+    profileA.id,
+    {
+      description: "/e2e:simple-message",
+      workflow_id: seedData.workflowId,
+      workflow_step_id: seedData.startStepId,
+      repository_ids: [seedData.repositoryId],
+    },
+  );
+  await expect
+    .poll(
+      async () => {
+        const { sessions } = await apiClient.listTaskSessions(task.id);
+        return DONE_STATES.includes(sessions[0]?.state ?? "");
+      },
+      { timeout: 30_000, message: "Waiting for the session to settle" },
+    )
+    .toBe(true);
+
+  const { sessions } = await apiClient.listTaskSessions(task.id);
+  const sessionId = sessions[0].id;
+  await testPage.route(`**/api/v1/tasks/${task.id}/sessions/${sessionId}/usage`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify(nearExpiryUsageBody(sessionId)),
+    });
+  });
+
+  await testPage.goto(`/t/${task.id}`);
+  const session = new SessionPage(testPage);
+  await session.waitForLoad();
+
+  const control = testPage.getByTestId("resume-handoff-control");
+  await expect(control).toBeVisible({ timeout: 20_000 });
+  await expect(control).toContainText("Resume with handoff", { timeout: 20_000 });
 });

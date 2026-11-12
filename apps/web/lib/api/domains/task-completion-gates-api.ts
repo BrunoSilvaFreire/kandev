@@ -1,7 +1,13 @@
 import { fetchJson, type ApiRequestOptions } from "../client";
 
 export type TaskCompletionEvidenceSubject = {
-  kind: "task_revision" | "execution" | "artifact_revision" | "github_pr_head";
+  kind:
+    | "task_revision"
+    | "execution"
+    | "artifact_revision"
+    | "github_pr_head"
+    | "plan_increment"
+    | "human_attestation";
   id: string;
   revision?: string;
 };
@@ -33,6 +39,8 @@ export type TaskCompletionGateSnapshot = {
   task_id: string;
   workspace_id: string;
   revision: number;
+  plan_revision_id?: string;
+  plan_write_version?: string;
   criteria: TaskCompletionCriterion[];
   blockers?: TaskCompletionBlocker[];
   blocked: boolean;
@@ -60,6 +68,8 @@ export type TaskCompletionCriterionInput = {
 export type SetTaskCompletionCriteriaRequest = {
   expected_revision: number;
   criteria: TaskCompletionCriterionInput[];
+  replacement_intent?: boolean;
+  plan_revision_id?: string;
   human_confirmation?: { expected_revision: number; reason: string };
 };
 

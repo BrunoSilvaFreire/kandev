@@ -1055,6 +1055,65 @@ func TestSwitchSessionForStep_ParkOnEndRestoresQueueAfterReuseParkingFails(t *te
 	}
 }
 
+func TestReuseMarkedFollowUpSessionRequiresSuccessfulAdoptionWrite(t *testing.T) {
+	ctx := context.Background()
+	fixture := newProfileSwitchFixture(t, models.WorkflowProfileSessionStartPolicyReuse, models.WorkflowProfileSessionEndPolicyPark)
+	existing := &models.TaskSession{
+		ID: "session-marked", TaskID: "t1", AgentProfileID: "profile-a",
+		State:     models.TaskSessionStateWaitingForInput,
+		Metadata:  map[string]interface{}{models.SessionMetaKeyCompletionFollowUp: true},
+		StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}
+	require.NoError(t, fixture.repo.CreateTaskSession(ctx, existing))
+	failing := failCompletionFollowUpRemovalRepo{repoStore: fixture.repo, marker: fixture.repo, remover: fixture.repo}
+	fixture.svc.repo = failing
+
+	_, err := fixture.svc.reuseSessionForStepWithEndPolicy(ctx, "t1", fixture.current, existing, models.WorkflowProfileSessionEndPolicyPark)
+	require.Error(t, err)
+	require.ErrorContains(t, err, "conditional marker removal failed")
+}
+
+func TestReuseMarkedFollowUpSessionChecksAdoptionAfterNonParkSettlement(t *testing.T) {
+	ctx := context.Background()
+	fixture := newProfileSwitchFixture(t, models.WorkflowProfileSessionStartPolicyReuse, models.WorkflowProfileSessionEndPolicyComplete)
+	existing := &models.TaskSession{
+		ID: "session-marked-complete", TaskID: "t1", AgentProfileID: "profile-a",
+		State:     models.TaskSessionStateWaitingForInput,
+		Metadata:  map[string]interface{}{models.SessionMetaKeyCompletionFollowUp: true},
+		StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}
+	require.NoError(t, fixture.repo.CreateTaskSession(ctx, existing))
+	fixture.svc.repo = failCompletionFollowUpRemovalRepo{repoStore: fixture.repo, marker: fixture.repo, remover: fixture.repo}
+
+	_, err := fixture.svc.reuseSessionForStepWithEndPolicy(ctx, "t1", fixture.current, existing, models.WorkflowProfileSessionEndPolicyComplete)
+	require.ErrorContains(t, err, "conditional marker removal failed")
+	stored, err := fixture.repo.GetTaskSession(ctx, existing.ID)
+	require.NoError(t, err)
+	require.True(t, models.IsCompletionFollowUpSession(stored.Metadata), "failed adoption must retain follow-up ownership")
+}
+
+type failCompletionFollowUpRemovalRepo struct {
+	repoStore
+	marker  workflowProfileSwitchStopIntentMarker
+	remover workflowProfileSwitchStopIntentRemover
+}
+
+func (r failCompletionFollowUpRemovalRepo) SetSessionMetadataKey(ctx context.Context, sessionID, key string, value interface{}) error {
+	return r.repoStore.SetSessionMetadataKey(ctx, sessionID, key, value)
+}
+
+func (r failCompletionFollowUpRemovalRepo) RemoveSessionMetadataKeyIfJSONValue(context.Context, string, string, interface{}) (bool, error) {
+	return false, errors.New("conditional marker removal failed")
+}
+
+func (r failCompletionFollowUpRemovalRepo) SetSessionMetadataKeyIfStamp(ctx context.Context, sessionID, key, stamp string, value interface{}) (bool, error) {
+	return r.marker.SetSessionMetadataKeyIfStamp(ctx, sessionID, key, stamp, value)
+}
+
+func (r failCompletionFollowUpRemovalRepo) RemoveSessionMetadataKeyIfStamp(ctx context.Context, sessionID, key, stamp string) (bool, error) {
+	return r.remover.RemoveSessionMetadataKeyIfStamp(ctx, sessionID, key, stamp)
+}
+
 func TestSwitchSessionForStep_ParkOnEndContinuesWhenRuntimeStopFails(t *testing.T) {
 	ctx := context.Background()
 	fixture := newProfileSwitchFixture(t, models.WorkflowProfileSessionStartPolicyReuse, models.WorkflowProfileSessionEndPolicyPark)

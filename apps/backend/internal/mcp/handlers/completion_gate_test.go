@@ -7,7 +7,11 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/kandev/kandev/internal/auth/authn"
+	"github.com/kandev/kandev/internal/clarification"
+	clarificationprotocol "github.com/kandev/kandev/internal/clarification/protocol"
 	"github.com/kandev/kandev/internal/task/models"
+	"github.com/kandev/kandev/internal/task/service"
 	workflowmodels "github.com/kandev/kandev/internal/workflow/models"
 	v1 "github.com/kandev/kandev/pkg/api/v1"
 	ws "github.com/kandev/kandev/pkg/websocket"
@@ -97,6 +101,199 @@ func TestHandleRecordPlanMinorApprovalValidationAndBaseline(t *testing.T) {
 	require.NoError(t, err)
 	assertWSError(t, resp, ws.ErrorCodeConflict)
 	assert.Contains(t, string(resp.Payload), "minor_approval_no_human_baseline")
+}
+
+func TestCriteriaChangeApprovalRecoversArchitectHandoff(t *testing.T) {
+	svc, repo, wfCtrl, wfRepo, db := newTestTaskServiceWithWorkflowDB(t)
+	ctx := context.Background()
+	const taskID = "task-criteria-change-recovery"
+	const sessionID = "session-criteria-change-recovery"
+	const pendingID = "pending-criteria-change-recovery"
+	const planRevisionID = "rev-criteria-change-recovery"
+	seedRunningTask(t, repo, "ws-criteria-change-recovery", "wf-criteria-change-recovery", taskID, sessionID, "step-architect")
+	seedApprovedPlanRevisionForTask(t, ctx, db, taskID, planRevisionID)
+
+	now := time.Now().UTC()
+	architect := &workflowmodels.WorkflowStep{
+		ID: "step-architect", WorkflowID: "wf-criteria-change-recovery", Name: "Architect", Position: 0,
+		CreatedAt: now, UpdatedAt: now,
+		Events: workflowmodels.StepEvents{Transitions: []workflowmodels.StepTransition{{
+			Name: "implement", Direction: workflowmodels.TransitionDirectionForward, ToStepID: "step-implement",
+		}}},
+	}
+	require.NoError(t, wfRepo.CreateStep(ctx, architect))
+	require.NoError(t, wfRepo.CreateStep(ctx, &workflowmodels.WorkflowStep{
+		ID: "step-implement", WorkflowID: "wf-criteria-change-recovery", Name: "Implement", Position: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}))
+
+	criteria, err := svc.SetTaskCompletionCriteria(ctx, taskID, service.SetTaskCompletionCriteriaRequest{
+		PlanRevisionID: planRevisionID,
+		Criteria: []models.TaskCompletionCriterion{
+			{ID: "I1", Description: "Approval request is durable", EvidenceSubject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidencePlanIncrement, ID: "I1"}},
+			{ID: "I2", Description: "Human decision is atomic", EvidenceSubject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidencePlanIncrement, ID: "I2"}},
+			{ID: "I3", Description: "Old architect increment", EvidenceSubject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidencePlanIncrement, ID: "I3"}},
+		},
+	})
+	require.NoError(t, err)
+	for _, id := range []string{"I1", "I2"} {
+		_, err := svc.VerifyTaskCompletionCriterion(ctx, taskID, service.VerifyTaskCompletionCriterionRequest{
+			ExpectedRevision: criteria.Revision,
+			CriterionID:      id,
+			Evidence: models.TaskCompletionEvidence{
+				Subject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidencePlanIncrement, ID: id},
+				Summary: "Verified before the criteria replacement.",
+			},
+		})
+		require.NoError(t, err)
+	}
+
+	// A plan-bound gate can become stale when the approved revision advances.
+	// The fixture uses the current approved receipt but an old binding to model
+	// the gate blocker that the human approval is intended to repair.
+	_, err = db.ExecContext(ctx, `UPDATE task_completion_sets SET plan_write_version = ? WHERE task_id = ?`, "wv-previous-architect", taskID)
+	require.NoError(t, err)
+	staleGate, err := svc.GetTaskCompletionGate(ctx, taskID)
+	require.NoError(t, err)
+	require.True(t, staleGate.PlanStale)
+
+	question := clarification.ApprovalQuestion("Replace completion criteria")
+	change := &clarificationprotocol.TaskCompletionCriteriaChangeApproval{
+		ExpectedRevision: staleGate.Revision,
+		PlanRevisionID:   planRevisionID,
+		PlanWriteVersion: "wv-" + planRevisionID,
+		OldCriteria: []clarificationprotocol.CompletionCriterion{
+			{ID: "I1", Description: "Approval request is durable", EvidenceSubject: clarificationprotocol.CompletionEvidenceSubject{Kind: "plan_increment", ID: "I1"}},
+			{ID: "I2", Description: "Human decision is atomic", EvidenceSubject: clarificationprotocol.CompletionEvidenceSubject{Kind: "plan_increment", ID: "I2"}},
+			{ID: "I3", Description: "Old architect increment", EvidenceSubject: clarificationprotocol.CompletionEvidenceSubject{Kind: "plan_increment", ID: "I3"}},
+		},
+		ProposedCriteria: []clarificationprotocol.CompletionCriterion{
+			{ID: "I1", Description: "Approval request is durable", EvidenceSubject: clarificationprotocol.CompletionEvidenceSubject{Kind: "plan_increment", ID: "I1"}},
+			{ID: "I2", Description: "Human decision is atomic", EvidenceSubject: clarificationprotocol.CompletionEvidenceSubject{Kind: "plan_increment", ID: "I2"}},
+			{ID: "I3", Description: "Implement the approved replacement", EvidenceSubject: clarificationprotocol.CompletionEvidenceSubject{Kind: "plan_increment", ID: "I3"}},
+		},
+		Rationale: "The newly approved plan replaces the old I3 scope.",
+	}
+	meta := clarificationprotocol.ApprovalMeta{Subject: clarificationprotocol.ApprovalSubjectTaskCompletionCriteriaChange, Title: "Replace completion criteria", CriteriaChange: change}
+	questionData, err := json.Marshal(question)
+	require.NoError(t, err)
+	var questionMeta map[string]interface{}
+	require.NoError(t, json.Unmarshal(questionData, &questionMeta))
+	metaData, err := json.Marshal(meta)
+	require.NoError(t, err)
+	var approvalMeta map[string]interface{}
+	require.NoError(t, json.Unmarshal(metaData, &approvalMeta))
+	turnID := "turn-criteria-change-recovery"
+	require.NoError(t, repo.CreateTurn(ctx, &models.Turn{
+		ID: turnID, TaskSessionID: sessionID, TaskID: taskID, StartedAt: now, CreatedAt: now,
+	}))
+	require.NoError(t, repo.CreateMessage(ctx, &models.Message{
+		ID: "message-" + pendingID, TaskSessionID: sessionID, TaskID: taskID, TurnID: turnID,
+		AuthorType: models.MessageAuthorAgent, Type: models.MessageTypeClarificationRequest,
+		Metadata: map[string]interface{}{
+			"pending_id": pendingID, "question_id": clarification.ApprovalQuestionID,
+			"question": questionMeta, "status": "pending", "approval": approvalMeta,
+		},
+		CreatedAt: now,
+	}))
+
+	inbox, err := repo.ListPendingInteractions(ctx, models.PendingInteractionFilter{SessionIDs: []string{sessionID}})
+	require.NoError(t, err)
+	require.Len(t, inbox, 1)
+	assert.Equal(t, pendingID, inbox[0].Metadata["pending_id"], "approval request should be in the durable Needs-you projection")
+
+	store := clarification.NewStore(time.Minute)
+	store.CreateRequest(&clarification.Request{
+		PendingID: pendingID, SessionID: sessionID, TaskID: taskID,
+		Questions: []clarification.Question{question}, Approval: &meta,
+	})
+	waitEntered := make(chan struct{}, 1)
+	store.SetOnWaitEntered(func(string) { waitEntered <- struct{}{} })
+	waitDone := make(chan error, 1)
+	go func() {
+		_, waitErr := store.WaitForResponse(ctx, pendingID)
+		waitDone <- waitErr
+	}()
+	select {
+	case <-waitEntered:
+	case <-time.After(time.Second):
+		t.Fatal("approval waiter did not start")
+	}
+	resolver := clarification.NewResolver(
+		store, repo, criteriaChangeResolverMessageCreator{repo: repo}, allowCriteriaChangeTaskAccess{},
+		nil, nil, nil, testLogger(t),
+	)
+	answerCtx := authn.WithIdentity(ctx, authn.Identity{UserID: "human-reviewer", Role: authn.RoleAdmin, Synthetic: false})
+	resolution, claimed, err := resolver.ResolveBundle(answerCtx, pendingID, clarification.Outcome{Answers: []clarification.Answer{{
+		QuestionID:      clarification.ApprovalQuestionID,
+		SelectedOptions: []string{clarificationprotocol.ApprovalDecisionApprove},
+		CustomText:      "Approved the revised scope from the current plan.",
+	}}})
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.Equal(t, "answered", resolution.Status)
+	require.NoError(t, <-waitDone, "active agent waiter should receive the committed approval")
+
+	updated, err := svc.GetTaskCompletionGate(ctx, taskID)
+	require.NoError(t, err)
+	assert.False(t, updated.PlanStale, "approval should clear the plan_revision_stale blocker")
+	assert.Equal(t, planRevisionID, updated.PlanRevisionID)
+	assert.True(t, updated.Criteria[0].VerifiedRevision > 0, "unchanged I1 evidence should survive")
+	assert.True(t, updated.Criteria[1].VerifiedRevision > 0, "unchanged I2 evidence should survive")
+	assert.Equal(t, int64(0), updated.Criteria[2].VerifiedRevision, "replacement I3 must stay unverified")
+	assert.True(t, updated.Blocked, "unverified replacement work must continue to block completion")
+
+	move := &Handlers{taskSvc: svc, workflowCtrl: wfCtrl, logger: testLogger(t).WithFields()}
+	moveMessage := makeWSMessage(t, ws.ActionMCPMoveTask, map[string]interface{}{
+		"task_id": taskID, "transition": "implement", "dry_run": true,
+	})
+	moveResponse, err := move.handleMoveTask(ctx, moveMessage)
+	require.NoError(t, err)
+	if moveResponse.Type == ws.MessageTypeError {
+		t.Fatalf("Implement handoff dry-run remained blocked after approval: %s", moveResponse.Payload)
+	}
+	var moveResult moveDryRunResponse
+	require.NoError(t, json.Unmarshal(moveResponse.Payload, &moveResult))
+	assert.Equal(t, "step-implement", moveResult.WorkflowStepID)
+	assert.Equal(t, "would_defer", moveResult.Disposition, "active Architect turn should defer the handoff until turn end")
+	assert.NotNil(t, moveResult.GateAdvisory)
+	assert.Equal(t, false, moveResult.GateAdvisory["plan_stale"])
+}
+
+type allowCriteriaChangeTaskAccess struct{}
+
+func (allowCriteriaChangeTaskAccess) AuthorizeTaskAccess(context.Context, string) error { return nil }
+
+type criteriaChangeResolverMessageCreator struct {
+	repo interface {
+		CompleteActiveClarificationBundle(context.Context, string, string, map[string]interface{}) ([]*models.Message, bool, error)
+		FinalizeClarificationResponseDelivery(context.Context, string, string, []*models.Message) ([]*models.Message, bool, error)
+		RestoreActiveClarificationBundle(context.Context, string, string, []*models.Message) ([]*models.Message, bool, error)
+	}
+}
+
+func (c criteriaChangeResolverMessageCreator) CreateClarificationRequestMessages(ctx context.Context, taskID, sessionID, pendingID string, questions []clarification.Question, clarificationContext string, approval *clarification.ApprovalMeta) ([]string, error) {
+	return nil, nil
+}
+
+func (c criteriaChangeResolverMessageCreator) UpdateClarificationMessage(ctx context.Context, sessionID, pendingID, questionID, status string, answer *clarification.Answer) error {
+	return nil
+}
+
+func (c criteriaChangeResolverMessageCreator) CompleteActiveClarificationBundle(ctx context.Context, pendingID, status string, responses map[string]interface{}) ([]*models.Message, bool, error) {
+	return c.repo.CompleteActiveClarificationBundle(ctx, pendingID, status, responses)
+}
+
+func (c criteriaChangeResolverMessageCreator) FinalizeClarificationResponseDelivery(ctx context.Context, pendingID, status string, claimed []*models.Message) ([]*models.Message, bool, error) {
+	return c.repo.FinalizeClarificationResponseDelivery(ctx, pendingID, status, claimed)
+}
+
+func (c criteriaChangeResolverMessageCreator) RestoreActiveClarificationBundle(ctx context.Context, pendingID, status string, claimed []*models.Message) ([]*models.Message, bool, error) {
+	return c.repo.RestoreActiveClarificationBundle(ctx, pendingID, status, claimed)
+}
+
+func (c criteriaChangeResolverMessageCreator) PublishClarificationBundleUpdates(context.Context, []*models.Message) error {
+	return nil
 }
 
 func TestHandleSetTaskCompletionCriteria(t *testing.T) {

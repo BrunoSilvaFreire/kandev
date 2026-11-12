@@ -15,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/kandev/kandev/internal/auth/authn"
 	"github.com/kandev/kandev/internal/common/constants"
 	"github.com/kandev/kandev/internal/common/logger"
 	"github.com/kandev/kandev/internal/orchestrator"
@@ -751,6 +752,9 @@ type httpBulkMoveTasksRequest struct {
 	TargetWorkflowID string   `json:"target_workflow_id"`
 	TargetStepID     string   `json:"target_step_id"`
 	TaskIDs          []string `json:"task_ids,omitempty"`
+	// OverrideCoordinator is a human-confirmed takeover. It is honored only
+	// when the request carries an authenticated user identity.
+	OverrideCoordinator bool `json:"override_coordinator,omitempty"`
 }
 
 func (h *TaskHandlers) httpBulkMoveTasks(c *gin.Context) {
@@ -771,10 +775,14 @@ func (h *TaskHandlers) httpBulkMoveTasks(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "source_workflow_id, target_workflow_id, and target_step_id are required"})
 		return
 	}
-	result, err := h.service.BulkMoveTasks(
+	if body.OverrideCoordinator && !authorizeHumanCoordinatorOverride(c) {
+		return
+	}
+	result, err := h.service.BulkMoveTasksWithOptions(
 		c.Request.Context(),
 		body.SourceWorkflowID, body.SourceStepID,
 		body.TargetWorkflowID, body.TargetStepID,
+		service.BulkMoveOptions{ForceCoordinatorOverride: body.OverrideCoordinator},
 	)
 	if err != nil {
 		h.logger.Error("failed to bulk move tasks", zap.Error(err))
@@ -785,11 +793,15 @@ func (h *TaskHandlers) httpBulkMoveTasks(c *gin.Context) {
 }
 
 func (h *TaskHandlers) httpBulkMoveSelectedTasks(c *gin.Context, body httpBulkMoveTasksRequest) {
-	result, err := h.service.BulkMoveSelectedTasks(
+	if body.OverrideCoordinator && !authorizeHumanCoordinatorOverride(c) {
+		return
+	}
+	result, err := h.service.BulkMoveSelectedTasksWithOptions(
 		c.Request.Context(),
 		body.TaskIDs,
 		body.TargetWorkflowID,
 		body.TargetStepID,
+		service.BulkMoveOptions{ForceCoordinatorOverride: body.OverrideCoordinator},
 	)
 	if err != nil {
 		// A single-task move can name its gate; a multi-task refusal cannot.
@@ -1871,6 +1883,28 @@ type httpMoveTaskRequest struct {
 	EntryOptions       *workflowmove.EntryOptions                 `json:"entry_options,omitempty"`
 	WorkflowChange     *models.WorkflowChangeRequest              `json:"workflow_change,omitempty"`
 	CompletionOverride *service.TaskCompletionMoveOverrideRequest `json:"completion_override,omitempty"`
+	// OverrideCoordinator is a human-confirmed takeover. It is honored only
+	// when the request carries an authenticated user identity.
+	OverrideCoordinator bool `json:"override_coordinator,omitempty"`
+}
+
+// authorizeHumanCoordinatorOverride rejects a takeover that is not backed by
+// an authenticated human identity. In disabled-auth mode the middleware's
+// synthetic admin identity satisfies this, matching every other human action.
+func authorizeHumanCoordinatorOverride(c *gin.Context) bool {
+	if !humanCoordinatorOverrideAllowed(c.Request.Context()) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "coordinator override requires an authenticated human"})
+		return false
+	}
+	return true
+}
+
+// humanCoordinatorOverrideAllowed reports whether ctx carries a human user
+// identity. Both the HTTP and WS human move surfaces use it; agent/MCP paths
+// never construct a force option, so they never consult it.
+func humanCoordinatorOverrideAllowed(ctx context.Context) bool {
+	identity, ok := authn.IdentityFromContext(ctx)
+	return ok && strings.TrimSpace(identity.UserID) != ""
 }
 
 // httpReorderStepTasksRequest is the frozen reorder request contract
@@ -1943,11 +1977,15 @@ func (h *TaskHandlers) httpMoveTask(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "workflow_id and workflow_step_id are required"})
 		return
 	}
+	if body.OverrideCoordinator && !authorizeHumanCoordinatorOverride(c) {
+		return
+	}
 	result, err := h.service.MoveTaskWithOptions(
 		c.Request.Context(), c.Param("id"),
 		body.WorkflowID, body.WorkflowStepID, body.Position,
 		service.MoveTaskOptions{
 			AllowActivePrimarySession: true,
+			ForceCoordinatorOverride:  body.OverrideCoordinator,
 			StepHistoryActor:          wfmodels.StepTransitionActorHuman,
 			EntryOptions:              body.EntryOptions,
 			WorkflowChange:            body.WorkflowChange,

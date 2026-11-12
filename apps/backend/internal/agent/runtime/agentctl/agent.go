@@ -301,6 +301,9 @@ func (c *Client) SetMode(ctx context.Context, sessionID, modeID string) (ModeRes
 		if err := resp.ParsePayload(&errPayload); err != nil {
 			return result, fmt.Errorf("set mode failed: unable to parse error")
 		}
+		if errPayload.Code == ws.ErrorCodeSessionModeNotAdvertised {
+			return result, fmt.Errorf("set mode failed: %s: %w", errPayload.Message, streams.ErrSessionModeNotAdvertised)
+		}
 		return result, fmt.Errorf("set mode failed: %s", errPayload.Message)
 	}
 

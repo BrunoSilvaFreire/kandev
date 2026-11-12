@@ -48,6 +48,9 @@ func (r *Repository) initStepVisitsSchema() error {
 	`); err != nil {
 		return fmt.Errorf("create task session visit association table: %w", err)
 	}
+	if err := r.migrate.Apply("task_step_visits.coordinator_session_id", `ALTER TABLE task_step_visits ADD COLUMN coordinator_session_id TEXT NOT NULL DEFAULT ''`); err != nil {
+		return fmt.Errorf("add task step visit coordinator: %w", err)
+	}
 	if err := r.backfillTaskStepVisits(); err != nil {
 		return err
 	}
@@ -55,6 +58,153 @@ func (r *Repository) initStepVisitsSchema() error {
 		return fmt.Errorf("required task step visit migration: %w", err)
 	}
 	return nil
+}
+
+func (r *Repository) ClaimCurrentStepVisitCoordinator(ctx context.Context, taskID, stepID, sessionID string) (string, string, error) {
+	if taskID == "" || stepID == "" || sessionID == "" {
+		return "", "", fmt.Errorf("task, step, and coordinator session are required")
+	}
+	result, err := r.db.ExecContext(ctx, r.db.Rebind(`
+		UPDATE task_step_visits
+		SET coordinator_session_id = ?
+		WHERE task_id = ? AND visit_id = (
+			SELECT v.visit_id FROM task_step_visits v JOIN tasks t ON t.id = v.task_id
+			WHERE v.task_id = ? AND v.step_id = ? AND t.workflow_step_id = v.step_id
+			ORDER BY v.entry_ordinal DESC LIMIT 1
+		) AND coordinator_session_id = ''
+			AND EXISTS (
+				SELECT 1 FROM tasks t WHERE t.id = task_step_visits.task_id
+					AND t.workflow_step_id = task_step_visits.step_id AND t.workflow_step_id = ?
+			)
+			AND EXISTS (
+				SELECT 1 FROM task_sessions s
+				WHERE s.task_id = task_step_visits.task_id AND s.id = ?
+			)
+	`), sessionID, taskID, taskID, stepID, stepID, sessionID)
+	if err != nil {
+		return "", "", fmt.Errorf("claim step visit coordinator: %w", err)
+	}
+	if count, countErr := result.RowsAffected(); countErr != nil {
+		return "", "", fmt.Errorf("read step visit coordinator claim: %w", countErr)
+	} else if count == 0 {
+		visitID, _, coordinatorID, err := r.GetCurrentStepVisitCoordinator(ctx, taskID)
+		if err != nil {
+			return "", "", fmt.Errorf("load step visit coordinator: %w", err)
+		}
+		if coordinatorID == "" {
+			return "", "", models.ErrStepVisitNotFound
+		}
+		return visitID, coordinatorID, nil
+	}
+	visitID, _, coordinatorID, err := r.GetCurrentStepVisitCoordinator(ctx, taskID)
+	if err != nil {
+		return "", "", fmt.Errorf("load claimed step visit coordinator: %w", err)
+	}
+	return visitID, coordinatorID, nil
+}
+
+func (r *Repository) GetCurrentStepVisitCoordinator(ctx context.Context, taskID string) (visitID, stepID, coordinatorID string, err error) {
+	var result struct {
+		VisitID       string `db:"visit_id"`
+		StepID        string `db:"step_id"`
+		CoordinatorID string `db:"coordinator_session_id"`
+	}
+	err = r.db.GetContext(ctx, &result, r.db.Rebind(`
+		SELECT v.visit_id, v.step_id, v.coordinator_session_id
+		FROM tasks t
+		JOIN task_step_visits v ON v.task_id = t.id AND v.step_id = t.workflow_step_id
+		WHERE t.id = ? AND COALESCE(t.workflow_step_id, '') <> ''
+		ORDER BY v.entry_ordinal DESC LIMIT 1
+	`), taskID)
+	if err != nil {
+		return "", "", "", err
+	}
+	return result.VisitID, result.StepID, result.CoordinatorID, nil
+}
+
+// TransferStepVisitCoordinator atomically replaces the coordinator of a
+// specific step visit when the expected previous coordinator still holds it.
+// The compare-and-set on both the visit and the previous owner means a stale
+// routing attempt cannot overwrite a newer claim. A spawned worker, an
+// unrelated session, or a retired or missing visit cannot trigger a transfer.
+func (r *Repository) TransferStepVisitCoordinator(ctx context.Context, taskID, visitID, expectedPreviousCoordinator, newCoordinator string) (string, error) {
+	if taskID == "" || visitID == "" || newCoordinator == "" {
+		return "", fmt.Errorf("task, visit, and new coordinator session are required")
+	}
+	result, err := r.db.ExecContext(ctx, r.db.Rebind(`
+		UPDATE task_step_visits
+		SET coordinator_session_id = ?
+		WHERE task_id = ? AND visit_id = ?
+			AND coordinator_session_id = ?
+			AND EXISTS (
+				SELECT 1 FROM tasks t WHERE t.id = task_step_visits.task_id
+					AND t.workflow_step_id = task_step_visits.step_id
+			)
+			AND EXISTS (
+				SELECT 1 FROM task_sessions s WHERE s.task_id = task_step_visits.task_id AND s.id = ?
+			)
+	`), newCoordinator, taskID, visitID, expectedPreviousCoordinator, newCoordinator)
+	if err != nil {
+		return "", fmt.Errorf("transfer step visit coordinator: %w", err)
+	}
+	count, countErr := result.RowsAffected()
+	if countErr != nil {
+		return "", fmt.Errorf("read step visit coordinator transfer: %w", countErr)
+	}
+	if count == 0 {
+		return "", models.ErrStepVisitConflict
+	}
+	return visitID, nil
+}
+
+// RestoreStepVisitCoordinator conditionally compensates a launch admission.
+// An empty prior owner is a valid restore target; task/visit/current-owner
+// predicates prevent cleanup from overwriting a newer admission.
+func (r *Repository) RestoreStepVisitCoordinator(ctx context.Context, taskID, visitID, expectedOwner, previousOwner string) error {
+	if taskID == "" || visitID == "" || expectedOwner == "" {
+		return fmt.Errorf("task, visit, and expected coordinator are required")
+	}
+	result, err := r.db.ExecContext(ctx, r.db.Rebind(`
+		UPDATE task_step_visits
+		SET coordinator_session_id = ?
+		WHERE task_id = ? AND visit_id = ? AND coordinator_session_id = ?
+			AND EXISTS (
+				SELECT 1 FROM tasks t WHERE t.id = task_step_visits.task_id
+					AND t.workflow_step_id = task_step_visits.step_id
+			)
+			AND task_step_visits.entry_ordinal = (
+				SELECT MAX(current_visit.entry_ordinal) FROM task_step_visits current_visit
+				WHERE current_visit.task_id = task_step_visits.task_id
+			)
+			AND (? = '' OR EXISTS (
+				SELECT 1 FROM task_sessions s
+				WHERE s.task_id = task_step_visits.task_id AND s.id = ?
+			))
+	`), previousOwner, taskID, visitID, expectedOwner, previousOwner, previousOwner)
+	if err != nil {
+		return fmt.Errorf("restore step visit coordinator: %w", err)
+	}
+	if _, err := result.RowsAffected(); err != nil {
+		return fmt.Errorf("read step visit coordinator restore: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) GetStepVisitCoordinator(ctx context.Context, taskID, stepID string) (visitID, coordinatorID string, err error) {
+	var result struct {
+		VisitID       string `db:"visit_id"`
+		CoordinatorID string `db:"coordinator_session_id"`
+	}
+	err = r.db.GetContext(ctx, &result, r.db.Rebind(`
+		SELECT v.visit_id, v.coordinator_session_id
+		FROM tasks t JOIN task_step_visits v ON v.task_id = t.id AND v.step_id = t.workflow_step_id
+		WHERE t.id = ? AND v.step_id = ?
+		ORDER BY v.entry_ordinal DESC LIMIT 1
+	`), taskID, stepID)
+	if err != nil {
+		return "", "", err
+	}
+	return result.VisitID, result.CoordinatorID, nil
 }
 
 func (r *Repository) backfillTaskStepVisits() error {

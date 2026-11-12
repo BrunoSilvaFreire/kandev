@@ -318,6 +318,16 @@ func (h *Handlers) handleAnswerQuestion(ctx context.Context, msg *ws.Message) (*
 	if req.PendingID == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "pending_id is required", nil)
 	}
+	// Cross-task resume approvals are human-only. An agent or MCP caller may
+	// read the status through its own tool, but must never approve its own
+	// request through the generic question-answering path.
+	if h.clarificationBundles != nil {
+		if messages, bundleErr := h.clarificationBundles.FindMessagesByPendingID(ctx, req.PendingID); bundleErr == nil &&
+			clarification.IsSessionResumeBundle(messages) {
+			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeForbidden,
+				"session resume approval requires an authenticated human", nil)
+		}
+	}
 	if principal, ok := mcpscope.PrincipalFromContext(ctx); ok && principal.IsAutomation() &&
 		!h.automationQuestionVisible(ctx, principal, req.PendingID) {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "clarification request not found", nil)

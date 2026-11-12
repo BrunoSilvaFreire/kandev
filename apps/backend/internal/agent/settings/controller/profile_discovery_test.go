@@ -17,6 +17,16 @@ type recordingProfileDiscoveryUtility struct {
 	called  bool
 }
 
+// codexProbeEnv is the managed Codex runtime environment the probe context
+// carries in addition to whatever the profile or draft supplies.
+func codexProbeEnv(extra map[string]string) map[string]string {
+	env := map[string]string{"DISABLE_MCP_CONFIG_FILTERING": "true"}
+	for key, value := range extra {
+		env[key] = value
+	}
+	return env
+}
+
 func (f *recordingProfileDiscoveryUtility) Get(string) (hostutility.AgentCapabilities, bool) {
 	return hostutility.AgentCapabilities{Status: hostutility.StatusOK}, true
 }
@@ -80,7 +90,7 @@ func TestFetchProfileDynamicModelsUsesSavedLaunchSettings(t *testing.T) {
 	}
 	want := hostutility.ProfileProbeContext{
 		Scope:         "user-1:" + profile.ID,
-		Env:           map[string]string{"CODEX_PATH": "/profile/codex"},
+		Env:           codexProbeEnv(map[string]string{"CODEX_PATH": "/profile/codex"}),
 		CLIFlags:      []string{"--profile-catalog=saved"},
 		CommandPrefix: []string{"npx", "--"},
 	}
@@ -118,7 +128,7 @@ func TestFetchProfileDynamicModelsUsesCompleteDraftSnapshot(t *testing.T) {
 	}
 	want := hostutility.ProfileProbeContext{
 		Scope:         "user-2:draft:" + agentID,
-		Env:           map[string]string{"CODEX_PATH": "/draft/codex"},
+		Env:           codexProbeEnv(map[string]string{"CODEX_PATH": "/draft/codex"}),
 		CLIFlags:      []string{"--profile-catalog=draft"},
 		CommandPrefix: []string{"sandbox", "--"},
 	}
@@ -195,7 +205,10 @@ func TestFetchProfileDynamicModelsDraftCanExplicitlyClearSavedLaunchSettings(t *
 	if err != nil {
 		t.Fatalf("FetchProfileDynamicModels with explicit clears: %v", err)
 	}
-	if len(utility.request.Context.Env) != 0 || len(utility.request.Context.CLIFlags) != 0 || len(utility.request.Context.CommandPrefix) != 0 {
+	if !reflect.DeepEqual(utility.request.Context.Env, codexProbeEnv(nil)) {
+		t.Fatalf("launch context retained saved env after clear: %#v", utility.request.Context)
+	}
+	if len(utility.request.Context.CLIFlags) != 0 || len(utility.request.Context.CommandPrefix) != 0 {
 		t.Fatalf("launch context retained saved values after clear: %#v", utility.request.Context)
 	}
 }

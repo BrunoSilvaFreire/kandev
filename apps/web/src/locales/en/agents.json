@@ -420,5 +420,18 @@
   "watcherKindGithubIssue": "GitHub Issues",
   "watcherKindGithubReview": "GitHub PR Reviews",
   "watcherKindJira": "Jira",
-  "watcherKindLinear": "Linear"
+  "watcherKindLinear": "Linear",
+  "dynamicCandidateBaseWeight": "Base weight",
+  "dynamicCandidateBaseWeightHelp": "Higher weights increase this candidate’s share among eligible profiles. Values range from 1 to 100.",
+  "dynamicCandidateBaseWeightInvalid": "Base weight must be a whole number from 1 to 100.",
+  "dynamicSelectionLegacy": "Legacy ranked",
+  "dynamicSelectionLegacyHelp": "Use the existing ranking based on preference tags, remaining quota, and provider health.",
+  "dynamicSelectionOrdered": "Configured order",
+  "dynamicSelectionOrderedHelp": "Try eligible candidates in the order shown above.",
+  "dynamicSelectionPreferencesIgnored": "Preference tags do not reorder candidates with this strategy.",
+  "dynamicSelectionRoundRobin": "Round robin",
+  "dynamicSelectionRoundRobinHelp": "Rotate the starting candidate after each committed route.",
+  "dynamicSelectionStrategy": "Selection strategy",
+  "dynamicSelectionWeighted": "Weighted",
+  "dynamicSelectionWeightedHelp": "Choose eligible candidates using their base weights, adjusted by recent use."
 }

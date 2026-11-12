@@ -152,6 +152,14 @@ If the user authorizes subagents, launch only parallel-safe work orders in the
 requested wave. Use native delegation with no full-history fork. Give each
 child the work-order path, owned files, dependencies, and exact command.
 
+Exception: in a Role Pipeline Implement visit, if the user explicitly authorizes
+same-task worker-session delegation for that task, the coordinator may dispatch
+ready independent increments through Kandev sessions. Plan approval and
+parallel-safe labels alone do not authorize this. Apply the visit-scoped
+authority and cancellation controls; if they are unavailable, work sequentially.
+This does not authorize child tasks or Kandev sessions as repository workers in
+other workflows.
+
 If work needs a new architecture, public contract, persistence boundary, or
 high-impact security decision, stop and request a strong-model design pass. Use
 `/record` for a durable decision.

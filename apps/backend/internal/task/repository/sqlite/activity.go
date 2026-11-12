@@ -15,6 +15,16 @@ const (
 	maxActivityLimit     = 100
 )
 
+func (r *Repository) initTaskActivityIndexes() error {
+	if err := r.migrate.Apply("task_activity.step_visits_index", `CREATE INDEX IF NOT EXISTS idx_task_step_visits_activity ON task_step_visits(task_id, entered_at DESC, visit_id DESC)`); err != nil {
+		return fmt.Errorf("create task activity step visit index: %w", err)
+	}
+	if err := r.migrate.Apply("task_activity.gate_history_index", `CREATE INDEX IF NOT EXISTS idx_task_completion_gate_history_activity ON task_completion_gate_history(task_id, created_at DESC, id DESC)`); err != nil {
+		return fmt.Errorf("create task activity completion gate index: %w", err)
+	}
+	return r.migrate.Err()
+}
+
 func normalizeActivityLimit(limit int) int {
 	if limit <= 0 {
 		return defaultActivityLimit
@@ -23,6 +33,37 @@ func normalizeActivityLimit(limit int) int {
 		return maxActivityLimit
 	}
 	return limit
+}
+
+// activityTieBoundaryQuery keeps each source bounded while including every row
+// tied with the source's limit+1 boundary timestamp and one older row as a
+// has-more sentinel. That guarantees the merge paginator sees both the full
+// timestamp group and whether older durable events remain.
+func activityTieBoundaryQuery(table, columns, where, timestamp, id string) string {
+	return `WITH bounded AS (
+		SELECT ` + timestamp + ` FROM ` + table + ` WHERE ` + where + `
+		ORDER BY ` + timestamp + ` DESC, ` + id + ` DESC LIMIT ?
+	), boundary AS (SELECT MIN(` + timestamp + `) AS at FROM bounded), older AS (
+		SELECT ` + id + ` FROM ` + table + ` WHERE ` + where + `
+			AND ` + timestamp + ` < (SELECT at FROM boundary)
+		ORDER BY ` + timestamp + ` DESC, ` + id + ` DESC LIMIT 1
+	)
+	SELECT ` + columns + ` FROM ` + table + ` WHERE ` + where + `
+		AND ` + timestamp + ` >= (SELECT at FROM boundary)
+	UNION ALL
+	SELECT ` + columns + ` FROM ` + table + ` WHERE ` + where + `
+		AND ` + id + ` = (SELECT ` + id + ` FROM older)
+	ORDER BY ` + timestamp + ` DESC, ` + id + ` DESC`
+}
+
+func activityTieBoundaryArgs(whereArgs []interface{}, limit int) []interface{} {
+	args := make([]interface{}, 0, len(whereArgs)*4+1)
+	args = append(args, whereArgs...)
+	args = append(args, limit+1)
+	args = append(args, whereArgs...)
+	args = append(args, whereArgs...)
+	args = append(args, whereArgs...)
+	return args
 }
 
 // ListTaskActivityTransitions returns committed step transitions for a task,
@@ -34,22 +75,21 @@ func (r *Repository) ListTaskActivityTransitions(
 	filter models.TaskActivityFilter,
 ) ([]*models.TaskStepTransition, error) {
 	limit := normalizeActivityLimit(filter.Limit)
-	query := `SELECT id, task_id, session_id, from_workflow_id, from_workflow_step_id,
+	columns := `id, task_id, session_id, from_workflow_id, from_workflow_step_id,
 			to_workflow_id, to_workflow_step_id, trigger, actor_kind, actor_id,
-			trigger_detail, contract_version, occurred_at
-		FROM task_step_transitions WHERE task_id = ?`
+			trigger_detail, contract_version, occurred_at`
+	where := `task_id = ?`
 	args := []interface{}{taskID}
 	if filter.StepID != "" {
-		query += " AND to_workflow_step_id = ?"
+		where += " AND to_workflow_step_id = ?"
 		args = append(args, filter.StepID)
 	}
 	if filter.Before != nil {
-		query += " AND occurred_at < ?"
+		where += " AND occurred_at < ?"
 		args = append(args, *filter.Before)
 	}
-	query += " ORDER BY occurred_at DESC, id DESC LIMIT ?"
-	args = append(args, limit+1)
-	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(query), args...)
+	query := activityTieBoundaryQuery("task_step_transitions", columns, where, "occurred_at", "id")
+	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(query), activityTieBoundaryArgs(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("list task activity transitions: %w", err)
 	}
@@ -115,18 +155,17 @@ func (r *Repository) ListTaskActivityDocumentRevisions(
 	limit int,
 ) ([]*models.TaskDocumentRevision, error) {
 	limit = normalizeActivityLimit(limit)
-	query := `SELECT id, task_id, document_key, revision_number, title, author_kind,
+	columns := `id, task_id, document_key, revision_number, title, author_kind,
 			author_name, source_task_id, source_session_id, source_workflow_step_id,
-			created_at, updated_at
-		FROM task_document_revisions WHERE task_id = ?`
+			created_at, updated_at`
+	where := `task_id = ?`
 	args := []interface{}{taskID}
 	if before != nil {
-		query += " AND created_at < ?"
+		where += " AND created_at < ?"
 		args = append(args, *before)
 	}
-	query += " ORDER BY created_at DESC, id DESC LIMIT ?"
-	args = append(args, limit+1)
-	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(query), args...)
+	query := activityTieBoundaryQuery("task_document_revisions", columns, where, "created_at", "id")
+	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(query), activityTieBoundaryArgs(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("list task activity document revisions: %w", err)
 	}
@@ -146,6 +185,62 @@ func (r *Repository) ListTaskActivityDocumentRevisions(
 		rev.SourceSessionID = nullStringPtr(sourceSession)
 		rev.SourceWorkflowStepID = nullStringPtr(sourceStep)
 		result = append(result, rev)
+	}
+	return result, rows.Err()
+}
+
+// ListTaskActivityStepVisits returns recorded visit entries with timestamps.
+func (r *Repository) ListTaskActivityStepVisits(ctx context.Context, taskID string, before *time.Time, limit int) ([]*models.TaskStepVisit, error) {
+	limit = normalizeActivityLimit(limit)
+	columns := `visit_id, task_id, workflow_id, step_id, entry_ordinal, entered_at, provenance`
+	where := `task_id = ? AND entered_at IS NOT NULL`
+	args := []interface{}{taskID}
+	if before != nil {
+		where += " AND entered_at < ?"
+		args = append(args, *before)
+	}
+	query := activityTieBoundaryQuery("task_step_visits", columns, where, "entered_at", "visit_id")
+	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(query), activityTieBoundaryArgs(args, limit)...)
+	if err != nil {
+		return nil, fmt.Errorf("list task activity step visits: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	result := make([]*models.TaskStepVisit, 0, limit+1)
+	for rows.Next() {
+		row := new(models.TaskStepVisit)
+		var entered time.Time
+		if err := rows.Scan(&row.ID, &row.TaskID, &row.WorkflowID, &row.StepID, &row.Ordinal, &entered, &row.Provenance); err != nil {
+			return nil, err
+		}
+		row.EnteredAt = &entered
+		result = append(result, row)
+	}
+	return result, rows.Err()
+}
+
+// ListTaskActivityGateHistory returns immutable completion-gate audit rows.
+func (r *Repository) ListTaskActivityGateHistory(ctx context.Context, taskID string, before *time.Time, limit int) ([]*models.TaskCompletionGateHistory, error) {
+	limit = normalizeActivityLimit(limit)
+	columns := `id, task_id, workspace_id, revision, action, actor_kind, actor_id, reason, details, created_at`
+	where := `task_id = ?`
+	args := []interface{}{taskID}
+	if before != nil {
+		where += " AND created_at < ?"
+		args = append(args, *before)
+	}
+	query := activityTieBoundaryQuery("task_completion_gate_history", columns, where, "created_at", "id")
+	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(query), activityTieBoundaryArgs(args, limit)...)
+	if err != nil {
+		return nil, fmt.Errorf("list task activity completion gate history: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	result := make([]*models.TaskCompletionGateHistory, 0, limit+1)
+	for rows.Next() {
+		row := new(models.TaskCompletionGateHistory)
+		if err := rows.Scan(&row.ID, &row.TaskID, &row.WorkspaceID, &row.Revision, &row.Action, &row.ActorKind, &row.ActorID, &row.Reason, &row.Details, &row.CreatedAt); err != nil {
+			return nil, err
+		}
+		result = append(result, row)
 	}
 	return result, rows.Err()
 }
@@ -189,19 +284,18 @@ func (r *Repository) ListTaskActivityReviewRuns(
 	limit int,
 ) ([]*models.TaskReviewRun, error) {
 	limit = normalizeActivityLimit(limit)
-	query := `SELECT ` + reviewRunColumns + ` FROM task_review_runs WHERE task_id = ?`
+	where := `task_id = ?`
 	args := []interface{}{taskID}
 	if stepID != "" {
-		query += " AND workflow_step_id = ?"
+		where += " AND workflow_step_id = ?"
 		args = append(args, stepID)
 	}
 	if before != nil {
-		query += " AND created_at < ?"
+		where += " AND created_at < ?"
 		args = append(args, *before)
 	}
-	query += " ORDER BY created_at DESC, id DESC LIMIT ?"
-	args = append(args, limit+1)
-	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(query), args...)
+	query := activityTieBoundaryQuery("task_review_runs", reviewRunColumns, where, "created_at", "id")
+	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(query), activityTieBoundaryArgs(args, limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("list task activity review runs: %w", err)
 	}

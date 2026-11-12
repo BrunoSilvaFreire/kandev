@@ -3,6 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockExecuteUtilityPrompt = vi.fn();
 const mockToast = vi.fn();
+const ACTIONABLE_FAILURE =
+  "The utility agent could not complete the request. Check its configuration and try again.";
+const PROVIDER_SECRET = "provider secret";
 
 vi.mock("@/lib/api/domains/utility-api", () => ({
   executeUtilityPrompt: (...args: unknown[]) => mockExecuteUtilityPrompt(...args),
@@ -15,6 +18,7 @@ vi.mock("@/hooks/domains/session/use-session-git-status", () => ({
 }));
 
 import { useUtilityAgentGenerator } from "./use-utility-agent-generator";
+import { ApiError } from "@/lib/api/client";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -85,7 +89,7 @@ describe("useUtilityAgentGenerator enhancePrompt", () => {
     expect(mockToast).not.toHaveBeenCalled();
   });
 
-  it("retains API rejection toast behavior", async () => {
+  it("shows a safe localized failure for API rejection", async () => {
     mockExecuteUtilityPrompt.mockRejectedValue(new Error("network down"));
     const { result } = renderHook(() => useUtilityAgentGenerator({ sessionId: null }));
 
@@ -94,13 +98,22 @@ describe("useUtilityAgentGenerator enhancePrompt", () => {
     });
 
     expect(mockToast).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Generation failed", description: "network down" }),
+      expect.objectContaining({
+        title: "Generation failed",
+        description: "Failed to generate content",
+      }),
     );
     expect(result.current.isEnhancingPrompt).toBe(false);
   });
+});
 
-  it("retains unsuccessful response toast behavior", async () => {
-    mockExecuteUtilityPrompt.mockResolvedValue({ success: false, error: "bad response" });
+describe("useUtilityAgentGenerator failure mapping", () => {
+  it("maps sessionless execution failures to safe actionable remediation", async () => {
+    mockExecuteUtilityPrompt.mockResolvedValue({
+      success: false,
+      error: PROVIDER_SECRET,
+      error_code: "execution_failed",
+    });
     const { result } = renderHook(() => useUtilityAgentGenerator({ sessionId: null }));
 
     await act(async () => {
@@ -108,8 +121,50 @@ describe("useUtilityAgentGenerator enhancePrompt", () => {
     });
 
     expect(mockToast).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Generation failed", description: "bad response" }),
+      expect.objectContaining({
+        title: "Generation failed",
+        description: ACTIONABLE_FAILURE,
+      }),
     );
     expect(result.current.isEnhancingPrompt).toBe(false);
+  });
+
+  it("maps session-bound execution failures to the same safe remediation", async () => {
+    mockExecuteUtilityPrompt.mockResolvedValue({
+      success: false,
+      error: PROVIDER_SECRET,
+      error_code: "execution_failed",
+    });
+    const { result } = renderHook(() => useUtilityAgentGenerator({ sessionId: "session-1" }));
+
+    await act(async () => {
+      await result.current.generateCommitMessage(() => {});
+    });
+
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description: ACTIONABLE_FAILURE,
+      }),
+    );
+  });
+
+  it("maps an API execution error code without exposing its message", async () => {
+    mockExecuteUtilityPrompt.mockRejectedValue(
+      new ApiError(PROVIDER_SECRET, 500, {
+        error: PROVIDER_SECRET,
+        error_code: "execution_failed",
+      }),
+    );
+    const { result } = renderHook(() => useUtilityAgentGenerator({ sessionId: null }));
+
+    await act(async () => {
+      await result.current.enhancePrompt("original", () => true);
+    });
+
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        description: ACTIONABLE_FAILURE,
+      }),
+    );
   });
 });

@@ -272,6 +272,10 @@ type WorkflowStep struct {
 	OrderRevision int64     `json:"order_revision"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+	// EntryRouting carries one-shot, non-persisted move-entry routing overrides
+	// for a single step entry (recipient session, handoff). It is transient and
+	// always nil on a step read from storage.
+	EntryRouting *StepEntryRouting `json:"-"`
 }
 
 // HasOnEnterAction checks if the step has a specific on_enter action type.

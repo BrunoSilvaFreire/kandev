@@ -14,6 +14,7 @@ import (
 // provider-error policies are applied at provisioning time from the canonical
 // defaults, so the portable shape stays bounded.
 type DynamicAgentProfilePortable struct {
+	SelectionStrategy *string `json:"selection_strategy,omitempty" yaml:"selection_strategy,omitempty"`
 	// MigratedFrom is the stable provenance marker, for example
 	// "workflow_allowed_tags:<step-id>". Empty for user-authored profiles.
 	MigratedFrom string `json:"migrated_from,omitempty" yaml:"migrated_from,omitempty"`
@@ -31,6 +32,7 @@ type DynamicAgentCandidatePortable struct {
 	AgentProfile       AgentProfilePortable `json:"agent_profile" yaml:"agent_profile"`
 	CandidateProfileID string               `json:"candidate_profile_id,omitempty" yaml:"candidate_profile_id,omitempty"`
 	Enabled            bool                 `json:"enabled" yaml:"enabled"`
+	BaseWeight         *int                 `json:"base_weight,omitempty" yaml:"base_weight,omitempty"`
 }
 
 // ErrTaggedStepConversion signals that a legacy tagged step cannot be
@@ -237,9 +239,19 @@ func cloneAgentProfilePortable(profile AgentProfilePortable) *AgentProfilePortab
 	cloned := profile
 	if profile.Dynamic != nil {
 		dynamic := *profile.Dynamic
+		if profile.Dynamic.SelectionStrategy != nil {
+			strategy := *profile.Dynamic.SelectionStrategy
+			dynamic.SelectionStrategy = &strategy
+		}
 		dynamic.PreferredTags = append([]string{}, profile.Dynamic.PreferredTags...)
 		dynamic.AvoidedTags = append([]string{}, profile.Dynamic.AvoidedTags...)
 		dynamic.Candidates = append([]DynamicAgentCandidatePortable{}, profile.Dynamic.Candidates...)
+		for index, candidate := range profile.Dynamic.Candidates {
+			if candidate.BaseWeight != nil {
+				weight := *candidate.BaseWeight
+				dynamic.Candidates[index].BaseWeight = &weight
+			}
+		}
 		cloned.Dynamic = &dynamic
 	}
 	return &cloned
@@ -262,6 +274,7 @@ func matchSnapshotByDescriptor(snapshot []ConcreteProfileSnapshot, profile Agent
 }
 
 func dynamicCandidatePortable(profile ConcreteProfileSnapshot) DynamicAgentCandidatePortable {
+	weight := 1
 	return DynamicAgentCandidatePortable{
 		AgentProfile: AgentProfilePortable{
 			AgentName: profile.AgentName,
@@ -270,6 +283,7 @@ func dynamicCandidatePortable(profile ConcreteProfileSnapshot) DynamicAgentCandi
 		},
 		CandidateProfileID: profile.ID,
 		Enabled:            true,
+		BaseWeight:         &weight,
 	}
 }
 

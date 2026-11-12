@@ -6,11 +6,12 @@ import (
 )
 
 const (
-	TaskCompletionEvidenceTaskRevision  = "task_revision"
-	TaskCompletionEvidenceExecution     = "execution"
-	TaskCompletionEvidenceArtifact      = "artifact_revision"
-	TaskCompletionEvidenceGitHubPRHead  = "github_pr_head"
-	TaskCompletionEvidencePlanIncrement = "plan_increment"
+	TaskCompletionEvidenceTaskRevision     = "task_revision"
+	TaskCompletionEvidenceExecution        = "execution"
+	TaskCompletionEvidenceArtifact         = "artifact_revision"
+	TaskCompletionEvidenceGitHubPRHead     = "github_pr_head"
+	TaskCompletionEvidencePlanIncrement    = "plan_increment"
+	TaskCompletionEvidenceHumanAttestation = "human_attestation"
 )
 
 // TaskCompletionEvidenceSubject identifies a typed, revisioned source used to
@@ -91,7 +92,10 @@ type TaskCompletionCriteriaChange struct {
 	WorkspaceID                 string
 	ExpectedTaskResourceVersion string
 	ExpectedRevision            int64
+	ReplacementIntent           bool
 	PlanRevisionID              string
+	PlanWriteVersion            string
+	HistoryDetails              string
 	OperationID                 string
 	PayloadDigest               string
 	ClaimFence                  TaskManagementClaimFence
@@ -158,10 +162,11 @@ type TaskPlanIncrementDeclaration struct {
 // EnrollTaskPlanIncrementsRequest is the typed request to bind declared plan increments
 // from an approved plan revision to task completion criteria.
 type EnrollTaskPlanIncrementsRequest struct {
-	WorkspaceID      string                         `json:"workspace_id,omitempty"`
-	PlanRevisionID   string                         `json:"plan_revision_id"`
-	ExpectedRevision int64                          `json:"expected_revision"`
-	Increments       []TaskPlanIncrementDeclaration `json:"increments"`
+	WorkspaceID       string                         `json:"workspace_id,omitempty"`
+	PlanRevisionID    string                         `json:"plan_revision_id"`
+	ExpectedRevision  int64                          `json:"expected_revision"`
+	ReplacementIntent bool                           `json:"replacement_intent,omitempty"`
+	Increments        []TaskPlanIncrementDeclaration `json:"increments"`
 }
 
 // Sources of an asynchronous transition failure.

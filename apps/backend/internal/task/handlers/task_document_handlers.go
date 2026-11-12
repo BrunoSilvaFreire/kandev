@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/kandev/kandev/internal/authz"
 	"github.com/kandev/kandev/internal/task/dto"
 	"github.com/kandev/kandev/internal/task/models"
 	"github.com/kandev/kandev/internal/task/planws"
@@ -32,6 +33,29 @@ func (h *TaskHandlers) wsListTaskDocumentsCatalog(ctx context.Context, msg *ws.M
 		out = append(out, dto.DocumentCatalogGroupFromService(group))
 	}
 	return ws.NewResponse(msg.ID, msg.Action, map[string]interface{}{"groups": out})
+}
+
+func (h *TaskHandlers) wsResolveTaskDocumentReference(ctx context.Context, msg *ws.Message) (*ws.Message, error) {
+	var req struct {
+		TaskID     string `json:"task_id"`
+		SessionID  string `json:"session_id"`
+		DocumentID string `json:"document_id"`
+	}
+	if err := json.Unmarshal(msg.Payload, &req); err != nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeBadRequest, "Invalid payload", nil)
+	}
+	if h.documentService == nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Document reference unavailable", nil)
+	}
+	if h.service == nil || h.service.AuthorizeTaskScope(ctx, req.TaskID, authz.ScopeWorkspaceRead) != nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Document reference unavailable", nil)
+	}
+	key, title, err := h.documentService.ResolveReference(ctx, req.TaskID, req.SessionID, req.DocumentID)
+	if err != nil {
+		// Keep missing, inaccessible, and provenance-mismatched references alike.
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Document reference unavailable", nil)
+	}
+	return ws.NewResponse(msg.ID, msg.Action, map[string]string{"key": key, "title": title})
 }
 
 // wsGetTaskDocument returns a selected document's content plus the latest

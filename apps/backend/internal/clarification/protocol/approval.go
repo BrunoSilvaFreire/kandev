@@ -5,8 +5,10 @@ import "strings"
 // Approval subjects supported by request_approval_kandev. A subject names
 // what the user is being asked to approve.
 const (
-	ApprovalSubjectTaskPlan = "task_plan"
-	ApprovalSubjectDocument = "document"
+	ApprovalSubjectTaskPlan                     = "task_plan"
+	ApprovalSubjectDocument                     = "document"
+	ApprovalSubjectTaskCompletionCriterion      = "task_completion_criterion"
+	ApprovalSubjectTaskCompletionCriteriaChange = "task_completion_criteria_change"
 )
 
 // Approval decisions. These are the stable option IDs of the fixed approval
@@ -25,11 +27,36 @@ const ApprovalQuestionID = "approval"
 // as an approval request. It is persisted alongside the bundle's questions so
 // the resolver can render the subject's pending comments before claiming.
 type ApprovalMeta struct {
-	Subject          string `json:"subject"`
-	DocumentKey      string `json:"document_key,omitempty"`
-	Title            string `json:"title"`
-	VersionAtRequest string `json:"version_at_request,omitempty"`
-	PlanRevisionID   string `json:"plan_revision_id,omitempty"`
+	Subject          string                                `json:"subject"`
+	DocumentKey      string                                `json:"document_key,omitempty"`
+	Title            string                                `json:"title"`
+	VersionAtRequest string                                `json:"version_at_request,omitempty"`
+	PlanRevisionID   string                                `json:"plan_revision_id,omitempty"`
+	CriterionID      string                                `json:"criterion_id,omitempty"`
+	CriteriaChange   *TaskCompletionCriteriaChangeApproval `json:"criteria_change,omitempty"`
+}
+
+// TaskCompletionCriteriaChangeApproval binds a human decision to the exact
+// gate and approved plan snapshot shown in the inbox.
+type TaskCompletionCriteriaChangeApproval struct {
+	ExpectedRevision int64                 `json:"expected_revision"`
+	PlanRevisionID   string                `json:"plan_revision_id"`
+	PlanWriteVersion string                `json:"plan_write_version"`
+	OldCriteria      []CompletionCriterion `json:"old_criteria"`
+	ProposedCriteria []CompletionCriterion `json:"proposed_criteria"`
+	FullRemoval      bool                  `json:"full_removal,omitempty"`
+	Rationale        string                `json:"rationale"`
+}
+
+type CompletionCriterion struct {
+	ID              string                    `json:"id"`
+	Description     string                    `json:"description"`
+	EvidenceSubject CompletionEvidenceSubject `json:"evidence_subject"`
+}
+
+type CompletionEvidenceSubject struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
 }
 
 // ApprovalQuestion returns the fixed single question of an approval bundle.

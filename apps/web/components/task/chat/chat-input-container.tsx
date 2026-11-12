@@ -14,7 +14,6 @@ import { SessionRecoveryCard } from "./session-recovery-card";
 import { useSessionComposerRecovery } from "./session-recovery-context";
 import { NewSessionDialog } from "@/components/task/new-session-dialog";
 import { SessionStoppedBanner } from "./session-stopped-banner";
-import { ResumeHandoffOffer } from "./resume-handoff-offer";
 import { EnhanceContextPicker } from "./enhance-context-picker";
 import { useSessionRecoveryActions } from "@/hooks/domains/session/use-session-recovery-actions";
 import {
@@ -136,8 +135,6 @@ type ChatInputContainerProps = {
   hideAgentControls?: boolean;
   /** Hide the plan mode toggle button (for ephemeral/quick chat sessions) */
   hidePlanMode?: boolean;
-  /** Render the cache-expired resume-with-handoff offer above the composer. */
-  showResumeHandoff?: boolean;
   /** Enable the usage/cost inspector on the token indicator (task chat only). */
   showUsageInspector?: boolean;
 };
@@ -153,7 +150,6 @@ type NormalizedChatInputProps = ChatInputContainerProps & {
   contextItems: ContextItem[];
   showRequestChangesTooltip: boolean;
   entityReferencesEnabled: boolean;
-  showResumeHandoff: boolean;
   showUsageInspector: boolean;
 };
 
@@ -169,7 +165,6 @@ function normalizeChatInputProps(p: ChatInputContainerProps): NormalizedChatInpu
     contextItems: p.contextItems ?? [],
     showRequestChangesTooltip: p.showRequestChangesTooltip ?? false,
     entityReferencesEnabled: p.entityReferencesEnabled ?? false,
-    showResumeHandoff: p.showResumeHandoff ?? false,
     showUsageInspector: p.showUsageInspector ?? false,
   };
 }
@@ -251,6 +246,7 @@ function buildEditorAreaProps(
     hideAgentControls: p.hideAgentControls,
     hidePlanMode: p.hidePlanMode,
     showUsageInspector: p.showUsageInspector,
+    onHandoffNotSent: (prompt) => applyEnhancedPromptToEditor(s.inputRef, prompt),
   };
 }
 
@@ -462,18 +458,6 @@ export const ChatInputContainer = forwardRef<ChatInputContainerHandle, ChatInput
       >
         <PopoverAnchor asChild>
           <div>
-            {p.showResumeHandoff ? (
-              <ResumeHandoffOffer
-                taskId={taskId}
-                sessionId={sessionId}
-                onHandoffNotSent={(handoff) => applyEnhancedPromptToEditor(s.inputRef, handoff)}
-                getDraft={() => s.inputRef.current?.getValue() ?? s.value}
-                clearDraft={() => {
-                  s.inputRef.current?.setValue("");
-                  s.handleChange("");
-                }}
-              />
-            ) : null}
             <ChatInputBody
               containerRef={s.containerRef}
               height={s.height}

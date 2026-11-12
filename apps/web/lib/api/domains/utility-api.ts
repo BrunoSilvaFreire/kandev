@@ -123,6 +123,7 @@ export type ExecutePromptResponse = {
   response_tokens?: number;
   duration_ms?: number;
   error?: string;
+  error_code?: string;
 };
 
 // API Functions

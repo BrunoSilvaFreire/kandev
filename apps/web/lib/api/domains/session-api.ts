@@ -305,15 +305,45 @@ export async function authenticateSession(sessionId: string, methodId: string) {
   });
 }
 
+export type HandoffAttachment = {
+  session_id: string;
+  label: string;
+};
+
+/** Discovery scope for a handoff extraction. */
+export type HandoffDiscovery = "none" | "task" | "related";
+
+/** The shared handoff request options every handoff surface sends. */
+export type HandoffRequestOptions = {
+  instructions?: string;
+  attached_session_ids?: string[];
+  discovery?: HandoffDiscovery;
+};
+
 export type ResumeWithHandoffResponse = {
   handoff: string;
   prompt: string;
   sent: boolean;
+  attached?: HandoffAttachment[];
 };
+
+export type HandoffDraftResponse = {
+  handoff: string;
+  prompt: string;
+  attached?: HandoffAttachment[];
+};
+
+function handoffRequestBody(request: HandoffRequestOptions) {
+  return {
+    instructions: request.instructions ?? "",
+    attached_session_ids: request.attached_session_ids ?? [],
+    discovery: request.discovery ?? "none",
+  };
+}
 
 export async function resumeWithHandoff(
   sessionId: string,
-  instructions?: string,
+  request: HandoffRequestOptions = {},
   options?: ApiRequestOptions,
 ): Promise<ResumeWithHandoffResponse> {
   return fetchJson<ResumeWithHandoffResponse>(
@@ -322,11 +352,31 @@ export async function resumeWithHandoff(
       ...options,
       init: {
         method: "POST",
-        body: JSON.stringify({ instructions: instructions ?? "" }),
+        body: JSON.stringify(handoffRequestBody(request)),
         ...(options?.init ?? {}),
       },
     },
   );
+}
+
+/**
+ * Draft a handoff without resetting or prompting any session. Backs the New
+ * Session / New Subtask "Handoff summary" option so the user reviews the text
+ * before the session starts.
+ */
+export async function handoffDraft(
+  sessionId: string,
+  request: HandoffRequestOptions = {},
+  options?: ApiRequestOptions,
+): Promise<HandoffDraftResponse> {
+  return fetchJson<HandoffDraftResponse>(`/api/v1/task-sessions/${sessionId}/handoff-draft`, {
+    ...options,
+    init: {
+      method: "POST",
+      body: JSON.stringify(handoffRequestBody(request)),
+      ...(options?.init ?? {}),
+    },
+  });
 }
 
 export { launchSession, type LaunchSessionResponse } from "@/lib/services/session-launch-service";

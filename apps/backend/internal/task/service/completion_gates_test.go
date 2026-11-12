@@ -53,7 +53,7 @@ func TestCompletionGateEntryPoints(t *testing.T) {
 		t.Fatalf("direct completion = %v, want completion gate blocked", err)
 	}
 	if _, err := svc.SetTaskCompletionCriteria(ctx, "task-gated", SetTaskCompletionCriteriaRequest{
-		ExpectedRevision: criteria.Revision,
+		ExpectedRevision: criteria.Revision, ReplacementIntent: true,
 	}); !errors.Is(err, repoerrors.ErrTaskCompletionHumanConfirmationRequired) {
 		t.Fatalf("removing unmet criterion without human confirmation = %v, want confirmation required", err)
 	}
@@ -94,7 +94,7 @@ func TestCompletionGateEntryPoints(t *testing.T) {
 		t.Fatal("criteria remain blocked after verifying the current PR head")
 	}
 	if _, err := svc.SetTaskCompletionCriteria(ctx, "task-gated", SetTaskCompletionCriteriaRequest{
-		ExpectedRevision: criteria.Revision,
+		ExpectedRevision: criteria.Revision, ReplacementIntent: true,
 		Criteria: []models.TaskCompletionCriterion{{
 			ID: "checks-pass", Description: "Required CI checks pass",
 			EvidenceSubject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidenceGitHubPRHead, ID: "pr-row-1"},
@@ -147,7 +147,7 @@ func TestCompletionGateEntryPoints(t *testing.T) {
 		t.Fatalf("set criteria for removal confirmation: %v", err)
 	}
 	removed, err := svc.SetTaskCompletionCriteria(ctx, "task-criteria-removal", SetTaskCompletionCriteriaRequest{
-		ExpectedRevision:  criteriaToRemove.Revision,
+		ExpectedRevision: criteriaToRemove.Revision, ReplacementIntent: true,
 		HumanConfirmation: &TaskCompletionHumanConfirmation{ExpectedRevision: criteriaToRemove.Revision, Reason: "The review was withdrawn."},
 	})
 	if err != nil {

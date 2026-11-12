@@ -30,6 +30,7 @@ var (
 	ErrRecoveryNotDue                         = errors.New("dynamic route recovery is not due")
 	ErrUnclassifiedWorkflowContextChanged     = errors.New("workflow context changed during unclassified fallback")
 	ErrUnclassifiedWorkflowContextUnavailable = errors.New("workflow context unavailable during unclassified fallback")
+	ErrStaleSelectionState                    = errors.New("dynamic selection state is stale")
 	// ErrStatusClaimUnsupported means the persistence implementation cannot
 	// fence a same-generation status transition. Status-fenced claims must
 	// fail closed rather than silently degrade to a generation-only claim,
@@ -53,19 +54,31 @@ type Candidate struct {
 	Reason     string
 	// Model is the concrete profile's model. It scopes a model-specific quota
 	// bucket so an unrelated model's exhaustion cannot disable this candidate.
-	Model string
+	Model      string
+	Position   int
+	BaseWeight int
 }
 
 type Profile struct {
-	ID         string
-	Version    int64
-	Candidates []Candidate
+	ID                 string
+	SelectionProfileID string
+	Version            int64
+	Strategy           selection.SelectionStrategy
+	Preferences        selection.RankPreferences
+	Candidates         []Candidate
+}
+
+type SelectionStateReader interface {
+	LoadSelectionState(context.Context, string, time.Time) (selection.StrategyState, error)
 }
 
 type RouteState struct {
 	SessionID          string
 	LogicalProfileID   string
 	ExecutionProfileID string
+	SelectionProfileID string
+	SelectionStrategy  selection.SelectionStrategy
+	SelectionReason    string
 	Generation         int64
 	ProfileVersion     int64
 	Status             string
@@ -129,6 +142,11 @@ type RouteDecision struct {
 	CatalogueVersion   string
 	RetryOrdinal       int64
 	PendingOutcome     routingpolicy.Outcome
+	SelectionProfileID string
+	SelectionStrategy  selection.SelectionStrategy
+	SelectionRevision  int64
+	SelectionPosition  int
+	CandidateCount     int
 }
 
 type RouteAttempt struct {
@@ -138,6 +156,8 @@ type RouteAttempt struct {
 	Generation         int64
 	ProfileVersion     int64
 	Reason             string
+	SelectionProfileID string
+	SelectionStrategy  selection.SelectionStrategy
 	CreatedAt          time.Time
 }
 

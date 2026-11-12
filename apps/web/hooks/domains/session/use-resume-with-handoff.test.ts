@@ -35,6 +35,7 @@ const HANDOFF_TEXT = "handoff text";
 const COMPOSED_PROMPT = "handoff text\n\n## Additional instructions\n\nkeep going";
 const RESUME_FAILED_ERROR = "task:resumeHandoffFailed";
 const EXTRACT_FAILED_ERROR = "task:resumeHandoffCouldNotExtract";
+const CONTEXT_RESET_FAILED_ERROR = "task:resumeHandoffContextResetFailed";
 const HANDOFF_NOT_SENT_ERROR = "task:resumeHandoffNotSent";
 
 function candidateInput(overrides: Partial<Parameters<typeof isResumeHandoffCandidate>[0]> = {}) {
@@ -91,11 +92,13 @@ describe("useResumeWithHandoff", () => {
 
     let success: boolean | undefined;
     await act(async () => {
-      success = await result.current.run("keep going");
+      success = await result.current.run({ instructions: "keep going" });
     });
 
     expect(success).toBe(true);
-    expect(mocks.resumeWithHandoff).toHaveBeenCalledWith(SESSION_ID, "keep going");
+    expect(mocks.resumeWithHandoff).toHaveBeenCalledWith(SESSION_ID, {
+      instructions: "keep going",
+    });
     expect(mocks.clearContextWindow).toHaveBeenCalledWith(SESSION_ID);
     expect(result.current.error).toBeNull();
     expect(result.current.isRunning).toBe(false);
@@ -192,5 +195,25 @@ describe("useResumeWithHandoff", () => {
 
     expect(success).toBe(false);
     expect(mocks.resumeWithHandoff).not.toHaveBeenCalled();
+  });
+});
+
+describe("useResumeWithHandoff context reset errors", () => {
+  it("shows the specific error when ApiError has errorCode context_reset_failed", async () => {
+    vi.clearAllMocks();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.resumeWithHandoff.mockRejectedValue(
+      new ApiError("context reset failed", 500, { error_code: "context_reset_failed" }),
+    );
+    const { result } = renderHook(() => useResumeWithHandoff(TASK_ID, SESSION_ID));
+
+    let success: boolean | undefined;
+    await act(async () => {
+      success = await result.current.run();
+    });
+
+    expect(success).toBe(false);
+    expect(mocks.clearContextWindow).not.toHaveBeenCalled();
+    expect(result.current.error).toBe(CONTEXT_RESET_FAILED_ERROR);
   });
 });

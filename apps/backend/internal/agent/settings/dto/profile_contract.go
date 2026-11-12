@@ -15,6 +15,7 @@ type ProfileCreateRequest struct {
 	FallbackModel           string                  `json:"fallback_model,omitempty"`
 	AutoFallback            bool                    `json:"auto_fallback,omitempty"`
 	RequireExactModel       bool                    `json:"require_exact_model,omitempty"`
+	RequireExactMode        bool                    `json:"require_exact_mode,omitempty"`
 	Mode                    string                  `json:"mode,omitempty"`
 	ConfigOptions           map[string]string       `json:"config_options,omitempty"`
 	AllowIndexing           bool                    `json:"allow_indexing,omitempty"`
@@ -44,6 +45,7 @@ type ProfileUpdateRequest struct {
 	FallbackModel     *string             `json:"fallback_model,omitempty"`
 	AutoFallback      *bool               `json:"auto_fallback,omitempty"`
 	RequireExactModel *bool               `json:"require_exact_model,omitempty"`
+	RequireExactMode  *bool               `json:"require_exact_mode,omitempty"`
 	Mode              *string             `json:"mode,omitempty"`
 	ConfigOptions     *map[string]string  `json:"config_options,omitempty"`
 	AllowIndexing     *bool               `json:"allow_indexing,omitempty"`

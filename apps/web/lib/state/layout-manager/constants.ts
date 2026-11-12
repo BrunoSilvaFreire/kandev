@@ -34,6 +34,9 @@ export const DOCUMENTS_PANEL_ID = "documents";
 /** Paginated durable task activity timeline panel. */
 export const TASK_HISTORY_PANEL_ID = "task-history";
 
+/** Human-attested task completion requirements panel. */
+export const COMPLETION_REQUIREMENTS_PANEL_ID = "completion-requirements";
+
 /** Canonical single-instance panels supported by reusable layout profiles. */
 export const REUSABLE_PANEL_IDS = [
   "chat",
@@ -48,6 +51,7 @@ export const REUSABLE_PANEL_IDS = [
   USAGE_PANEL_ID,
   DOCUMENTS_PANEL_ID,
   TASK_HISTORY_PANEL_ID,
+  COMPLETION_REQUIREMENTS_PANEL_ID,
 ] as const;
 export type ReusablePanelId = (typeof REUSABLE_PANEL_IDS)[number];
 
@@ -68,6 +72,7 @@ export const KNOWN_PANEL_IDS = new Set([
   USAGE_PANEL_ID,
   DOCUMENTS_PANEL_ID,
   TASK_HISTORY_PANEL_ID,
+  COMPLETION_REQUIREMENTS_PANEL_ID,
 ]);
 
 /** Components whose panels are structural and should survive filterEphemeral,
@@ -89,6 +94,7 @@ export const STRUCTURAL_COMPONENTS = new Set([
   "plugin-panel",
   DOCUMENTS_PANEL_ID,
   TASK_HISTORY_PANEL_ID,
+  COMPLETION_REQUIREMENTS_PANEL_ID,
 ]);
 
 /**
@@ -179,6 +185,11 @@ export const PANEL_REGISTRY: Record<string, Omit<LayoutPanel, "id"> & { titleKey
     component: TASK_HISTORY_PANEL_ID,
     title: "Task History",
     titleKey: "task:panelTaskHistory",
+  },
+  [COMPLETION_REQUIREMENTS_PANEL_ID]: {
+    component: COMPLETION_REQUIREMENTS_PANEL_ID,
+    title: "Completion requirements",
+    titleKey: "task:panelCompletionRequirements",
   },
 };
 

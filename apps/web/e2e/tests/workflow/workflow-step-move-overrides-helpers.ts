@@ -93,11 +93,33 @@ export async function fillMoveOverrides(
     await page.getByTestId("workflow-move-reset-context").click();
   }
   if (skipStepPrompt) {
+    // "Skip the step prompt" keeps auto-start on and still sends the one-time
+    // instructions; only the durable step prompt is suppressed.
     await page.getByTestId("workflow-move-skip-step-prompt").click();
   }
   if (instructions) {
-    await page.getByTestId("workflow-move-instructions").fill(instructions);
+    await page.getByTestId("handoff-instructions").fill(instructions);
   }
+}
+
+/** Open the recipient select and choose an option by its visible label. */
+export async function selectMoveRecipient(page: Page, label: string): Promise<void> {
+  await page.getByTestId("workflow-move-recipient").click();
+  await page.getByRole("option", { name: label, exact: true }).click();
+}
+
+/** Set the "Start agent automatically" toggle to the requested state. */
+export async function setMoveAutoStart(page: Page, enabled: boolean): Promise<void> {
+  const toggle = page.getByTestId("workflow-move-auto-start");
+  const isOn = (await toggle.getAttribute("aria-checked")) === "true";
+  if (isOn !== enabled) await toggle.click();
+}
+
+/** Set the "Hand off context" toggle to the requested state. */
+export async function setMoveHandoff(page: Page, enabled: boolean): Promise<void> {
+  const toggle = page.getByTestId("workflow-move-handoff");
+  const isOn = (await toggle.getAttribute("aria-checked")) === "true";
+  if (isOn !== enabled) await toggle.click();
 }
 
 export function waitForMoveRequest(page: Page, taskId: string) {

@@ -9,6 +9,7 @@ import type {
   DynamicAgentProfile,
   DynamicErrorClass,
   DynamicErrorPolicy,
+  DynamicSelectionStrategy,
 } from "@/lib/types/agent-profile";
 import {
   isProfileRevisionNewer,
@@ -23,6 +24,7 @@ type DynamicAgentProfileEditorDraftProps = {
 
 export type DynamicAgentProfileEditorDraft = {
   name: string;
+  selectionStrategy?: DynamicSelectionStrategy;
   candidates: DynamicAgentCandidate[];
   preferredTags: string[];
   avoidedTags: string[];
@@ -35,6 +37,7 @@ export type DynamicAgentProfileEditorDraft = {
   updateProfileEnabled: (enabled: boolean) => void;
   updatePreferredTags: (tags: string[]) => void;
   updateAvoidedTags: (tags: string[]) => void;
+  updateSelectionStrategy: (strategy: DynamicSelectionStrategy) => void;
   addCandidate: (executionProfileId: string) => void;
   moveCandidate: (index: number, direction: -1 | 1) => void;
   removeCandidate: (index: number) => void;
@@ -68,18 +71,34 @@ export function buildDynamicDraftDocument(
   preferredTags: string[],
   avoidedTags: string[],
   candidates: DynamicAgentCandidate[],
+  selectionStrategy?: DynamicSelectionStrategy,
 ): DynamicAgentProfile {
-  return { version, preferredTags, avoidedTags, candidates };
+  return { version, selectionStrategy, preferredTags, avoidedTags, candidates };
 }
 
-export function dynamicDraftRevision(
-  name: string,
-  preferredTags: string[],
-  avoidedTags: string[],
-  candidates: DynamicAgentCandidate[],
-  enabled: boolean,
-): string {
-  return JSON.stringify({ name, preferredTags, avoidedTags, candidates, enabled });
+export function dynamicDraftRevision({
+  name,
+  preferredTags,
+  avoidedTags,
+  candidates,
+  enabled,
+  selectionStrategy,
+}: {
+  name: string;
+  preferredTags: string[];
+  avoidedTags: string[];
+  candidates: DynamicAgentCandidate[];
+  enabled: boolean;
+  selectionStrategy?: DynamicSelectionStrategy;
+}): string {
+  return JSON.stringify({
+    name,
+    preferredTags,
+    avoidedTags,
+    candidates,
+    enabled,
+    selectionStrategy,
+  });
 }
 
 // eslint-disable-next-line max-lines-per-function -- coordinates one draft and its candidate mutations.
@@ -88,6 +107,7 @@ export function useDynamicAgentProfileEditorDraft({
   onDraftChange,
 }: DynamicAgentProfileEditorDraftProps): DynamicAgentProfileEditorDraft {
   const [name, setName] = useState(profile.name);
+  const [selectionStrategy, setSelectionStrategy] = useState(profile.dynamic?.selectionStrategy);
   const [candidates, setCandidates] = useState<DynamicAgentCandidate[]>(
     profile.dynamic?.candidates ?? [],
   );
@@ -108,48 +128,65 @@ export function useDynamicAgentProfileEditorDraft({
     ...profile,
     name,
     enabled: profileEnabled,
-    dynamic: buildDynamicDraftDocument(dynamicVersion, preferredTags, avoidedTags, candidates),
+    dynamic: buildDynamicDraftDocument(
+      dynamicVersion,
+      preferredTags,
+      avoidedTags,
+      candidates,
+      selectionStrategy,
+    ),
   };
   savedProfileRef.current = savedProfile;
   currentProfileRef.current = currentProfile;
 
   const notifyDraft = (
-    nextName: string,
-    nextCandidates: DynamicAgentCandidate[],
-    nextEnabled = profileEnabled,
-    nextPreferredTags = preferredTags,
-    nextAvoidedTags = avoidedTags,
+    changes: {
+      name?: string;
+      candidates?: DynamicAgentCandidate[];
+      enabled?: boolean;
+      preferredTags?: string[];
+      avoidedTags?: string[];
+      selectionStrategy?: DynamicSelectionStrategy;
+    } = {},
   ) => {
+    const nextName = changes.name ?? name;
+    const nextCandidates = changes.candidates ?? candidates;
     onDraftChange?.({
       name: nextName,
-      enabled: nextEnabled,
+      enabled: changes.enabled ?? profileEnabled,
       dynamic: buildDynamicDraftDocument(
         dynamicVersion,
-        nextPreferredTags,
-        nextAvoidedTags,
+        changes.preferredTags ?? preferredTags,
+        changes.avoidedTags ?? avoidedTags,
         nextCandidates,
+        changes.selectionStrategy ?? selectionStrategy,
       ),
     });
   };
 
   const updateName = (nextName: string) => {
     setName(nextName);
-    notifyDraft(nextName, candidates);
+    notifyDraft({ name: nextName });
   };
 
   const updateProfileEnabled = (enabled: boolean) => {
     setProfileEnabled(enabled);
-    notifyDraft(name, candidates, enabled);
+    notifyDraft({ enabled });
   };
 
   const updatePreferredTags = (tags: string[]) => {
     setPreferredTags(tags);
-    notifyDraft(name, candidates, profileEnabled, tags);
+    notifyDraft({ preferredTags: tags });
   };
 
   const updateAvoidedTags = (tags: string[]) => {
     setAvoidedTags(tags);
-    notifyDraft(name, candidates, profileEnabled, preferredTags, tags);
+    notifyDraft({ avoidedTags: tags });
+  };
+
+  const updateSelectionStrategy = (strategy: DynamicSelectionStrategy) => {
+    setSelectionStrategy(strategy);
+    notifyDraft({ selectionStrategy: strategy });
   };
 
   const addCandidate = (executionProfileId: string) => {
@@ -160,10 +197,11 @@ export function useDynamicAgentProfileEditorDraft({
           position: current.length,
           executionProfileId: toAgentProfileId(executionProfileId),
           enabled: true,
+          baseWeight: 1,
           policies: defaultDynamicPolicy(),
         },
       ];
-      notifyDraft(name, next);
+      notifyDraft({ candidates: next });
       return next;
     });
   };
@@ -175,7 +213,7 @@ export function useDynamicAgentProfileEditorDraft({
       const next = [...current];
       [next[index], next[target]] = [next[target], next[index]];
       const reordered = next.map((candidate, position) => ({ ...candidate, position }));
-      notifyDraft(name, reordered);
+      notifyDraft({ candidates: reordered });
       return reordered;
     });
   };
@@ -185,7 +223,7 @@ export function useDynamicAgentProfileEditorDraft({
       const next = current
         .filter((_, candidateIndex) => candidateIndex !== index)
         .map((candidate, position) => ({ ...candidate, position }));
-      notifyDraft(name, next);
+      notifyDraft({ candidates: next });
       return next;
     });
   };
@@ -195,7 +233,7 @@ export function useDynamicAgentProfileEditorDraft({
       const next = current.map((candidate, candidateIndex) =>
         candidateIndex === index ? { ...candidate, ...patch } : candidate,
       );
-      notifyDraft(name, next);
+      notifyDraft({ candidates: next });
       return next;
     });
   };
@@ -217,7 +255,7 @@ export function useDynamicAgentProfileEditorDraft({
             }
           : candidate,
       );
-      notifyDraft(name, next);
+      notifyDraft({ candidates: next });
       return next;
     });
   };
@@ -229,6 +267,7 @@ export function useDynamicAgentProfileEditorDraft({
     setCandidates(nextProfile.dynamic?.candidates ?? []);
     setPreferredTags(nextProfile.dynamic?.preferredTags ?? []);
     setAvoidedTags(nextProfile.dynamic?.avoidedTags ?? []);
+    setSelectionStrategy(nextProfile.dynamic?.selectionStrategy);
     setDynamicVersion(nextProfile.dynamic?.version ?? 1);
     setHasExternalConflict(false);
     submittedProfileRef.current = null;
@@ -240,6 +279,7 @@ export function useDynamicAgentProfileEditorDraft({
     setCandidates(nextProfile.dynamic?.candidates ?? []);
     setPreferredTags(nextProfile.dynamic?.preferredTags ?? []);
     setAvoidedTags(nextProfile.dynamic?.avoidedTags ?? []);
+    setSelectionStrategy(nextProfile.dynamic?.selectionStrategy);
     setDynamicVersion(nextProfile.dynamic?.version ?? 1);
   }, []);
 
@@ -289,6 +329,7 @@ export function useDynamicAgentProfileEditorDraft({
 
   return {
     name,
+    selectionStrategy,
     candidates,
     preferredTags,
     avoidedTags,
@@ -301,6 +342,7 @@ export function useDynamicAgentProfileEditorDraft({
     updateProfileEnabled,
     updatePreferredTags,
     updateAvoidedTags,
+    updateSelectionStrategy,
     addCandidate,
     moveCandidate,
     removeCandidate,

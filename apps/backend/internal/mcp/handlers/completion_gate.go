@@ -18,11 +18,12 @@ type getTaskCompletionGateRequest struct {
 }
 
 type setTaskCompletionCriteriaRequest struct {
-	TaskID           string                           `json:"task_id"`
-	ExpectedRevision int64                            `json:"expected_revision"`
-	PlanRevisionID   string                           `json:"plan_revision_id,omitempty"`
-	Criteria         []models.TaskCompletionCriterion `json:"criteria"`
-	SenderSessionID  string                           `json:"sender_session_id,omitempty"`
+	TaskID            string                           `json:"task_id"`
+	ExpectedRevision  int64                            `json:"expected_revision"`
+	ReplacementIntent bool                             `json:"replacement_intent,omitempty"`
+	PlanRevisionID    string                           `json:"plan_revision_id,omitempty"`
+	Criteria          []models.TaskCompletionCriterion `json:"criteria"`
+	SenderSessionID   string                           `json:"sender_session_id,omitempty"`
 }
 
 type verifyTaskCompletionCriterionRequest struct {
@@ -34,11 +35,12 @@ type verifyTaskCompletionCriterionRequest struct {
 }
 
 type enrollTaskPlanIncrementsRequest struct {
-	TaskID           string                                `json:"task_id"`
-	ExpectedRevision int64                                 `json:"expected_revision"`
-	PlanRevisionID   string                                `json:"plan_revision_id"`
-	Increments       []models.TaskPlanIncrementDeclaration `json:"increments"`
-	SenderSessionID  string                                `json:"sender_session_id,omitempty"`
+	TaskID            string                                `json:"task_id"`
+	ExpectedRevision  int64                                 `json:"expected_revision"`
+	ReplacementIntent bool                                  `json:"replacement_intent,omitempty"`
+	PlanRevisionID    string                                `json:"plan_revision_id"`
+	Increments        []models.TaskPlanIncrementDeclaration `json:"increments"`
+	SenderSessionID   string                                `json:"sender_session_id,omitempty"`
 }
 
 type recordPlanMinorApprovalRequest struct {
@@ -52,18 +54,19 @@ type recordPlanMinorApprovalRequest struct {
 }
 
 type manageTaskCompletionCriteriaRequest struct {
-	Operation        string                                `json:"operation,omitempty"`
-	Action           string                                `json:"action,omitempty"`
-	TaskID           string                                `json:"task_id"`
-	ExpectedRevision int64                                 `json:"expected_revision"`
-	PlanRevisionID   string                                `json:"plan_revision_id,omitempty"`
-	Criteria         []models.TaskCompletionCriterion      `json:"criteria,omitempty"`
-	Increments       []models.TaskPlanIncrementDeclaration `json:"increments,omitempty"`
-	CriterionID      string                                `json:"criterion_id,omitempty"`
-	Evidence         *models.TaskCompletionEvidence        `json:"evidence,omitempty"`
-	Summary          string                                `json:"summary,omitempty"`
-	Attestation      string                                `json:"attestation,omitempty"`
-	SenderSessionID  string                                `json:"sender_session_id,omitempty"`
+	Operation         string                                `json:"operation,omitempty"`
+	Action            string                                `json:"action,omitempty"`
+	TaskID            string                                `json:"task_id"`
+	ExpectedRevision  int64                                 `json:"expected_revision"`
+	ReplacementIntent bool                                  `json:"replacement_intent,omitempty"`
+	PlanRevisionID    string                                `json:"plan_revision_id,omitempty"`
+	Criteria          []models.TaskCompletionCriterion      `json:"criteria,omitempty"`
+	Increments        []models.TaskPlanIncrementDeclaration `json:"increments,omitempty"`
+	CriterionID       string                                `json:"criterion_id,omitempty"`
+	Evidence          *models.TaskCompletionEvidence        `json:"evidence,omitempty"`
+	Summary           string                                `json:"summary,omitempty"`
+	Attestation       string                                `json:"attestation,omitempty"`
+	SenderSessionID   string                                `json:"sender_session_id,omitempty"`
 }
 
 func (h *Handlers) registerCompletionGateHandlers(d *guardedMCPDispatcher) {
@@ -125,9 +128,10 @@ func (h *Handlers) handleSetTaskCompletionCriteria(ctx context.Context, msg *ws.
 	}
 	opCtx := steptelemetry.WithAttribution(ctx, attribution)
 	snapshot, err := h.taskSvc.SetTaskCompletionCriteria(opCtx, req.TaskID, service.SetTaskCompletionCriteriaRequest{
-		ExpectedRevision: req.ExpectedRevision,
-		PlanRevisionID:   strings.TrimSpace(req.PlanRevisionID),
-		Criteria:         req.Criteria,
+		ExpectedRevision:  req.ExpectedRevision,
+		ReplacementIntent: req.ReplacementIntent,
+		PlanRevisionID:    strings.TrimSpace(req.PlanRevisionID),
+		Criteria:          req.Criteria,
 	})
 	if err != nil {
 		return h.handleCompletionGateOpError(msg, err)
@@ -160,9 +164,10 @@ func (h *Handlers) handleEnrollTaskPlanIncrements(ctx context.Context, msg *ws.M
 	}
 	opCtx := steptelemetry.WithAttribution(ctx, attribution)
 	snapshot, err := h.taskSvc.EnrollTaskPlanIncrements(opCtx, req.TaskID, models.EnrollTaskPlanIncrementsRequest{
-		PlanRevisionID:   strings.TrimSpace(req.PlanRevisionID),
-		ExpectedRevision: req.ExpectedRevision,
-		Increments:       req.Increments,
+		PlanRevisionID:    strings.TrimSpace(req.PlanRevisionID),
+		ExpectedRevision:  req.ExpectedRevision,
+		ReplacementIntent: req.ReplacementIntent,
+		Increments:        req.Increments,
 	})
 	if err != nil {
 		return h.handleCompletionGateOpError(msg, err)
@@ -255,14 +260,22 @@ func (h *Handlers) handleManageTaskCompletionCriteria(ctx context.Context, msg *
 	case "get", "read":
 		return h.handleGetTaskCompletionGate(ctx, msg)
 	case "set", "register":
-		return h.handleSetTaskCompletionCriteria(ctx, msg)
+		raw, err := json.Marshal(setTaskCompletionCriteriaRequest{TaskID: req.TaskID, ExpectedRevision: req.ExpectedRevision,
+			ReplacementIntent: req.ReplacementIntent, PlanRevisionID: req.PlanRevisionID, Criteria: req.Criteria, SenderSessionID: req.SenderSessionID})
+		if err != nil {
+			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeBadRequest, "Invalid set payload: "+err.Error(), nil)
+		}
+		forwardMsg := *msg
+		forwardMsg.Payload = raw
+		return h.handleSetTaskCompletionCriteria(ctx, &forwardMsg)
 	case "enroll":
 		raw, err := json.Marshal(enrollTaskPlanIncrementsRequest{
-			TaskID:           req.TaskID,
-			ExpectedRevision: req.ExpectedRevision,
-			PlanRevisionID:   req.PlanRevisionID,
-			Increments:       req.Increments,
-			SenderSessionID:  req.SenderSessionID,
+			TaskID:            req.TaskID,
+			ExpectedRevision:  req.ExpectedRevision,
+			ReplacementIntent: req.ReplacementIntent,
+			PlanRevisionID:    req.PlanRevisionID,
+			Increments:        req.Increments,
+			SenderSessionID:   req.SenderSessionID,
 		})
 		if err != nil {
 			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeBadRequest, "Invalid enroll payload: "+err.Error(), nil)

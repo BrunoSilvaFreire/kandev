@@ -65,6 +65,8 @@ var (
 	ErrDynamicProfileRule                   = errors.New("unsupported dynamic profile rule")
 	ErrDynamicProfileCandidate              = errors.New("invalid dynamic profile candidate")
 	ErrInvalidDynamicPreferences            = errors.New("invalid dynamic profile scheduling preferences")
+	ErrInvalidDynamicSelectionStrategy      = errors.New("invalid dynamic profile selection strategy")
+	ErrInvalidDynamicCandidateWeight        = errors.New("invalid dynamic profile candidate base weight")
 	ErrDynamicProfileVersionConflict        = store.ErrDynamicProfileVersionConflict
 	ErrDynamicProfileDuplicationUnsupported = errors.New("dynamic profile duplication is not supported")
 )
@@ -247,6 +249,13 @@ type SessionChecker interface {
 	HasActiveTaskSessionsByAgentProfile(ctx context.Context, agentProfileID string) (bool, error)
 	DeleteEphemeralTasksByAgentProfile(ctx context.Context, agentProfileID string) (int64, error)
 	GetActiveTaskInfoByAgentProfile(ctx context.Context, agentProfileID string) ([]agentdto.ActiveTaskInfo, error)
+}
+
+// DynamicSelectionStateCleaner removes route selection state when a dynamic
+// settings profile is retired. The task repository owns that state separately
+// from the settings repository.
+type DynamicSelectionStateCleaner interface {
+	DeleteDynamicProfileSelectionState(ctx context.Context, profileID string) error
 }
 
 type RoutingTierDependencyChecker interface {

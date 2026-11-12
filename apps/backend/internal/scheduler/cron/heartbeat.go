@@ -3,6 +3,7 @@ package cron
 import (
 	"context"
 	"encoding/json"
+	"expvar"
 	"fmt"
 	"strings"
 	"time"
@@ -18,6 +19,8 @@ import (
 // that writes this key; in Phase 5 the key may simply not be present
 // on any step, in which case the heartbeat handler is a silent no-op.
 const onHeartbeatKey = "on_heartbeat"
+
+var heartbeatBlockedTotal = expvar.NewMap("heartbeat_blocked_total")
 
 // defaultHeartbeatCadence is the floor cadence used when a step has
 // on_heartbeat configured but no explicit cadence_seconds. 60s matches
@@ -73,6 +76,10 @@ type HeartbeatAgentRuntime interface {
 	AllowFire(ctx context.Context, agentInstanceID string, now time.Time) (bool, error)
 }
 
+type HeartbeatTaskRuntime interface {
+	AllowTaskFire(ctx context.Context, taskID, agentProfileID string, now time.Time) (bool, error)
+}
+
 // HeartbeatEngineDispatcher fires engine.TriggerOnHeartbeat for the
 // (task, step) pair. Implementations resolve the active session id
 // (engine state is keyed on session id) and forward to
@@ -107,6 +114,7 @@ type HeartbeatHandler struct {
 	// — at worst a single extra heartbeat fires per pair, which the
 	// engine's idempotency layer absorbs via OperationID.
 	lastFiredAt map[string]time.Time
+	lastBlocked map[string]string
 }
 
 // NewHeartbeatHandler builds a HeartbeatHandler. Any nil dependency
@@ -131,6 +139,7 @@ func NewHeartbeatHandler(
 		now:         now,
 		log:         log.WithFields(zap.String("handler", "heartbeat")),
 		lastFiredAt: make(map[string]time.Time),
+		lastBlocked: make(map[string]string),
 	}
 }
 
@@ -203,17 +212,39 @@ func (h *HeartbeatHandler) shouldFire(
 		return false
 	}
 	if task.AssigneeAgentProfileID == "" {
+		h.blocked(key, "missing_profile", task, nil)
 		return false
 	}
-	allow, err := h.runtime.AllowFire(ctx, task.AssigneeAgentProfileID, now)
+	allow := false
+	var err error
+	if taskRuntime, ok := h.runtime.(HeartbeatTaskRuntime); ok {
+		allow, err = taskRuntime.AllowTaskFire(ctx, task.TaskID, task.AssigneeAgentProfileID, now)
+	} else {
+		allow, err = h.runtime.AllowFire(ctx, task.AssigneeAgentProfileID, now)
+	}
 	if err != nil {
-		h.log.Warn("agent runtime gate failed",
-			zap.String("task_id", task.TaskID),
-			zap.String("agent_id", task.AssigneeAgentProfileID),
-			zap.Error(err))
+		h.blocked(key, "gate_error", task, err)
 		return false
 	}
+	if !allow {
+		h.blocked(key, "gate_blocked", task, nil)
+		return false
+	}
+	delete(h.lastBlocked, key)
 	return allow
+}
+
+func (h *HeartbeatHandler) blocked(key, reason string, task HeartbeatTaskInfo, err error) {
+	heartbeatBlockedTotal.Add(reason, 1)
+	if h.lastBlocked[key] == reason {
+		return
+	}
+	h.lastBlocked[key] = reason
+	fields := []zap.Field{zap.String("task_id", task.TaskID), zap.String("agent_id", task.AssigneeAgentProfileID), zap.String("reason", reason)}
+	if err != nil {
+		fields = append(fields, zap.Error(err))
+	}
+	h.log.Warn("heartbeat runtime gate blocked", fields...)
 }
 
 // fireHeartbeat dispatches engine.TriggerOnHeartbeat and records the

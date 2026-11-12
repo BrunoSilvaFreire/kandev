@@ -420,5 +420,18 @@
   "watcherKindGithubIssue": "GitHub課題",
   "watcherKindGithubReview": "GitHub PR レビュー",
   "watcherKindJira": "Jira",
-  "watcherKindLinear": "Linear"
+  "watcherKindLinear": "Linear",
+  "dynamicCandidateBaseWeight": "基本ウェイト",
+  "dynamicCandidateBaseWeightHelp": "ウェイトが高い候補ほど、利用可能なプロファイルの中で選ばれる割合が高くなります。1〜100で指定します。",
+  "dynamicCandidateBaseWeightInvalid": "基本ウェイトは1〜100の整数で指定してください。",
+  "dynamicSelectionLegacy": "従来のランキング",
+  "dynamicSelectionLegacyHelp": "優先タグ、残りのクォータ、プロバイダーの健全性に基づく既存のランキングを使用します。",
+  "dynamicSelectionOrdered": "設定順",
+  "dynamicSelectionOrderedHelp": "上に表示された順に、利用可能な候補を試します。",
+  "dynamicSelectionPreferencesIgnored": "この戦略では優先タグによる候補の並べ替えは行いません。",
+  "dynamicSelectionRoundRobin": "ラウンドロビン",
+  "dynamicSelectionRoundRobinHelp": "ルートが確定するたびに開始候補を切り替えます。",
+  "dynamicSelectionStrategy": "選択戦略",
+  "dynamicSelectionWeighted": "加重",
+  "dynamicSelectionWeightedHelp": "基本ウェイトと最近の使用状況に基づいて、利用可能な候補を選びます。"
 }

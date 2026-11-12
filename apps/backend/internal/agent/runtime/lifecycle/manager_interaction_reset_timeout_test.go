@@ -14,8 +14,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestManager_ResetRequestTimeout_DefaultAndOverride(t *testing.T) {
+	mgr := newTestManager(t)
+	require.Equal(t, 60*time.Second, mgr.resetRequestTimeout())
+
+	mgr.resetAgentContextRequestTimeout = func() time.Duration { return 100 * time.Millisecond }
+	require.Equal(t, 100*time.Millisecond, mgr.resetRequestTimeout())
+}
+
 func TestManager_ResetAgentContext_ResetRequestTimeout(t *testing.T) {
 	mgr := newTestManager(t)
+	mgr.resetAgentContextRequestTimeout = func() time.Duration { return 100 * time.Millisecond }
 	mock := newRestartMockAgentctlServer(t, false, false)
 	mock.suppressSessionResetResponse = true
 	resetReceived := make(chan struct{})
@@ -89,6 +98,30 @@ func TestManager_ResetAgentContext_ResetRequestTimeout(t *testing.T) {
 		t.Fatal("terminal stop did not remove the execution after reset cleanup")
 	}
 	assertResetDidNotPublishSuccessEvents(t, mgr)
+}
+
+func TestManager_ResetAgentContext_ResetCompletingAfterFormerTimeoutSucceeds(t *testing.T) {
+	mgr := newTestManager(t)
+	mock := newRestartMockAgentctlServer(t, false, false)
+	mock.resetResponseDelay = 10*time.Second + 100*time.Millisecond
+	client := createTestClient(t, mock.server.URL)
+	t.Cleanup(client.Close)
+	streamCtx, streamCancel := context.WithCancel(context.Background())
+	t.Cleanup(streamCancel)
+	require.NoError(t, client.StreamUpdates(streamCtx, func(agentctl.AgentEvent) {}, nil, nil))
+
+	exec := &AgentExecution{
+		ID: "exec-reset-long", TaskID: "task-reset-long", SessionID: "session-reset-long",
+		AgentProfileID: "profile-reset-long", ACPSessionID: "old-session",
+		AgentCommand: "auggie --model test", Status: v1.AgentStatusRunning,
+		WorkspacePath: "/workspace", sessionInitialized: true, agentctl: client,
+	}
+	require.NoError(t, mgr.executionStore.Add(exec))
+
+	require.NoError(t, mgr.ResetAgentContext(context.Background(), exec.ID))
+	require.NoError(t, exec.contextResetAdmissionError())
+	require.Equal(t, []string{"agent.session.reset"}, mock.getWSActions())
+	require.Empty(t, mock.getHTTPActions(), "a successful in-process reset must not restart the process")
 }
 
 func TestManager_ResetAgentContext_CallerDeadlinePrecedesRequestTimeout(t *testing.T) {

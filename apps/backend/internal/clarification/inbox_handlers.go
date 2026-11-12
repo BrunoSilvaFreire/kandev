@@ -88,6 +88,21 @@ var inboxSnoozeDurations = map[string]time.Duration{
 	"24h": 24 * time.Hour,
 }
 
+// ParseInboxSnoozeDuration resolves the closed snooze-duration set. An empty
+// value defaults to 4h. Shared by the HTTP sidecar write and the
+// manage_inbox_item_kandev MCP tool so the accepted set cannot drift.
+func ParseInboxSnoozeDuration(raw string) (time.Duration, error) {
+	duration := raw
+	if duration == "" {
+		duration = "4h"
+	}
+	d, ok := inboxSnoozeDurations[duration]
+	if !ok {
+		return 0, errors.New(`snooze_duration must be one of "1h", "4h", "24h"`)
+	}
+	return d, nil
+}
+
 // inboxBundleView is one bundle row shared by the main list and the hidden
 // enumeration (needs-you-inbox design, "Data and contracts").
 type inboxBundleView struct {
@@ -102,6 +117,9 @@ type inboxBundleView struct {
 	// Approval is set when the bundle is a request_approval_kandev request, so
 	// the inbox can surface an Approval badge.
 	Approval *ApprovalMeta `json:"approval,omitempty"`
+	// SessionResume is set when the bundle is a cross-task resume approval
+	// request. It carries requester/target identities for the inbox card.
+	SessionResume *SessionResumeMeta `json:"session_resume,omitempty"`
 }
 
 // inboxListResponse is GET /api/v1/clarification-inbox's response envelope.
@@ -328,15 +346,16 @@ func (h *Handlers) buildInboxBundleViews(
 		}
 		ordered := orderInboxMessages(msgs)
 		views = append(views, inboxBundleView{
-			PendingID:    b.PendingID,
-			TaskID:       b.TaskID,
-			SessionID:    b.SessionID,
-			CreatedAt:    b.CreatedAt.UTC().Format(time.RFC3339),
-			Context:      inboxBundleContext(ordered),
-			Messages:     renderInboxMessages(ordered),
-			TaskTitle:    taskTitles[b.TaskID],
-			SessionState: sessionStates[b.SessionID],
-			Approval:     approvalMetaFromMessages(ordered),
+			PendingID:     b.PendingID,
+			TaskID:        b.TaskID,
+			SessionID:     b.SessionID,
+			CreatedAt:     b.CreatedAt.UTC().Format(time.RFC3339),
+			Context:       inboxBundleContext(ordered),
+			Messages:      renderInboxMessages(ordered),
+			TaskTitle:     taskTitles[b.TaskID],
+			SessionState:  sessionStates[b.SessionID],
+			Approval:      approvalMetaFromMessages(ordered),
+			SessionResume: sessionResumeMetaFromMessages(ordered),
 		})
 	}
 	return views, nil
@@ -528,13 +547,9 @@ func (h *Handlers) httpUpsertInboxSidecar(c *gin.Context) {
 	now := h.now()
 	var snoozeUntil *time.Time
 	if state == taskmodels.ClarificationSidecarSnoozed {
-		duration := body.SnoozeDuration
-		if duration == "" {
-			duration = "4h"
-		}
-		d, ok := inboxSnoozeDurations[duration]
-		if !ok {
-			respondInboxError(c, http.StatusBadRequest, `snooze_duration must be one of "1h", "4h", "24h"`)
+		d, err := ParseInboxSnoozeDuration(body.SnoozeDuration)
+		if err != nil {
+			respondInboxError(c, http.StatusBadRequest, err.Error())
 			return
 		}
 		until := now.Add(d)

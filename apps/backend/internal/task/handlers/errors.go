@@ -257,10 +257,7 @@ func moveEntryOptionsWSError(err error) (string, string, bool) {
 		return ws.ErrorCodeConflict, moveConflictCodeWorkflowChange, true
 	case errors.Is(err, workflowmove.ErrMoveConflict):
 		return ws.ErrorCodeConflict, err.Error(), true
-	case errors.Is(err, workflowmove.ErrConflictingInstructions),
-		errors.Is(err, workflowmove.ErrEntryOptionsRequireStepChange),
-		errors.Is(err, workflowmove.ErrEntryOptionsUnsupported),
-		errors.Is(err, workflowmove.ErrEntryTargetUnavailable):
+	case workflowmove.IsEntryOptionValidationError(err):
 		return ws.ErrorCodeValidation, err.Error(), true
 	default:
 		var changeErr *service.WorkflowChangeValidationError
@@ -321,10 +318,7 @@ func isValidationError(err error) bool {
 	if errors.Is(err, service.ErrNoEligibleEntryProfile) {
 		return true
 	}
-	if errors.Is(err, workflowmove.ErrConflictingInstructions) ||
-		errors.Is(err, workflowmove.ErrEntryOptionsRequireStepChange) ||
-		errors.Is(err, workflowmove.ErrEntryOptionsUnsupported) ||
-		errors.Is(err, workflowmove.ErrEntryTargetUnavailable) {
+	if workflowmove.IsEntryOptionValidationError(err) {
 		return true
 	}
 	msg := strings.ToLower(err.Error())

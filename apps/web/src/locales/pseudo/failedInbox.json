@@ -16,5 +16,8 @@
   "errorDescription": "Śōḿēţĥĩńĝ ŵēńţ ŵŕōńĝ ĺōàďĩńĝ ţĥē ţàśķś ţĥàţ ƒàĩĺēď ĩń ţĥĩś ŵōŕķśƥàćē. Ţĥĩś ŵĩĺĺ ŕēţŕŷ àũţōḿàţĩćàĺĺŷ.",
   "truncatedNotice": "Śĥōŵĩńĝ ţĥē ƒĩŕśţ ƒàĩĺēď ţàśķś. Ḿōŕē àŕē ŵàĩţĩńĝ.",
   "reasonKindQuota": "Ũśàĝē ĺĩḿĩţ ŕēàćĥēď",
-  "reasonKindProviderUnavailable": "Ƥŕōvĩďēŕ ũńàvàĩĺàƀĺē"
+  "reasonKindProviderUnavailable": "Ƥŕōvĩďēŕ ũńàvàĩĺàƀĺē",
+  "searchLoadedPlaceholder": "Śēàŕćĥ ĺōàďēď ƒàĩĺēď ţàśķś",
+  "loadedPageScope": "Śēàŕćĥ àƥƥĺĩēś ţō ţĥē ƒàĩĺēď ţàśķś ćũŕŕēńţĺŷ ĺōàďēď.",
+  "noMatches": "Ńō ĺōàďēď ƒàĩĺēď ţàśķś ḿàţćĥ ţĥĩś śēàŕćĥ."
 }

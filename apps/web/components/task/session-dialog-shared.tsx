@@ -104,19 +104,19 @@ function useDialogFileInput(addFiles: (files: File[]) => Promise<void>) {
   return { fileInputRef, handleAttachClick, handleFileInputChange };
 }
 
-/** Unified context selector: Blank, Copy prompt, and per-session summarize options. */
+/** Unified context selector: Blank, Copy prompt, and per-session handoff summaries. */
 export function ContextSelect({
   value,
   onValueChange,
   hasInitialPrompt,
   sessionOptions,
-  isSummarizing,
+  isDrafting,
 }: {
   value: string;
   onValueChange: (v: string) => void;
   hasInitialPrompt: boolean;
   sessionOptions: SessionOption[];
-  isSummarizing: boolean;
+  isDrafting: boolean;
 }) {
   const { t } = useTranslation();
   const displayLabel = useMemo(() => {
@@ -125,7 +125,9 @@ export function ContextSelect({
     if (value.startsWith("summarize:")) {
       const sid = value.slice("summarize:".length);
       const opt = sessionOptions.find((o) => o.id === sid);
-      return opt ? t("task:summarizeSessionNamed", { label: opt.label }) : t("task:summarize");
+      return opt
+        ? t("task:handoffSummaryFromNamed", { label: opt.label })
+        : t("task:handoffSummaryFrom");
     }
     return t("task:blank");
   }, [value, sessionOptions]);
@@ -134,9 +136,11 @@ export function ContextSelect({
     <div className="space-y-1.5">
       <label className="text-xs font-medium text-muted-foreground">{t("task:context")}</label>
       <div className="flex min-w-0 items-center gap-2">
-        <Select value={value} onValueChange={onValueChange} disabled={isSummarizing}>
+        <Select value={value} onValueChange={onValueChange} disabled={isDrafting}>
           <SelectTrigger className="w-full min-w-0 text-xs">
-            <SelectValue>{isSummarizing ? t("task:summarizing") : displayLabel}</SelectValue>
+            <SelectValue>
+              {isDrafting ? t("task:draftingHandoffSummary") : displayLabel}
+            </SelectValue>
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="blank" className="text-xs cursor-pointer">
@@ -152,7 +156,7 @@ export function ContextSelect({
             {sessionOptions.length > 0 && (
               <SelectGroup>
                 <SelectLabel className="text-[11px] text-muted-foreground/70">
-                  {t("task:summarizeSession")}
+                  {t("task:handoffSummaryFrom")}
                 </SelectLabel>
                 {sessionOptions.map((opt) => (
                   <SelectItem

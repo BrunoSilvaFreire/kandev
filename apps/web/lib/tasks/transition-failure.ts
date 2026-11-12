@@ -37,6 +37,7 @@ export type TransitionFailureRecord = {
 // Catalog keys, not copy: resolved with t() at render.
 const HEADLINE_KEYS: Record<string, string> = {
   task_move_active_session: "task:taskMoveErrorActiveSession",
+  task_move_coordinator_conflict: "task:taskMoveErrorCoordinatorConflict",
   task_move_archived: "task:taskMoveErrorArchived",
   task_move_different_workspace: "task:taskMoveErrorDifferentWorkspace",
   task_move_workflow_step: "task:taskMoveErrorWorkflowStep",
@@ -61,6 +62,7 @@ const REASON_KEYS: Record<string, string> = {
   "completion_gate.human_confirmation_required": "task:transitionReasonHumanConfirmation",
   "move.archived": "task:transitionReasonArchived",
   "move.active_session": "task:transitionReasonActiveSession",
+  "move.coordinator_conflict": "task:transitionReasonCoordinatorConflict",
   "move.different_workspace": "task:transitionReasonDifferentWorkspace",
   "move.step_not_in_workflow": "task:transitionReasonStepNotInWorkflow",
   "move.wip_limit": "task:transitionReasonWipLimit",

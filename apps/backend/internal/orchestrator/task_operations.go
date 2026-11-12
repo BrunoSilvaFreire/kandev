@@ -22,6 +22,7 @@ import (
 	dynamicruntime "github.com/kandev/kandev/internal/agent/runtime/dynamic"
 	"github.com/kandev/kandev/internal/agent/runtime/lifecycle"
 	"github.com/kandev/kandev/internal/agent/runtime/routingerr"
+	"github.com/kandev/kandev/internal/auth/authn"
 	"github.com/kandev/kandev/internal/common/constants"
 	"github.com/kandev/kandev/internal/editors/capabilities"
 	"github.com/kandev/kandev/internal/events"
@@ -639,6 +640,7 @@ func (s *Service) startCreatedSessionWithComposedPrompt(
 }
 
 type startCreatedSessionOptions struct {
+	runID                       string
 	lifecycleLockHeld           bool
 	refuseIfAgentRunning        bool
 	initialCreatePrompt         bool
@@ -984,6 +986,9 @@ func (s *Service) startCreatedSession(
 		TurnID:               initialTurnID,
 		OnExecutionAdmitted:  options.onExecutionAdmitted,
 	}
+	if options.runID != "" {
+		launchOptions.Env = map[string]string{"KANDEV_RUN_ID": options.runID}
+	}
 	if err := s.configureInitialPromptDispatch(
 		ctx, sessionID, initialTurnID, initialTurnCreated, effectivePrompt, attachments, options, &launchOptions,
 	); err != nil {
@@ -1315,10 +1320,20 @@ func (s *Service) StartTaskWithEnvAndSkills(ctx context.Context, taskID string, 
 	})
 }
 
+// launchHasHumanIdentity reports whether the launch context carries a user
+// identity. The synthetic default user counts because it is the local UI's
+// identity when authentication is disabled; MCP and internal launches do not
+// carry one.
+func launchHasHumanIdentity(ctx context.Context) bool {
+	identity, ok := authn.IdentityFromContext(ctx)
+	return ok && strings.TrimSpace(identity.UserID) != ""
+}
+
 // startTaskOptions carries the optional, server-only launch inputs that only
 // some callers supply. Keeping them in one struct avoids growing startTask's
 // already long positional parameter list for every new orthogonal concern.
 type startTaskOptions struct {
+	RunID string
 	// ProfileExplicit marks a non-empty profile selected through an explicit
 	// selector-backed choice. It bypasses workflow-step profile resolution for
 	// this new session.
@@ -1333,6 +1348,10 @@ type startTaskOptions struct {
 	// SpawnOrigin is set when another agent session spawned this launch; it
 	// produces the spawner-attribution system block on the first turn.
 	SpawnOrigin *SpawnOrigin
+	// ActivationSource distinguishes an explicit human launch from a passive
+	// or automatic one. Only a human launch may take over an idle step-visit
+	// coordinator instead of being rejected.
+	ActivationSource LaunchActivationSource
 	// EntryOptions carries one-shot workflow-move overrides for a fresh
 	// auto-started session. The profile override is applied via the profile
 	// argument (with ProfileExplicit); the instructions are appended once to the
@@ -1494,6 +1513,13 @@ func (s *Service) startTask(ctx context.Context, taskID string, agentProfileID s
 	}
 
 	env, route := opts.Env, opts.Route
+	if opts.RunID != "" {
+		env = maps.Clone(env)
+		if env == nil {
+			env = make(map[string]string)
+		}
+		env["KANDEV_RUN_ID"] = opts.RunID
+	}
 	s.logger.Debug("manually starting task",
 		zap.String("task_id", taskID),
 		zap.String("agent_profile_id", agentProfileID),
@@ -1700,12 +1726,41 @@ func (s *Service) startTask(ctx context.Context, taskID string, agentProfileID s
 		effectivePrompt = task.Description
 	}
 
+	// An explicit human start may take over an idle coordinator; every other
+	// launch path remains subject to the existing coordinator-only admission.
+	// The activation source alone is client-supplied, so the request must also
+	// carry a user identity (synthetic default-user included when auth is off).
+	allowHumanTakeover := opts.ActivationSource == LaunchActivationSourceUserAction && launchHasHumanIdentity(ctx)
+
+	// Admit a new session to a signal-gated step before creating its row. The
+	// post-create claim below remains the authority; this preflight only avoids
+	// leaving a visible CREATED session when the claim is already owned.
+	if selectedExplicitSession == nil && explicitStartRoute == nil && opts.SpawnOrigin == nil &&
+		workflowSessionConfigStepID != "" && s.workflowStepGetter != nil {
+		if step, stepErr := s.workflowStepGetter.GetStep(ctx, workflowSessionConfigStepID); stepErr != nil {
+			return nil, fmt.Errorf("load workflow step for coordinator admission: %w", stepErr)
+		} else if step != nil && step.AutoAdvanceRequiresSignal {
+			if claimErr := s.ensureStepVisitCoordinatorAvailable(ctx, taskID, step.ID, allowHumanTakeover); claimErr != nil {
+				return nil, fmt.Errorf("claim workflow-step coordinator before launch: %w", claimErr)
+			}
+		}
+	}
+
 	// Prepare session first so we have the sessionID for config context injection.
 	// For office tasks, replace the per-launch PrepareSession with the per-(task,
 	// agent) EnsureSessionForAgent so runs reuse one row across turns.
 	var sessionID string
 	var sessionCreated bool
+	var coordinatorAdmission *stepVisitCoordinatorAdmission
 	failPreparedLaunch := func(err error) error {
+		if admission := coordinatorAdmission; admission != nil && admission.changed {
+			if restoreErr := s.compensateStepVisitCoordinatorAdmission(ctx, admission); restoreErr != nil {
+				s.logger.Error("failed to compensate step visit coordinator admission",
+					zap.String("task_id", admission.taskID), zap.String("visit_id", admission.visitID),
+					zap.String("session_id", admission.newOwner), zap.Error(restoreErr))
+			}
+			coordinatorAdmission = nil
+		}
 		return s.handleQuickChatStartFailure(ctx, task, sessionID, sessionCreated, err)
 	}
 	if selectedExplicitSession != nil {
@@ -1740,20 +1795,23 @@ func (s *Service) startTask(ctx context.Context, taskID string, agentProfileID s
 	}
 	seam1Res.rebindToSession(sessionID)
 	s.recordManualOverrideIfAdmitted(ctx, taskID, sessionID, seam1Res.manualOverride, seam1Res.population, seam1Res.populationKnown, seam1Res.ceiling)
+	if opts.SpawnOrigin != nil {
+		if opts.SpawnOrigin.TaskID != taskID || opts.SpawnOrigin.SessionID == "" {
+			return nil, failPreparedLaunch(fmt.Errorf("spawn origin does not identify a same-task session"))
+		}
+		if err := s.repo.SetSessionMetadataKey(ctx, sessionID, models.SessionMetaKeySpawnOrigin, map[string]string{
+			"task_id":    opts.SpawnOrigin.TaskID,
+			"session_id": opts.SpawnOrigin.SessionID,
+		}); err != nil {
+			return nil, failPreparedLaunch(fmt.Errorf("persist spawned-session origin: %w", err))
+		}
+	}
 
 	// Seed a matching conditional session configuration before lifecycle
 	// startup. The ACP manager applies this durable runtime layer after the
 	// selected profile and before the first prompt, preserving the original
 	// session tab.
 	s.applyWorkflowSessionConfigBeforeLaunchForStep(ctx, taskID, sessionID, workflowSessionConfigStepID)
-	// Surface the newly created session before LaunchPreparedSession performs
-	// potentially slow environment setup (for example, a Docker health check).
-	// The frontend adopts this CREATED session and can render
-	// executor.prepare.progress events while the launch request is still pending.
-	if sessionCreated {
-		s.publishSessionCreatedEvent(ctx, taskID, sessionID, workflowStepID)
-	}
-
 	// When the workflow step overrode the caller's profile, tag the session
 	// for provenance: the profile came from workflow routing rather than
 	// direct user selection.
@@ -1781,10 +1839,26 @@ func (s *Service) startTask(ctx context.Context, taskID string, agentProfileID s
 		if sourceStep, stepErr := s.workflowStepGetter.GetStep(ctx, workflowSessionConfigStepID); stepErr != nil {
 			return nil, failPreparedLaunch(fmt.Errorf("load workflow source step for session binding: %w", stepErr))
 		} else if sourceStep != nil {
+			if sourceStep.AutoAdvanceRequiresSignal && opts.SpawnOrigin == nil {
+				admission, claimErr := s.claimStepVisitCoordinatorForLaunchAdmission(ctx, taskID, sourceStep.ID, sessionID, allowHumanTakeover)
+				if claimErr != nil {
+					return nil, failPreparedLaunch(fmt.Errorf("claim workflow-step coordinator before launch: %w", claimErr))
+				}
+				coordinatorAdmission = admission
+			}
 			if bindErr := s.recordWorkflowSourceBinding(ctx, task.ID, sourceStep, launchSession, opts.WorkflowEntryID); bindErr != nil {
 				return nil, failPreparedLaunch(bindErr)
 			}
 		}
+	}
+
+	// Surface the newly created session only after coordinator admission and
+	// source binding succeed. A rejected admission must not leave a CREATED
+	// session visible as the destination. Publication still precedes the slow
+	// LaunchPreparedSession environment setup so the frontend can render
+	// executor.prepare.progress events.
+	if sessionCreated {
+		s.publishSessionCreatedEvent(ctx, taskID, sessionID, workflowStepID)
 	}
 
 	if route == nil {
@@ -1933,6 +2007,21 @@ func (s *Service) startTask(ctx context.Context, taskID string, agentProfileID s
 	// The executor will transition to IN_PROGRESS after StartAgentProcess() succeeds.
 
 	return execution, nil
+}
+
+func (s *Service) compensateStepVisitCoordinatorAdmission(ctx context.Context, admission *stepVisitCoordinatorAdmission) error {
+	if admission == nil || !admission.changed {
+		return nil
+	}
+	restorer, ok := s.repo.(interface {
+		RestoreStepVisitCoordinator(context.Context, string, string, string, string) error
+	})
+	if !ok {
+		return fmt.Errorf("step visit coordinator restore capability is unavailable")
+	}
+	return restorer.RestoreStepVisitCoordinator(
+		context.WithoutCancel(ctx), admission.taskID, admission.visitID, admission.newOwner, admission.previous,
+	)
 }
 
 func (s *Service) applyWorkflowSessionConfigBeforeLaunchForStep(
@@ -3703,6 +3792,11 @@ func (s *Service) StartSessionForWorkflowStep(ctx context.Context, taskID, sessi
 	}
 
 	s.advanceTaskWorkflowStep(ctx, dbTask, workflowStepID, session)
+	if step.AutoAdvanceRequiresSignal {
+		if err := s.claimStepVisitCoordinator(ctx, taskID, workflowStepID, sessionID); err != nil {
+			return err
+		}
+	}
 	if derivedEntryBinding || replayWorkflowStepBinding {
 		// The pre-consultation binding identifies the requested destination while
 		// the task still points at its source step. Once admission succeeds, the
@@ -11166,10 +11260,10 @@ func (s *Service) ResetAgentContext(ctx context.Context, sessionID string) error
 	// Set STARTING so frontend disables input and shows restarting state
 	s.updateTaskSessionState(ctx, session.TaskID, sessionID, models.TaskSessionStateStarting, "", false, session)
 
-	if ok := s.resetAgentContext(ctx, session.TaskID, session, "user_request"); !ok {
+	if _, resetErr := s.resetAgentContextWithError(ctx, session.TaskID, session, "user_request"); resetErr != nil {
 		// Restore WAITING_FOR_INPUT on failure
 		s.setSessionWaitingForInput(ctx, session.TaskID, sessionID)
-		return fmt.Errorf("failed to reset agent context for session %s", sessionID)
+		return fmt.Errorf("failed to reset agent context for session %s: %w", sessionID, resetErr)
 	}
 
 	// Restore WAITING_FOR_INPUT — handleAgentReady ignores events during reset

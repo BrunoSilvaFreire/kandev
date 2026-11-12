@@ -356,6 +356,12 @@ const (
 	// session WAITING_FOR_INPUT and needs a user retry/continue decision. Its
 	// value is a PendingContinuation. Redacted from public metadata.
 	MetaKeyPendingContinuation = "pending_continuation"
+	// MetaKeySessionResumeApprovalPrefix prefixes one server-owned cross-task
+	// session-resume approval record per caller task:
+	// "<prefix><approval-id>" -> clarification.SessionResumeApprovalRecord.
+	// The record carries the full instructions, so every key with this prefix
+	// is redacted from public metadata.
+	MetaKeySessionResumeApprovalPrefix = "session_resume_approval:"
 	// MetaKeyHandoffSource records inbound handoff provenance on a delivery
 	// task created via the cross-workspace handoff runtime route: the source
 	// workspace, task, and agent that created it. Written once at creation;
@@ -598,6 +604,7 @@ func HasAutoStartOnCreateInFlight(metadata map[string]interface{}) bool {
 // rather than direct user selection.
 const (
 	SessionMetaKeyCreatedBy        = "created_by"
+	SessionMetaKeySpawnOrigin      = "spawn_origin"
 	SessionCreatedByWorkflowSwitch = "workflow_switch"
 	// SessionMetaKeyCompletionFollowUp marks a completed conversation that was
 	// explicitly resumed for conversational follow-up. It is not workflow

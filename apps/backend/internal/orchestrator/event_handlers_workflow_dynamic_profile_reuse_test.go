@@ -12,6 +12,7 @@ import (
 	"github.com/kandev/kandev/internal/steptelemetry"
 	"github.com/kandev/kandev/internal/task/models"
 	wfmodels "github.com/kandev/kandev/internal/workflow/models"
+	workflowmove "github.com/kandev/kandev/internal/workflow/move"
 	"github.com/stretchr/testify/require"
 )
 
@@ -391,6 +392,9 @@ func TestSelectReusableWorkflowSession_NoHintLegacyBehaviourUnchanged(t *testing
 	// 3. Returns nil if all matching sessions are excluded or terminal
 	got = selectReusableWorkflowSession([]*models.TaskSession{sTerminal, sFollowUp}, "profile-p", "", emptyHint)
 	require.Nil(t, got)
+	moveHint := reuseHint{AllowCompletionFollowUp: true}
+	got = selectReusableWorkflowSession([]*models.TaskSession{sTerminal, sFollowUp}, "profile-p", "", moveHint)
+	require.Same(t, sFollowUp, got, "explicit move may reclaim a valid marked session")
 
 	// 4. Returns nil for unknown profile
 	got = selectReusableWorkflowSession(sessions, "profile-unknown", "", emptyHint)
@@ -485,3 +489,54 @@ func TestWorkflowMovePreview_PreviewSwitchParity(t *testing.T) {
 	require.Equal(t, sAuthor.ID, workSession.ID)
 	require.Equal(t, preview.Recipient.SessionID, workSession.ID)
 }
+
+func TestWorkflowMovePreview_ExplicitMoveReusesCompletionFollowUp(t *testing.T) {
+	ctx := context.Background()
+	fixture := newProfileSwitchFixture(t, models.WorkflowProfileSessionStartPolicyReuse, models.WorkflowProfileSessionEndPolicyPark)
+	marked := &models.TaskSession{
+		ID: "session-follow-up", TaskID: "t1", AgentProfileID: "profile-b",
+		State:     models.TaskSessionStateWaitingForInput,
+		Metadata:  map[string]interface{}{models.SessionMetaKeyCompletionFollowUp: true},
+		StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	}
+	require.NoError(t, fixture.repo.CreateTaskSession(ctx, marked))
+	seedExecutorRunning(t, fixture.repo, marked.ID, marked.TaskID, "execution-follow-up")
+	target := &wfmodels.WorkflowStep{
+		ID: "step-target", WorkflowID: "wf1", AgentProfileID: "profile-b",
+		ProfileSessionStartPolicy: models.WorkflowProfileSessionStartPolicyReuse,
+	}
+	source := &wfmodels.WorkflowStep{
+		ID: "step-a", WorkflowID: "wf1", AgentProfileID: "profile-a",
+		ProfileSessionEndPolicy: models.WorkflowProfileSessionEndPolicyPark,
+	}
+	fixture.stepGetter.steps[target.ID] = target
+	fixture.stepGetter.steps[source.ID] = source
+
+	preview, err := fixture.svc.PreviewWorkflowMove(ctx, WorkflowMovePreviewRequest{TaskID: "t1", WorkflowID: "wf1", WorkflowStepID: target.ID})
+	require.NoError(t, err)
+	require.Equal(t, WorkflowMovePreviewOutcomeReuseOther, preview.Outcome)
+	require.Equal(t, marked.ID, preview.Recipient.SessionID)
+
+	overlaid := workflowmove.OverlayStep(target, nil)
+	routed, switched, err := fixture.svc.prepareWorkflowStepSession(ctx, "t1", fixture.current, overlaid, source)
+	require.NoError(t, err)
+	require.True(t, switched)
+	require.Equal(t, marked.ID, routed.ID)
+	updated, err := fixture.repo.GetTaskSession(ctx, marked.ID)
+	require.NoError(t, err)
+	require.False(t, models.IsCompletionFollowUpSession(updated.Metadata))
+}
+
+func TestOverlayExplicitMoveEntryCarriesIdentityWithoutOptions(t *testing.T) {
+	target := &wfmodels.WorkflowStep{ID: "step-target", WorkflowID: "wf1"}
+	overlaid := overlayExplicitMoveEntry(target, nil)
+	require.NotSame(t, target, overlaid)
+	require.NotNil(t, overlaid.EntryRouting)
+	require.True(t, overlaid.EntryRouting.ExplicitMove)
+	require.Nil(t, target.EntryRouting, "durable step must stay unchanged")
+}
+
+// The deferred option-less reuse regression lives in
+// event_handlers_workflow_deferred_reuse_test.go: it drives the pending-move
+// handler so the test fails if the handler stops overlaying explicit-move
+// identity, not merely if the overlay helper changes.

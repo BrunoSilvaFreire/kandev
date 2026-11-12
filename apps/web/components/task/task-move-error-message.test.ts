@@ -36,6 +36,18 @@ describe("getTaskMoveErrorMessage", () => {
     );
   });
 
+  it("translates a structured coordinator conflict", () => {
+    const translate = (key: string) => `translated:${key}`;
+    const error = new ApiError("conflict", 409, {
+      error: "conflict",
+      failure: { code: "task_move_coordinator_conflict", reasons: [] },
+    });
+
+    expect(getTaskMoveErrorMessage(error, fallback, translate)).toBe(
+      "translated:task:taskMoveErrorCoordinatorConflict",
+    );
+  });
+
   it("prefers the shared failure envelope's code over the bare body", () => {
     const translate = (key: string) => `translated:${key}`;
     const error = new ApiError("conflict", 409, {

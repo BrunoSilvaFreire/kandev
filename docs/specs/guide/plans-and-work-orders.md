@@ -16,6 +16,26 @@ each work order.
 A plan references the applicable requirement documents and system designs. It
 does not copy their content.
 
+For multi-increment work, retain stable increment IDs and express execution as
+an acyclic dependency graph or table. Record each increment's expected result,
+dependencies and external prerequisites, owned paths, shared files or
+contracts, parallel eligibility, acceptance criteria, focused verification,
+and integration handoff. Group ready increments into batches, name the
+integration owner, and list combined checks for each batch plus the final
+required suite on the integrated result. Establish shared foundations before
+dependent work. Mark work parallel-safe only when write paths are disjoint and
+there is no shared schema, migration, generated contract, lockfile, package
+configuration, or other integration-sensitive artifact; verify that ownership
+still holds against the current diff before dispatch.
+
+Each parallel increment needs a self-contained worker packet: bounded scope,
+owned paths, expected result, prerequisites, acceptance IDs, focused commands,
+shared contracts to preserve, and report-back requirements. One coordinator
+owns plan and batch-log updates. Keep implementation, batch integration,
+failure mapping, fixes, and repeated validation in the implementation step.
+Workflow authorization rules still govern whether delegation may be used; a
+plan's parallel label does not authorize it.
+
 ## Work order
 
 Each `task-<NN>-<slug>.md` file is one work order. A work order contains:

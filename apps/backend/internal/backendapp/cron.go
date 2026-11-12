@@ -2,11 +2,14 @@ package backendapp
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
 	"go.uber.org/zap"
 
+	settingsstore "github.com/kandev/kandev/internal/agent/settings/store"
 	"github.com/kandev/kandev/internal/common/logger"
 	officeenginedispatcher "github.com/kandev/kandev/internal/office/engine_dispatcher"
 	officemodels "github.com/kandev/kandev/internal/office/models"
@@ -14,6 +17,7 @@ import (
 	officeroutines "github.com/kandev/kandev/internal/office/routines"
 	officeservice "github.com/kandev/kandev/internal/office/service"
 	schedulercron "github.com/kandev/kandev/internal/scheduler/cron"
+	taskmodels "github.com/kandev/kandev/internal/task/models"
 	tasksqlite "github.com/kandev/kandev/internal/task/repository/sqlite"
 	workflowrepo "github.com/kandev/kandev/internal/workflow/repository"
 )
@@ -66,8 +70,8 @@ func buildHeartbeatHandler(
 ) *schedulercron.HeartbeatHandler {
 	return schedulercron.NewHeartbeatHandler(
 		&heartbeatStepLister{wf: repos.Workflow},
-		&heartbeatTaskLister{tasks: repos.Task},
-		&heartbeatAgentRuntime{office: repos.Office},
+		&heartbeatTaskLister{tasks: repos.Task, wf: repos.Workflow},
+		&heartbeatAgentRuntime{office: repos.Office, profiles: repos.AgentSettings, tasks: repos.Task},
 		dispatcher,
 		nil,
 		log,
@@ -124,6 +128,9 @@ func (l *heartbeatStepLister) ListHeartbeatSteps(ctx context.Context) ([]schedul
 // cron.HeartbeatTaskLister.
 type heartbeatTaskLister struct {
 	tasks *tasksqlite.Repository
+	wf    interface {
+		ResolveCurrentRunner(context.Context, string, string) (string, error)
+	}
 }
 
 func (l *heartbeatTaskLister) ListActiveTasksAtStep(
@@ -138,13 +145,21 @@ func (l *heartbeatTaskLister) ListActiveTasksAtStep(
 	}
 	out := make([]schedulercron.HeartbeatTaskInfo, 0, len(tasks))
 	for _, t := range tasks {
-		if t.AssigneeAgentProfileID == "" {
+		profileID := t.AssigneeAgentProfileID
+		if profileID == "" && l.wf != nil {
+			var resolveErr error
+			profileID, resolveErr = l.wf.ResolveCurrentRunner(ctx, stepID, t.ID)
+			if resolveErr != nil {
+				return nil, fmt.Errorf("resolve heartbeat profile for task %s at step %s: %w", t.ID, stepID, resolveErr)
+			}
+		}
+		if profileID == "" {
 			continue
 		}
 		out = append(out, schedulercron.HeartbeatTaskInfo{
 			TaskID:                 t.ID,
 			WorkflowStepID:         stepID,
-			AssigneeAgentProfileID: t.AssigneeAgentProfileID,
+			AssigneeAgentProfileID: profileID,
 		})
 	}
 	return out, nil
@@ -163,22 +178,45 @@ func (l *heartbeatTaskLister) ListActiveTasksAtStep(
 //     column from agent_profiles' own same-named last_run_finished_at,
 //     which no Office write path stamps and must not be read here.
 type heartbeatAgentRuntime struct {
-	office *officesqlite.Repository
+	office   *officesqlite.Repository
+	profiles settingsstore.Repository
+	tasks    *tasksqlite.Repository
 }
 
 func (r *heartbeatAgentRuntime) AllowFire(
 	ctx context.Context, agentID string, now time.Time,
 ) (bool, error) {
-	if r.office == nil || agentID == "" {
+	if agentID == "" {
 		return false, nil
 	}
-	agent, err := r.office.GetAgentInstance(ctx, agentID)
+	if r.office != nil {
+		agent, err := r.office.GetAgentInstance(ctx, agentID)
+		if err == nil {
+			if agent == nil {
+				return false, nil
+			}
+			return r.allowOfficeFire(ctx, agent, now)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, err
+		}
+	}
+	if r.profiles == nil {
+		return false, nil
+	}
+	profile, err := r.profiles.GetAgentProfile(ctx, agentID)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
 		return false, err
 	}
-	if agent == nil {
-		return false, nil
-	}
+	return profile != nil && profile.WorkspaceID == "", nil
+}
+
+func (r *heartbeatAgentRuntime) allowOfficeFire(
+	ctx context.Context, agent *officemodels.AgentInstance, now time.Time,
+) (bool, error) {
 	switch agent.Status {
 	case officemodels.AgentStatusPaused, officemodels.AgentStatusStopped:
 		return false, nil
@@ -186,7 +224,7 @@ func (r *heartbeatAgentRuntime) AllowFire(
 	if agent.CooldownSec <= 0 {
 		return true, nil
 	}
-	runtime, err := r.office.GetAgentRuntime(ctx, agentID)
+	runtime, err := r.office.GetAgentRuntime(ctx, agent.ID)
 	if err != nil {
 		return false, err
 	}
@@ -198,6 +236,46 @@ func (r *heartbeatAgentRuntime) AllowFire(
 		return false, nil
 	}
 	return true, nil
+}
+
+func (r *heartbeatAgentRuntime) AllowTaskFire(ctx context.Context, taskID, profileID string, now time.Time) (bool, error) {
+	allowed, err := r.AllowFire(ctx, profileID, now)
+	if err != nil || !allowed {
+		return false, err
+	}
+	if r.tasks == nil {
+		return false, fmt.Errorf("task session reader is not configured")
+	}
+	session, err := r.tasks.GetTaskSessionByTaskAndAgent(ctx, taskID, profileID)
+	if err != nil {
+		if errors.Is(err, taskmodels.ErrTaskSessionNotFound) || errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if session == nil || session.TaskID != taskID || session.AgentProfileID != profileID {
+		return false, nil
+	}
+	if session.State == taskmodels.TaskSessionStateRunning || session.State == taskmodels.TaskSessionStateStarting {
+		return false, nil
+	}
+	turn, err := activeTaskTurnOrNil(ctx, r.tasks, session.ID)
+	if err != nil {
+		return false, err
+	}
+	return turn == nil, nil
+}
+
+type activeTaskTurnReader interface {
+	GetActiveTurnBySessionID(context.Context, string) (*taskmodels.Turn, error)
+}
+
+func activeTaskTurnOrNil(ctx context.Context, reader activeTaskTurnReader, sessionID string) (*taskmodels.Turn, error) {
+	turn, err := reader.GetActiveTurnBySessionID(ctx, sessionID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return turn, err
 }
 
 // budgetEvaluator adapts the office repository to

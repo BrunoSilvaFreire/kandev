@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import type { InboxTriageItem } from "@/lib/inbox-triage/possible-question-triage";
@@ -67,8 +67,40 @@ describe("TriageTabPanel", () => {
     expect(screen.getByTestId("inbox-triage-action").textContent).toBe("Review");
   });
 
+  it("shows completion gate and failed session triage with actionable labels", () => {
+    renderPanel([
+      item({ id: "gate:t3", kind: "completion_gate", reason: "completion_gate", taskId: "t3" }),
+      item({ id: "failure:t4", kind: "session_failure", reason: "session_failure", taskId: "t4" }),
+    ]);
+    expect(screen.getByTestId("inbox-triage-row-completion_gate")).toBeTruthy();
+    expect(screen.getByTestId("inbox-triage-row-session_failure")).toBeTruthy();
+    expect(screen.getAllByTestId("inbox-triage-action").map((node) => node.textContent)).toEqual([
+      "Review",
+      "Resume",
+    ]);
+  });
+
   it("renders the empty state when nothing needs attention", () => {
     renderPanel([]);
     expect(screen.getByTestId("inbox-triage-empty")).toBeTruthy();
+    expect(screen.getByTestId("inbox-filter-header")).toBeTruthy();
+    expect(screen.getByTestId("needs-you-triage-search")).toBeTruthy();
+  });
+
+  it("searches the triage lane while retaining the search control when no rows match", () => {
+    renderPanel([item({}), item({ id: "review:t2", title: "Other task", taskId: "t2" })]);
+    const search = screen.getByTestId("needs-you-triage-search") as HTMLInputElement;
+    expect(search.className).toContain("max-md:min-h-11");
+    fireEvent.change(search, { target: { value: "Other" } });
+    expect(screen.getAllByTestId(/inbox-triage-row-/)).toHaveLength(1);
+    expect(screen.getByTestId("needs-you-triage-search")).toBeTruthy();
+  });
+
+  it("offers loaded-row age, task, sort and grouping controls", () => {
+    renderPanel([item({}), item({ id: "review:t2", title: "Other task", taskId: "t2" })]);
+    expect(screen.getByLabelText("Filter by age")).toBeTruthy();
+    expect(screen.getByLabelText("Filter by task")).toBeTruthy();
+    expect(screen.getByLabelText("Sort")).toBeTruthy();
+    expect(screen.getByLabelText("Group")).toBeTruthy();
   });
 });

@@ -120,7 +120,7 @@ func (a *CodexACP) Runtime() *RuntimeConfig {
 		Cmd:         a.ManagedNPMRuntime().CachedACPCommand(),
 		WorkingDir:  "{workspace}",
 		RequiredEnv: []string{"OPENAI_API_KEY"},
-		Env:         map[string]string{},
+		Env:         map[string]string{"DISABLE_MCP_CONFIG_FILTERING": "true"},
 		Mounts: []MountTemplate{
 			{Source: "{workspace}", Target: "/workspace"},
 		},

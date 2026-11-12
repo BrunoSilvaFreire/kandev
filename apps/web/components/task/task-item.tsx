@@ -32,6 +32,7 @@ import {
 } from "./task-row-presentation";
 import { TaskItemTrailing, type DiffStats } from "./task-item-trailing";
 import { TaskStateIcon } from "./task-state-icon";
+import { taskAuxClickProps } from "@/lib/routing/task-aux-click";
 
 type TaskItemProps = {
   title: string;
@@ -187,6 +188,11 @@ function taskItemRowClick(
     if (onSelect) onSelect(e);
     else onClick?.();
   };
+}
+
+/** Pending-removal rows are inert, so they never open a new tab. */
+function taskItemAuxClickProps(isPendingRemoval: boolean | undefined, taskId: string | undefined) {
+  return taskAuxClickProps(isPendingRemoval ? undefined : taskId);
 }
 
 function pendingRemovalRowProps(isPendingRemoval?: boolean) {
@@ -414,6 +420,7 @@ export const TaskItem = memo(function TaskItem({
       {...pendingProps}
       {...taskItemStateAttrs(isSelected, isMultiSelected)}
       onClick={taskItemRowClick(onSelect, onClick, isPendingRemoval)}
+      {...taskItemAuxClickProps(isPendingRemoval, taskId)}
       onKeyDown={(e) => handleTaskItemKeyDown(e, onSelect, onClick, isPendingRemoval)}
       style={indent.depth > 0 ? { paddingLeft: indent.paddingLeftPx } : undefined}
       className={cn(

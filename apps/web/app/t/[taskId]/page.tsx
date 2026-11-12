@@ -18,7 +18,15 @@ export default async function TaskPage({
   searchParams,
 }: {
   params: Promise<{ taskId: string }>;
-  searchParams: Promise<{ layout?: string; simple?: string; mode?: string }>;
+  searchParams: Promise<{
+    layout?: string;
+    simple?: string;
+    mode?: string;
+    documentRef?: string;
+    documentSourceSession?: string;
+    messageRef?: string;
+    messageSession?: string;
+  }>;
 }) {
   const { taskId } = await params;
   const search = await searchParams;
@@ -60,6 +68,10 @@ export default async function TaskPage({
           initialLayout={search.layout}
           urlSimple={search.simple}
           urlMode={search.mode}
+          documentReferenceId={search.documentRef}
+          documentReferenceSessionId={search.documentSourceSession}
+          messageReferenceId={search.messageRef}
+          messageReferenceSessionId={search.messageSession}
         />
       )}
     </>

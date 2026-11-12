@@ -45,7 +45,39 @@ vi.mock("@/components/state-provider", () => ({
     selector({
       agentProfiles: { items: [] },
       availableAgents: { items: [], loading: false, loaded: true, tools: [] },
+      tasks: { activeTaskId: null },
     }),
+}));
+
+vi.mock("@/hooks/use-task-sessions", () => ({
+  useTaskSessions: () => ({ sessions: [] }),
+}));
+
+vi.mock("@kandev/ui/select", () => ({
+  Select: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  SelectTrigger: (props: Record<string, unknown>) => (
+    <button type="button" data-testid={props["data-testid"] as string} />
+  ),
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  SelectItem: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+}));
+
+vi.mock("@/components/task/handoff/handoff-options-fields", () => ({
+  HandoffInstructionsField: ({
+    value,
+    onChange,
+  }: {
+    value: string;
+    onChange: (next: string) => void;
+  }) => (
+    <textarea
+      data-testid="handoff-instructions"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  ),
+  HandoffOptionsFields: () => <div data-testid="handoff-options-fields" />,
 }));
 
 afterEach(() => {
@@ -72,7 +104,7 @@ beforeEach(() => {
   vi.useFakeTimers();
 });
 
-const INSTRUCTIONS_TEST_ID = "workflow-move-instructions";
+const INSTRUCTIONS_TEST_ID = "handoff-instructions";
 const SUBMIT_TEST_ID = "workflow-move-submit";
 const PROCEED_TEST_ID = "proceed-next-step";
 const OPTIONS_TEST_ID = "workflow-move-options";
@@ -135,7 +167,7 @@ describe("WorkflowMoveProceedButton", () => {
     openHoverForm();
 
     expect(screen.getByTestId(HOVER_OPTIONS_TEST_ID)).toBeTruthy();
-    expect(screen.getByTestId("workflow-move-skip-step-prompt")).toBeTruthy();
+    expect(screen.getByTestId("workflow-move-auto-start")).toBeTruthy();
     expect(screen.getByTestId(INSTRUCTIONS_TEST_ID)).toBeTruthy();
   });
 
@@ -241,15 +273,15 @@ describe("WorkflowMoveProceedButton label interaction", () => {
     openHoverForm();
 
     const proceed = screen.getByTestId(PROCEED_TEST_ID);
-    const skipCheckbox = screen.getByTestId("workflow-move-skip-step-prompt");
-    const skipLabel = screen.getByText("Skip the step prompt").closest("label");
+    const skipCheckbox = screen.getByTestId("workflow-move-auto-start");
+    const skipLabel = screen.getByText("Start agent automatically").closest("label");
     expect(skipLabel?.htmlFor).toBe(skipCheckbox.id);
     fireEvent.blur(proceed, { relatedTarget: skipCheckbox });
     fireEvent.focus(skipCheckbox);
-    fireEvent.click(screen.getByText("Skip the step prompt"));
+    fireEvent.click(screen.getByText("Start agent automatically"));
     act(() => vi.advanceTimersByTime(200));
 
-    expect(skipCheckbox.getAttribute("aria-checked")).toBe("true");
+    expect(skipCheckbox.getAttribute("aria-checked")).toBe("false");
     expect(screen.getByTestId(HOVER_OPTIONS_TEST_ID)).toBeTruthy();
   });
 });
@@ -449,7 +481,7 @@ describe("proceed preview footer", () => {
     } else openHoverForm();
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(screen.getByTestId("workflow-move-preview").textContent).toContain(TERRA_MODEL);
-    fireEvent.click(screen.getByTestId("workflow-move-skip-step-prompt"));
+    fireEvent.click(screen.getByTestId("workflow-move-auto-start"));
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(previewMock).toHaveBeenLastCalledWith(
       "task-1",

@@ -72,14 +72,11 @@ test("phone task chat keeps its header clearance and omits coordination controls
     },
   );
   expect(criteriaResponse.ok).toBe(true);
-  const coordinationReads: string[] = [];
+  const managementClaimReads: string[] = [];
   testPage.on("request", (request) => {
     const pathname = new URL(request.url()).pathname;
-    if (
-      pathname.startsWith(`/api/v1/tasks/${task.id}/management-claim`) ||
-      pathname.startsWith(`/api/v1/tasks/${task.id}/completion-gate`)
-    ) {
-      coordinationReads.push(pathname);
+    if (pathname.startsWith(`/api/v1/tasks/${task.id}/management-claim`)) {
+      managementClaimReads.push(pathname);
     }
   });
 
@@ -89,7 +86,6 @@ test("phone task chat keeps its header clearance and omits coordination controls
     await expect(layout).toBeVisible();
     await expect(testPage.getByTestId("mobile-task-control-toolbar")).toHaveCount(0);
     await expect(testPage.getByTestId("task-management-claim-row")).toHaveCount(0);
-    await expect(testPage.getByTestId("task-completion-gate-row")).toHaveCount(0);
 
     const topbar = layout.getByTestId("mobile-task-picker-trigger");
     const sessions = layout.getByTestId("mobile-sessions-pill");
@@ -128,9 +124,17 @@ test("phone task chat keeps its header clearance and omits coordination controls
       testPage,
       500,
       "negative-assertion",
-      "removed phone task controls must not request claim or completion-gate data",
+      "removed phone task controls must not request management-claim data",
     );
-    expect(coordinationReads).toEqual([]);
+    expect(managementClaimReads).toEqual([]);
+
+    // Completion requirements are a phone panel now, opened from the Panels
+    // picker. Open it last so the chat-composer geometry above stays valid.
+    const panelsButton = testPage.getByRole("button", { name: "Panels", exact: true });
+    await expect(panelsButton).toBeVisible();
+    await panelsButton.tap();
+    await testPage.getByTestId("mobile-completion-requirements-option").tap();
+    await expect(testPage.getByTestId("task-completion-gate-panel")).toBeVisible();
   } finally {
     await apiClient.deleteTask(task.id).catch(() => undefined);
   }

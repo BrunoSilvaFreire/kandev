@@ -1126,12 +1126,21 @@ func registerRoutes(p routeParams) {
 	// Approval bundles read the plan/document version and render pending plan
 	// comments pre-claim, then consume them best-effort after delivery.
 	approvalSupport := taskservice.NewApprovalSupport(planService, handoffDocSvc, p.log)
+	approvalSupport.SetCompletionGateReader(p.taskSvc)
 	clarificationResolver.SetApprovalSupport(approvalSupport, approvalSupport)
 	// Continuation-recovery bundles (D10) are system-authored; their decision
 	// is applied by the orchestrator instead of being delivered to an agent.
 	clarificationResolver.SetContinuationRecoverySupport(p.orchestratorSvc)
+	// Cross-task resume approvals are system-authored: the resolver forwards
+	// the human decision to the orchestrator, which owns the request record
+	// and the resume execution.
+	clarificationResolver.SetSessionResumeSupport(p.orchestratorSvc)
 	handoffSvc := taskservice.NewHandoffService(p.taskRepo, p.taskRepo, handoffDocSvc,
 		p.officeRepo, p.officeRepo, p.log)
+	// Handoff discovery reuses the access-checked relation graph and the shared
+	// document service, so an extractor's task/related discovery scope can never
+	// read a task or document the caller could not already reach.
+	p.orchestratorSvc.SetHandoffDiscoveryProvider(handoffDiscoveryAdapter{handoff: handoffSvc, docs: handoffDocSvc})
 	p.taskSvc.SetAutoArchiveCoordinator(handoffSvc)
 	p.taskSvc.SetWorkflowTaskArchiveCoordinator(handoffSvc)
 	p.taskSvc.SetTaskLifecycleCoordinator(handoffSvc)
@@ -2474,13 +2483,20 @@ func registerMCPAndDebugRoutes(
 	mcpHandlers.SetPromptReader(p.services.Prompts)
 	mcpHandlers.SetPromptWriter(p.services.Prompts, func() bool { return p.authSvc != nil && p.authSvc.Mode() != auth.ModeDisabled })
 	mcpHandlers.SetTaskStopper(p.orchestratorSvc)
+	mcpHandlers.SetSessionHandoffResumer(p.orchestratorSvc)
+	mcpHandlers.SetSessionResumeApprovalService(p.orchestratorSvc)
+	mcpHandlers.SetProfileUsageProvider(p.profileUsageProvider)
 	mcpHandlers.SetAgentPermissionService(p.orchestratorSvc)
 	mcpHandlers.SetTaskTitleBranchRenamer(p.orchestratorSvc)
 	mcpHandlers.SetUserSettingsProvider(p.services.User)
-	// list_pending_questions_kandev / answer_question_kandev (external MCP
-	// surface only). p.taskRepo already implements ClarificationBundleLister
-	// (ListUnresolvedClarificationBundles, FindMessagesByPendingID).
+	// list_pending_questions_kandev (external and, read-only, task) and
+	// answer_question_kandev (external). p.taskRepo already implements
+	// ClarificationBundleLister (ListUnresolvedClarificationBundles,
+	// FindMessagesByPendingID).
 	mcpHandlers.SetClarificationResolver(clarificationResolver, p.taskRepo)
+	// The same task repository backs the per-user inbox sidecar the HTTP
+	// handlers use, so manage_inbox_item_kandev shares the store.
+	mcpHandlers.SetInboxItemStore(p.taskRepo)
 	if p.systemSvc != nil && p.systemSvc.LogBundles != nil {
 		mcpHandlers.SetDiagnosticBundleServices(p.systemSvc.LogBundles, p.lifecycleMgr)
 	}

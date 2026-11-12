@@ -7,6 +7,7 @@ import (
 
 	"github.com/kandev/kandev/internal/task/models"
 	wfmodels "github.com/kandev/kandev/internal/workflow/models"
+	"github.com/stretchr/testify/require"
 )
 
 type failResumeTokenUpdateRepo struct {
@@ -128,6 +129,28 @@ func TestResetAgentContext_FailedProviderResetRetainsResumeToken(t *testing.T) {
 	if running.ResumeToken != "old-acp-session" {
 		t.Fatalf("failed reset must retain recovery token, got %q", running.ResumeToken)
 	}
+}
+
+func TestResetAgentContext_ProviderErrorIsWrappedAndSessionRestored(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedSession(t, repo, "t-reset-error", "s-reset-error", "step1")
+	session, err := repo.GetTaskSession(ctx, "s-reset-error")
+	require.NoError(t, err)
+	session.State = models.TaskSessionStateWaitingForInput
+	require.NoError(t, repo.UpdateTaskSession(ctx, session))
+	seedExecutorRunning(t, repo, session.ID, session.TaskID, "exec-reset-error")
+	providerErr := errors.New("provider rejected session reset")
+	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), &mockAgentManager{
+		repoForExecutionLookup: repo,
+		restartProcessErr:      providerErr,
+	})
+
+	err = svc.ResetAgentContext(ctx, session.ID)
+	require.ErrorIs(t, err, providerErr)
+	after, err := repo.GetTaskSession(ctx, session.ID)
+	require.NoError(t, err)
+	require.Equal(t, models.TaskSessionStateWaitingForInput, after.State)
 }
 
 // TestResetAgentContext_InterleavingB_ClearBeforeStore proves that a successful

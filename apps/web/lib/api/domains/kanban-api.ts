@@ -298,11 +298,29 @@ export async function deleteTaskAfterUserAction(
   return deleteTask(taskId, { ...params, confirmationId: preview.confirmation_id }, options);
 }
 
+/** One-shot handoff choices carried by a move entry. */
+export type WorkflowMoveHandoffOptions = {
+  attached_session_ids?: string[];
+  discovery?: "none" | "task" | "related";
+};
+
 /** One-shot values applied when a task enters the destination workflow step. */
 export type WorkflowMoveEntryOptions = {
   reset_context?: boolean;
   instructions?: string;
   skip_step_prompt?: boolean;
+  /** Recipient session for this entry only; outranks the step-primary designation. */
+  session_id?: string;
+  /** Force a fresh session with the step's profile for this entry. */
+  new_session?: boolean;
+  /** Presence enables a move handoff led by a summary of the pre-move session. */
+  handoff?: WorkflowMoveHandoffOptions;
+  /**
+   * Human-confirmed takeover. This is a transport convenience: moveTask hoists
+   * it to the request's top level and strips it from entry_options, so the
+   * backend's one-shot entry contract never sees it.
+   */
+  override_coordinator?: boolean;
 };
 
 export type WorkflowChangePayload = {
@@ -320,6 +338,8 @@ export type MoveTaskPayload = {
   entry_options?: WorkflowMoveEntryOptions | null;
   workflow_change?: WorkflowChangePayload | null;
   completion_override?: TaskCompletionMoveOverride | null;
+  /** Human-confirmed takeover of a stale or conflicting step coordinator. */
+  override_coordinator?: boolean;
 };
 
 export type TaskCompletionMoveOverride = {
@@ -397,6 +417,8 @@ export function normalizeWorkflowMoveEntryOptions(
 ): WorkflowMoveEntryOptions | undefined {
   if (!options) return undefined;
 
+  // override_coordinator is never an entry option; moveTask hoists it to the
+  // top-level request body.
   const normalized: WorkflowMoveEntryOptions = {};
   if (options.reset_context === true) normalized.reset_context = true;
   if (options.skip_step_prompt === true) normalized.skip_step_prompt = true;
@@ -404,7 +426,46 @@ export function normalizeWorkflowMoveEntryOptions(
   const instructions = options.instructions?.trim();
   if (instructions) normalized.instructions = instructions;
 
+  const sessionId = options.session_id?.trim();
+  if (sessionId) normalized.session_id = sessionId;
+  if (options.new_session === true) normalized.new_session = true;
+
+  const handoff = normalizeEntryHandoff(options.handoff);
+  if (handoff) normalized.handoff = handoff;
+
   return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
+/**
+ * Normalizes one entry handoff. A present handoff is preserved even when every
+ * field is empty: its presence is what enables the move handoff.
+ */
+function normalizeEntryHandoff(
+  handoff: WorkflowMoveHandoffOptions | undefined,
+): WorkflowMoveHandoffOptions | undefined {
+  if (!handoff) return undefined;
+  // A present handoff is preserved even when every field is empty (its presence
+  // enables the move handoff). The explicit attached/discovery shape is kept so
+  // the wire matches the move-options payload builder on every surface.
+  const attached = (handoff.attached_session_ids ?? []).filter((id) => id.trim().length > 0);
+  const discovery = handoff.discovery && handoff.discovery !== "none" ? handoff.discovery : "none";
+  return { attached_session_ids: attached, discovery };
+}
+
+/**
+ * Splits the transport-only coordinator override out of the entry options and
+ * builds the wire body. The override is a top-level human takeover flag; it
+ * never travels in the one-shot entry-options contract.
+ */
+function buildMoveRequestPayload(payload: MoveTaskPayload): Record<string, unknown> {
+  const { entry_options, override_coordinator, ...destination } = payload;
+  const normalizedEntryOptions = normalizeWorkflowMoveEntryOptions(entry_options);
+  const force = override_coordinator === true || entry_options?.override_coordinator === true;
+  return {
+    ...destination,
+    ...(normalizedEntryOptions ? { entry_options: normalizedEntryOptions } : {}),
+    ...(force ? { override_coordinator: true } : {}),
+  };
 }
 
 export async function moveTask(
@@ -412,11 +473,7 @@ export async function moveTask(
   payload: MoveTaskPayload,
   options?: ApiRequestOptions,
 ): Promise<WorkflowMoveResponse> {
-  const { entry_options, ...destination } = payload;
-  const normalizedEntryOptions = normalizeWorkflowMoveEntryOptions(entry_options);
-  const requestPayload = normalizedEntryOptions
-    ? { ...destination, entry_options: normalizedEntryOptions }
-    : destination;
+  const requestPayload = buildMoveRequestPayload(payload);
 
   return fetchJson<WorkflowMoveResponse>(`/api/v1/tasks/${taskId}/move`, {
     ...options,
@@ -429,11 +486,7 @@ export async function previewWorkflowMove(
   payload: MoveTaskPayload,
   options?: ApiRequestOptions,
 ): Promise<WorkflowMovePreviewResponse> {
-  const { entry_options, ...destination } = payload;
-  const normalizedEntryOptions = normalizeWorkflowMoveEntryOptions(entry_options);
-  const requestPayload = normalizedEntryOptions
-    ? { ...destination, entry_options: normalizedEntryOptions }
-    : destination;
+  const requestPayload = buildMoveRequestPayload(payload);
 
   return fetchJson<WorkflowMovePreviewResponse>(`/api/v1/tasks/${taskId}/move-preview`, {
     ...options,

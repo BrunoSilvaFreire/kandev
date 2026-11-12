@@ -26,6 +26,13 @@ type taskActivityReader interface {
 	ListTaskActivityReviewRuns(ctx context.Context, taskID, stepID string, before *time.Time, limit int) ([]*models.TaskReviewRun, error)
 }
 
+type taskActivityVisitReader interface {
+	ListTaskActivityStepVisits(context.Context, string, *time.Time, int) ([]*models.TaskStepVisit, error)
+}
+type taskActivityGateReader interface {
+	ListTaskActivityGateHistory(context.Context, string, *time.Time, int) ([]*models.TaskCompletionGateHistory, error)
+}
+
 func (s *Service) activityReader() (taskActivityReader, bool) {
 	reader, ok := s.tasks.(taskActivityReader)
 	return reader, ok
@@ -85,6 +92,26 @@ func (s *Service) collectActivityCandidates(
 		return nil, routeErr
 	}
 	if filter.StepID == "" {
+		if visitReader, ok := s.tasks.(taskActivityVisitReader); ok {
+			visits, visitErr := visitReader.ListTaskActivityStepVisits(ctx, taskID, before, limit)
+			if visitErr != nil {
+				return nil, visitErr
+			}
+			for _, visit := range visits {
+				if visit.EnteredAt != nil {
+					events = append(events, &models.TaskActivityEvent{Kind: models.ActivityKindStepVisit, ID: visit.ID, OccurredAt: *visit.EnteredAt, StepVisit: visit})
+				}
+			}
+		}
+		if gateReader, ok := s.tasks.(taskActivityGateReader); ok {
+			gateRows, gateErr := gateReader.ListTaskActivityGateHistory(ctx, taskID, before, limit)
+			if gateErr != nil {
+				return nil, gateErr
+			}
+			for _, history := range gateRows {
+				events = append(events, &models.TaskActivityEvent{Kind: models.ActivityKindGateHistory, ID: history.ID, OccurredAt: history.CreatedAt, GateHistory: history})
+			}
+		}
 		for _, route := range routes {
 			events = append(events, activityRouteEvent(route))
 		}
@@ -93,8 +120,12 @@ func (s *Service) collectActivityCandidates(
 			return nil, revErr
 		}
 		for _, rev := range revisions {
+			kind := models.ActivityKindDocumentRevision
+			if rev.RevisionNumber == 1 {
+				kind = models.ActivityKindDocumentCreated
+			}
 			events = append(events, &models.TaskActivityEvent{
-				Kind: models.ActivityKindDocumentRevision, ID: rev.ID, OccurredAt: rev.CreatedAt,
+				Kind: kind, ID: rev.ID, OccurredAt: rev.CreatedAt,
 				DocumentRevision: rev,
 			})
 		}

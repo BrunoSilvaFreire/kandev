@@ -4,6 +4,7 @@ import {
   getTaskDocument,
   listTaskDocumentCatalog,
   listTaskDocumentRevisions,
+  resolveTaskDocumentReference,
 } from "./task-document-api";
 
 const request = vi.fn();
@@ -39,6 +40,21 @@ describe("task document API", () => {
       content: "body",
     });
     expect(request).toHaveBeenCalledWith("task.document.get", { task_id: "task-1", key: "spec" });
+  });
+
+  it("resolves a scoped document reference by persisted ID and source session", async () => {
+    request.mockResolvedValueOnce({ key: "spec", title: "Design" });
+    await expect(
+      resolveTaskDocumentReference("task-1", "session-1", "document-1"),
+    ).resolves.toEqual({
+      key: "spec",
+      title: "Design",
+    });
+    expect(request).toHaveBeenCalledWith("task.document.reference", {
+      task_id: "task-1",
+      session_id: "session-1",
+      document_id: "document-1",
+    });
   });
 
   it("pages revisions with the default limit and an exclusive cursor", async () => {

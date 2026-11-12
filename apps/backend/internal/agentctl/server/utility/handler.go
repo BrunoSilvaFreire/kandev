@@ -90,7 +90,7 @@ func (h *Handler) handlePrompt(c *gin.Context) {
 
 	resp, err := h.promptExecutor(req).Execute(c.Request.Context(), &req)
 	if err != nil {
-		h.logger.Error("inference prompt failed", zap.Error(err))
+		h.logger.Error("inference prompt failed", zap.String("failure_code", "execution_failed"))
 		c.JSON(http.StatusInternalServerError, PromptResponse{
 			Success: false,
 			Error:   "inference execution failed",
@@ -99,7 +99,7 @@ func (h *Handler) handlePrompt(c *gin.Context) {
 	}
 
 	if !resp.Success {
-		h.logger.Warn("inference prompt unsuccessful", zap.String("error", resp.Error))
+		h.logger.Warn("inference prompt unsuccessful", zap.String("failure_code", "execution_failed"))
 	} else {
 		h.logger.Info("inference prompt completed", zap.Int("duration_ms", resp.DurationMs))
 	}
@@ -149,7 +149,7 @@ func (h *Handler) streamPrompt(c *gin.Context, req *PromptRequest) {
 
 	resp, err := h.promptExecutor(*req).Execute(ctx, req)
 	if err != nil {
-		h.logger.Error("inference prompt failed", zap.Error(err))
+		h.logger.Error("inference prompt failed", zap.String("failure_code", "execution_failed"))
 		writeResult(&PromptResponse{Success: false, Error: "inference execution failed"})
 		return
 	}
@@ -158,7 +158,7 @@ func (h *Handler) streamPrompt(c *gin.Context, req *PromptRequest) {
 		return
 	}
 	if !resp.Success {
-		h.logger.Warn("inference prompt unsuccessful", zap.String("error", resp.Error))
+		h.logger.Warn("inference prompt unsuccessful", zap.String("failure_code", "execution_failed"))
 	} else {
 		h.logger.Info("inference prompt completed", zap.Int("duration_ms", resp.DurationMs))
 	}

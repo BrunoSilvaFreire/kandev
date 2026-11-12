@@ -93,9 +93,15 @@ function createFormProps(workspaceMode: FormProps["workspaceMode"]): FormProps {
     onContextChange: vi.fn(),
     hasInitialPrompt: false,
     sessionOptions: [],
+    parentTaskId: "parent-task",
+    handoffSourceId: null,
+    handoffOptions: { attachedSessionIds: [], discovery: "none" as const },
+    onHandoffOptionsChange: vi.fn(),
+    onHandoffRedraft: vi.fn(),
+    handoffNeedsRedraft: false,
     promptZone: <div data-testid="prompt-zone" />,
     isCreating: false,
-    isSummarizing: false,
+    isDrafting: false,
     hasPrompt: true,
     onClose: vi.fn(),
     onSubmit: vi.fn(),
@@ -130,7 +136,7 @@ describe("PromptZone", () => {
           handleFileInputChange: vi.fn(),
         }}
         isCreating={false}
-        isSummarizing={false}
+        isDrafting={false}
         isEnhancingPrompt={false}
         isUtilityConfigured={true}
         handleEnhancePrompt={vi.fn()}

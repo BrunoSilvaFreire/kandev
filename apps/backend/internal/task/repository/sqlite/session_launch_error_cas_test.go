@@ -90,6 +90,22 @@ func TestRemoveSessionMetadataKeyIfStampDoesNotEraseNewerError(t *testing.T) {
 	}
 }
 
+func TestRemoveSessionMetadataKeyIfJSONValuePreservesChangedMarker(t *testing.T) {
+	repo := newRepoForSessionTests(t)
+	seedForMsgTest(t, repo, "task-follow-up-cas", "session-follow-up-cas", "turn-follow-up-cas")
+	ctx := context.Background()
+	require.NoError(t, repo.SetSessionMetadataKey(ctx, "session-follow-up-cas", models.SessionMetaKeyCompletionFollowUp, true))
+	// A later owner refreshes the marker after the candidate snapshot was read.
+	require.NoError(t, repo.SetSessionMetadataKey(ctx, "session-follow-up-cas", models.SessionMetaKeyCompletionFollowUp, map[string]any{"reason": "newer"}))
+
+	removed, err := repo.RemoveSessionMetadataKeyIfJSONValue(ctx, "session-follow-up-cas", models.SessionMetaKeyCompletionFollowUp, true)
+	require.NoError(t, err)
+	require.False(t, removed)
+	session, err := repo.GetTaskSession(ctx, "session-follow-up-cas")
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"reason": "newer"}, session.Metadata[models.SessionMetaKeyCompletionFollowUp])
+}
+
 func TestCommitBootstrapFailureIfCurrentExecutionGuardsStateExecutionAndStamp(t *testing.T) {
 	tests := []struct {
 		name          string

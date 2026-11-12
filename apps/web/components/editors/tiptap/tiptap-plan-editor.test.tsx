@@ -108,6 +108,19 @@ afterEach(() => {
 });
 
 describe("TipTapPlanEditor table resizing", () => {
+  it("renders Kandev plan links as badges and disables unsupported step links", async () => {
+    const taskHref = "kandev://task/11111111-1111-4111-8111-111111111111";
+    const stepHref = `${taskHref}/step/22222222-2222-4222-8222-222222222222`;
+    const editor = await renderReadyEditor(() => undefined);
+    act(() => editor.commands.setContent(`[Task](${taskHref}) [Step](${stepHref})`));
+    await waitFor(() => {
+      const links = document.querySelectorAll(".ProseMirror a[href^='kandev:']");
+      expect(links).toHaveLength(2);
+      expect(links[0].className).toContain("kandev-reference-badge");
+      expect(links[1].getAttribute("aria-disabled")).toBe("true");
+    });
+  });
+
   it("recreates the resizable table view when pointer capability changes", async () => {
     const readyEditors: Editor[] = [];
     let latestMarkdown = TABLE_MARKDOWN;

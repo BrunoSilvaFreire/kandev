@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -849,9 +850,12 @@ func (s *Service) handleTaskMoved(ctx context.Context, data watcher.TaskMovedEve
 		// entries defer consumption until promotion, so skip them here.
 		targetStep := prerequisites.targetStep
 		if !queued {
-			if moveOptions := s.workflowMovePendingOptions(task); moveOptions != nil && targetStep != nil {
-				targetStep = workflowmove.OverlayStep(targetStep, moveOptions)
-				s.clearWorkflowMovePending(ctx, task.ID)
+			if targetStep != nil {
+				moveOptions := s.workflowMovePendingOptions(task)
+				targetStep = overlayExplicitMoveEntry(targetStep, moveOptions)
+				if moveOptions != nil {
+					s.clearWorkflowMovePending(ctx, task.ID)
+				}
 			}
 		}
 		s.handleTaskMovedWithLoadedSession(ctx, data, prerequisites.session, prerequisites.fromStep, targetStep, manualBarrier, queuePromotionToken)
@@ -886,6 +890,15 @@ func (s *Service) workflowMovePendingOptions(task *models.Task) *workflowmove.En
 		return nil
 	}
 	return options
+}
+
+// TODO: inline overlayExplicitMoveEntry and deferredMoveEntryStep as direct workflowmove.OverlayStep calls; both are one-line pass-through wrappers.
+func overlayExplicitMoveEntry(step *wfmodels.WorkflowStep, options *workflowmove.EntryOptions) *wfmodels.WorkflowStep {
+	return workflowmove.OverlayStep(step, options)
+}
+
+func deferredMoveEntryStep(step *wfmodels.WorkflowStep, options *workflowmove.EntryOptions) *wfmodels.WorkflowStep {
+	return overlayExplicitMoveEntry(step, options)
 }
 
 // clearWorkflowMovePending removes the transient marker once the target entry
@@ -1086,9 +1099,9 @@ func (s *Service) handleTaskQueuePromotedWithAutoStartOnCreateClaimed(ctx contex
 		// the options are applied exactly once and cannot strand and block a
 		// later optioned move (task/service rejects a new optioned move while a
 		// marker is present).
-		entryStep := targetStep
-		if moveOptions := s.workflowMovePendingOptions(task); moveOptions != nil {
-			entryStep = workflowmove.OverlayStep(targetStep, moveOptions)
+		moveOptions := s.workflowMovePendingOptions(task)
+		entryStep := overlayExplicitMoveEntry(targetStep, moveOptions)
+		if moveOptions != nil {
 			s.clearWorkflowMovePending(ctx, task.ID)
 		}
 		go func() {
@@ -3483,6 +3496,14 @@ func (s *Service) findReusableSessionForProfile(
 	ctx context.Context,
 	taskID, profileID, excludeSessionID, destinationStepID string,
 ) (*models.TaskSession, error) {
+	return s.findReusableSessionForProfileWithStep(ctx, taskID, profileID, excludeSessionID, destinationStepID, nil)
+}
+
+func (s *Service) findReusableSessionForProfileWithStep(
+	ctx context.Context,
+	taskID, profileID, excludeSessionID, destinationStepID string,
+	step *wfmodels.WorkflowStep,
+) (*models.TaskSession, error) {
 	if profileID == "" {
 		return nil, nil
 	}
@@ -3490,7 +3511,8 @@ func (s *Service) findReusableSessionForProfile(
 	if err != nil {
 		return nil, err
 	}
-	hint := s.buildReuseHint(ctx, taskID, destinationStepID)
+	hint := moveReuseHint(s.buildReuseHint(ctx, taskID, destinationStepID), step)
+	hint.AllowCompletionFollowUp = step != nil && step.EntryRouting != nil && step.EntryRouting.ExplicitMove
 	return selectReusableWorkflowSession(sessions, profileID, excludeSessionID, hint), nil
 }
 
@@ -3760,9 +3782,18 @@ func (s *Service) reuseSessionForStepWithEndPolicy(
 		if err := s.parkAndTransferReusedWorkflowSession(ctx, taskID, currentSession, existing.ID); err != nil {
 			return nil, err
 		}
+		if models.IsCompletionFollowUpSession(existing.Metadata) {
+			if err := s.adoptCompletionFollowUpSession(ctx, existing); err != nil {
+				return nil, err
+			}
+			s.persistWorkflowSwitchTag(ctx, existing.ID, false)
+		}
 		return existing, nil
 	}
-	s.tagSessionAsWorkflowSwitchedForSnapshot(ctx, existing)
+	markedFollowUp := models.IsCompletionFollowUpSession(existing.Metadata)
+	if !markedFollowUp {
+		s.tagSessionAsWorkflowSwitchedForSnapshot(ctx, existing)
+	}
 
 	if err := s.transferWorkflowProfileSwitchQueue(ctx, currentSession.ID, existing.ID); err != nil {
 		transferErr := fmt.Errorf("transfer queued state to reused session: %w", err)
@@ -3774,7 +3805,36 @@ func (s *Service) reuseSessionForStepWithEndPolicy(
 	if _, err := s.finishWorkflowProfileSwitchSource(ctx, taskID, currentSession, endPolicy); err != nil {
 		return nil, err
 	}
+	if markedFollowUp {
+		if err := s.adoptCompletionFollowUpSession(ctx, existing); err != nil {
+			return nil, err
+		}
+		s.persistWorkflowSwitchTag(ctx, existing.ID, false)
+	}
 	return existing, nil
+}
+
+// adoptCompletionFollowUpSession clears conversational-only ownership only if
+// the marker still matches the candidate snapshot used for selection.
+func (s *Service) adoptCompletionFollowUpSession(ctx context.Context, candidate *models.TaskSession) error {
+	if candidate == nil || !models.IsCompletionFollowUpSession(candidate.Metadata) {
+		return nil
+	}
+	cas, ok := s.repo.(interface {
+		RemoveSessionMetadataKeyIfJSONValue(context.Context, string, string, interface{}) (bool, error)
+	})
+	if !ok {
+		return errors.New("completion follow-up adoption requires conditional metadata removal")
+	}
+	expectedMarker := candidate.Metadata[models.SessionMetaKeyCompletionFollowUp]
+	removed, err := cas.RemoveSessionMetadataKeyIfJSONValue(ctx, candidate.ID, models.SessionMetaKeyCompletionFollowUp, expectedMarker)
+	if err != nil {
+		return fmt.Errorf("clear completion follow-up ownership: %w", err)
+	}
+	if !removed {
+		return errors.New("completion follow-up ownership changed before adoption")
+	}
+	return nil
 }
 func (s *Service) parkAndTransferReusedWorkflowSession(
 	ctx context.Context,
@@ -4155,8 +4215,18 @@ func (s *Service) prepareWorkflowStepSession(
 		return nil, false, fmt.Errorf("workflow step is nil")
 	}
 	ctx = withWorkflowMetaCache(ctx)
+	// Record the pre-entry session as the handoff source before any routing runs:
+	// a SessionTarget returns below before the entry-routing override applies, so
+	// the source must be pinned here or a move handoff would extract from the
+	// target session instead of the session active before the move.
+	recordEntryRoutingSourceSession(step, session)
 	if step.SessionTarget != nil {
 		return s.prepareExplicitWorkflowSession(ctx, taskID, session, step, sourceStep, entryIDs...)
+	}
+	if step.EntryRouting != nil {
+		if outcome, handled := s.applyEntryRoutingOverride(ctx, taskID, session, step, sourceStep, entryIDs...); handled {
+			return outcome.session, outcome.switched, outcome.err
+		}
 	}
 	effectiveProfile, err := s.resolveStepAgentProfileForTaskID(ctx, taskID, step)
 	if err != nil {
@@ -4302,29 +4372,146 @@ func (s *Service) enterDesignatedWorkflowStepSession(
 	designated *models.TaskSession,
 	entryIDs ...int64,
 ) (*models.TaskSession, bool, error) {
+	return s.enterPinnedWorkflowStepSession(ctx, taskID, session, step, sourceStep, designated,
+		decisionStepPrimary(designated.ID, string(designated.State)), entryIDs...)
+}
+
+// enterEntryOverrideWorkflowStepSession reuses a one-shot move recipient chosen
+// by the user for this entry only, recording the entry_override reason so it is
+// distinguishable from the durable step-primary designation.
+func (s *Service) enterEntryOverrideWorkflowStepSession(
+	ctx context.Context,
+	taskID string,
+	session *models.TaskSession,
+	step, sourceStep *wfmodels.WorkflowStep,
+	recipient *models.TaskSession,
+	entryIDs ...int64,
+) (*models.TaskSession, bool, error) {
+	return s.enterPinnedWorkflowStepSession(ctx, taskID, session, step, sourceStep, recipient,
+		decisionEntryOverride(recipient.ID, string(recipient.State)), entryIDs...)
+}
+
+// enterPinnedWorkflowStepSession reuses a caller-pinned session through the
+// profile switch/promotion path. It is the shared body of the step-primary and
+// entry-override routes, which differ only in the recorded decision.
+func (s *Service) enterPinnedWorkflowStepSession(
+	ctx context.Context,
+	taskID string,
+	session *models.TaskSession,
+	step, sourceStep *wfmodels.WorkflowStep,
+	pinned *models.TaskSession,
+	decision workflowRouteDecision,
+	entryIDs ...int64,
+) (*models.TaskSession, bool, error) {
 	startPolicy := models.WorkflowProfileSessionStartPolicyReuse
 	profileRoute := workflowProfileSessionRoute(
 		taskID,
 		session,
 		step,
-		designated.AgentProfileID,
+		pinned.AgentProfileID,
 		s.workflowEntryIdentity(ctx, taskID, entryIDs...),
 		startPolicy,
 	)
 	endPolicy := s.resolveStepProfileSessionEndPolicy(sourceStep)
 	newSession, _, err := s.switchSessionForStepWithPoliciesAndCandidateAndRoute(
-		ctx, taskID, session, designated.AgentProfileID, startPolicy, endPolicy, designated, profileRoute,
+		ctx, taskID, session, pinned.AgentProfileID, startPolicy, endPolicy, pinned, profileRoute,
 	)
 	if err != nil {
 		return nil, false, err
 	}
-	decision := decisionStepPrimary(designated.ID, string(designated.State))
 	s.recordWorkflowRouteDecision(ctx, taskID, session, newSession, step, decision,
 		string(startPolicy), string(endPolicy), entryIDs...)
 	if err := s.recordWorkflowSourceBinding(ctx, taskID, step, newSession, entryIDs...); err != nil {
 		return nil, false, err
 	}
 	return newSession, true, nil
+}
+
+// entryOverrideWorkflowSessionForStep resolves a one-shot move recipient. It is
+// re-validated here because the move was accepted earlier and the session may
+// have ended since; a no-longer-eligible recipient falls back to normal routing.
+// The current session is a valid recipient: the user may explicitly choose the
+// session that is already active, and that choice must be honored rather than
+// silently falling through to the step's designation or start policy.
+func (s *Service) entryOverrideWorkflowSessionForStep(
+	ctx context.Context, taskID, sessionID string, current *models.TaskSession,
+) (*models.TaskSession, bool) {
+	if s.repo == nil || sessionID == "" || current == nil {
+		return nil, false
+	}
+	if sessionID == current.ID {
+		return current, true
+	}
+	candidate, err := s.repo.GetTaskSession(ctx, sessionID)
+	if err != nil || candidate == nil || candidate.TaskID != taskID {
+		return nil, false
+	}
+	if isTerminalSessionState(candidate.State) || models.IsCompletionFollowUpSession(candidate.Metadata) {
+		return nil, false
+	}
+	return candidate, true
+}
+
+// entryRoutingOutcome is the result of a one-shot entry routing override.
+type entryRoutingOutcome struct {
+	session  *models.TaskSession
+	switched bool
+	err      error
+}
+
+// recordEntryRoutingSourceSession pins the session active before the move as the
+// handoff source on a one-shot entry-routing override. The first recording wins:
+// a later re-entry of the same step must not replace the source with the session
+// the override already switched to.
+func recordEntryRoutingSourceSession(step *wfmodels.WorkflowStep, session *models.TaskSession) {
+	if step == nil || step.EntryRouting == nil || session == nil {
+		return
+	}
+	if step.EntryRouting.SourceSessionID == "" {
+		step.EntryRouting.SourceSessionID = session.ID
+	}
+}
+
+// applyEntryRoutingOverride records the pre-move session as the handoff source
+// and, when the entry named a recipient session, routes through that session.
+// handled reports whether the override already selected the entry session; when
+// it is false the caller falls through to normal routing (the recipient was
+// absent or no longer eligible).
+func (s *Service) applyEntryRoutingOverride(
+	ctx context.Context, taskID string, session *models.TaskSession,
+	step, sourceStep *wfmodels.WorkflowStep, entryIDs ...int64,
+) (entryRoutingOutcome, bool) {
+	routing := step.EntryRouting
+	if routing == nil {
+		return entryRoutingOutcome{}, false
+	}
+	// The session active before the move is the handoff source, recorded before
+	// any routing so a recipient switch still carries it.
+	recordEntryRoutingSourceSession(step, session)
+	if routing.SessionID == "" {
+		return entryRoutingOutcome{}, false
+	}
+	recipient, ok := s.entryOverrideWorkflowSessionForStep(ctx, taskID, routing.SessionID, session)
+	if ok && recipient.ID == session.ID {
+		// The user explicitly chose the session that is already active for this
+		// entry. Keep it untouched and record the one-shot reason: routing it
+		// through the switch path would end (and restart) the very session the
+		// user picked.
+		s.recordWorkflowRouteDecision(ctx, taskID, session, session, step,
+			decisionEntryOverride(recipient.ID, string(recipient.State)),
+			string(models.WorkflowProfileSessionStartPolicyReuse), "", entryIDs...)
+		return entryRoutingOutcome{session: session, switched: false}, true
+	}
+	if ok && sourceStep != nil && !s.sessionProviderUnavailable(ctx, recipient) {
+		newSession, switched, err := s.enterEntryOverrideWorkflowStepSession(
+			ctx, taskID, session, step, sourceStep, recipient, entryIDs...)
+		return entryRoutingOutcome{session: newSession, switched: switched, err: err}, true
+	}
+	s.logger.Info("workflow entry override skipped: recipient no longer eligible",
+		zap.String("task_id", taskID),
+		zap.String("step_id", step.ID),
+		zap.String("session_id", routing.SessionID))
+	return entryRoutingOutcome{}, false
 }
 
 // replaceExactModelWorkflowStepSession creates a clean session for a step whose
@@ -4371,7 +4558,7 @@ func (s *Service) exactModelWorkflowStartPolicy(
 	if step != nil {
 		destStepID = step.ID
 	}
-	existing, err := s.findReusableSessionForProfile(ctx, taskID, profileID, currentSessionID, destStepID)
+	existing, err := s.findReusableSessionForProfileWithStep(ctx, taskID, profileID, currentSessionID, destStepID, step)
 	if err != nil {
 		s.logger.Warn("failed to inspect reusable session for exact model identity",
 			zap.String("task_id", taskID),
@@ -4754,6 +4941,223 @@ func (s *Service) dispatchOnEnterActions(ctx context.Context, taskID string, ses
 	return result
 }
 
+// ensureStepVisitCoordinatorAvailable fails before a new session is created
+// when a signal-gated visit is already owned by another coordinator. The
+// normal claim runs after session creation; checking first prevents a refused
+// start from leaving a visible CREATED session behind. An empty claim (or no
+// visit yet) is available to the new session. A human launch may proceed when
+// the existing coordinator has no active turn; the post-create claim performs
+// the atomic transfer.
+func (s *Service) ensureStepVisitCoordinatorAvailable(ctx context.Context, taskID, stepID string, allowIdleTakeover bool) error {
+	reader, ok := s.repo.(interface {
+		GetStepVisitCoordinator(context.Context, string, string) (string, string, error)
+	})
+	if !ok {
+		return fmt.Errorf("step visit coordinator storage is unavailable")
+	}
+	_, coordinatorID, err := reader.GetStepVisitCoordinator(ctx, taskID, stepID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return fmt.Errorf("read step visit coordinator: %w", err)
+	}
+	if coordinatorID == "" {
+		return nil
+	}
+	if allowIdleTakeover {
+		idle, idleErr := s.stepVisitCoordinatorIdle(ctx, taskID, coordinatorID)
+		if idleErr != nil {
+			return idleErr
+		}
+		if idle {
+			return nil
+		}
+	}
+	return fmt.Errorf("step visit coordinator is %q", coordinatorID)
+}
+
+// stepVisitCoordinatorIdle reports whether the current coordinator has no
+// active turn. A running or starting coordinator, or a running worker it
+// spawned, is still doing work and must keep ownership.
+func (s *Service) stepVisitCoordinatorIdle(ctx context.Context, taskID, coordinatorID string) (bool, error) {
+	if coordinatorID == "" {
+		return false, nil
+	}
+	session, err := s.repo.GetTaskSession(ctx, coordinatorID)
+	if err != nil {
+		return false, fmt.Errorf("load step visit coordinator session: %w", err)
+	}
+	if session == nil {
+		return false, nil
+	}
+	if session.State == models.TaskSessionStateRunning || session.State == models.TaskSessionStateStarting {
+		return false, nil
+	}
+	sessions, err := s.repo.ListTaskSessions(ctx, taskID)
+	if err != nil {
+		return false, fmt.Errorf("list task sessions for coordinator takeover: %w", err)
+	}
+	for _, candidate := range sessions {
+		if candidate == nil || candidate.ID == coordinatorID {
+			continue
+		}
+		if candidate.State != models.TaskSessionStateRunning && candidate.State != models.TaskSessionStateStarting {
+			continue
+		}
+		if taskSessionSpawnedBy(candidate, coordinatorID) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// taskSessionSpawnedBy reports whether the session records the given session as
+// its spawn origin.
+func taskSessionSpawnedBy(session *models.TaskSession, spawnerID string) bool {
+	if session == nil || spawnerID == "" {
+		return false
+	}
+	raw, ok := session.Metadata[models.SessionMetaKeySpawnOrigin]
+	if !ok {
+		return false
+	}
+	switch origin := raw.(type) {
+	case map[string]interface{}:
+		id, _ := origin["session_id"].(string)
+		return id == spawnerID
+	case map[string]string:
+		return origin["session_id"] == spawnerID
+	default:
+		return false
+	}
+}
+
+type stepVisitCoordinatorAdmission struct {
+	taskID   string
+	visitID  string
+	newOwner string
+	previous string
+	changed  bool
+}
+
+// claimStepVisitCoordinatorForLaunch claims an empty visit or, for an explicit
+// human launch, atomically transfers an idle coordinator to the new session.
+// The transfer is compare-and-set on the visit and previous owner, so a
+// concurrent claim, a running coordinator, or a stale visit still fails.
+func (s *Service) claimStepVisitCoordinatorForLaunch(ctx context.Context, taskID, stepID, sessionID string, allowIdleTakeover bool) error {
+	_, err := s.claimStepVisitCoordinatorForLaunchAdmission(ctx, taskID, stepID, sessionID, allowIdleTakeover)
+	return err
+}
+
+func (s *Service) claimStepVisitCoordinatorForLaunchAdmission(ctx context.Context, taskID, stepID, sessionID string, allowIdleTakeover bool) (*stepVisitCoordinatorAdmission, error) {
+	reader, ok := s.repo.(interface {
+		GetStepVisitCoordinator(context.Context, string, string) (string, string, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("step visit coordinator storage is unavailable")
+	}
+	visitID, coordinatorID, err := reader.GetStepVisitCoordinator(ctx, taskID, stepID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			visitID, owner, claimErr := s.claimStepVisitCoordinatorResult(ctx, taskID, stepID, sessionID)
+			if claimErr != nil {
+				return nil, claimErr
+			}
+			return &stepVisitCoordinatorAdmission{taskID: taskID, visitID: visitID, newOwner: sessionID, previous: "", changed: owner == sessionID}, nil
+		}
+		return nil, fmt.Errorf("read step visit coordinator: %w", err)
+	}
+	if coordinatorID == "" || coordinatorID == sessionID {
+		_, owner, claimErr := s.claimStepVisitCoordinatorResult(ctx, taskID, stepID, sessionID)
+		if claimErr != nil {
+			return nil, claimErr
+		}
+		return &stepVisitCoordinatorAdmission{taskID: taskID, visitID: visitID, newOwner: sessionID, previous: coordinatorID, changed: coordinatorID == "" && owner == sessionID}, nil
+	}
+	if !allowIdleTakeover {
+		return nil, fmt.Errorf("step visit coordinator is %q", coordinatorID)
+	}
+	idle, idleErr := s.stepVisitCoordinatorIdle(ctx, taskID, coordinatorID)
+	if idleErr != nil {
+		return nil, idleErr
+	}
+	if !idle {
+		return nil, fmt.Errorf("step visit coordinator is %q and still has an active turn", coordinatorID)
+	}
+	transferStore, ok := s.repo.(interface {
+		TransferStepVisitCoordinator(context.Context, string, string, string, string) (string, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("step visit coordinator transfer is unavailable")
+	}
+	if _, err := transferStore.TransferStepVisitCoordinator(ctx, taskID, visitID, coordinatorID, sessionID); err != nil {
+		if errors.Is(err, models.ErrStepVisitConflict) {
+			return nil, fmt.Errorf("step visit coordinator changed during takeover")
+		}
+		return nil, fmt.Errorf("transfer step visit coordinator: %w", err)
+	}
+	return &stepVisitCoordinatorAdmission{taskID: taskID, visitID: visitID, newOwner: sessionID, previous: coordinatorID, changed: true}, nil
+}
+
+func (s *Service) claimStepVisitCoordinator(ctx context.Context, taskID, stepID, sessionID string) error {
+	_, _, err := s.claimStepVisitCoordinatorResult(ctx, taskID, stepID, sessionID)
+	return err
+}
+
+func (s *Service) claimStepVisitCoordinatorResult(ctx context.Context, taskID, stepID, sessionID string) (string, string, error) {
+	if coordinatorStore, ok := s.repo.(interface {
+		ClaimCurrentStepVisitCoordinator(context.Context, string, string, string) (string, string, error)
+	}); ok {
+		visitID, coordinatorID, err := coordinatorStore.ClaimCurrentStepVisitCoordinator(ctx, taskID, stepID, sessionID)
+		if err != nil {
+			return "", "", fmt.Errorf("failed to claim step visit coordinator for task %s step %s: %w", taskID, stepID, err)
+		}
+		if coordinatorID == "" {
+			return "", "", fmt.Errorf("step visit coordinator claim returned no coordinator for task %s step %s", taskID, stepID)
+		}
+		if coordinatorID != sessionID {
+			return visitID, coordinatorID, fmt.Errorf("step visit coordinator is %q, not auto-start session %q", coordinatorID, sessionID)
+		}
+		return visitID, coordinatorID, nil
+	}
+	return "", "", fmt.Errorf("step visit coordinator storage is unavailable")
+}
+
+// transferStepVisitCoordinator moves coordinator authority from a replaced
+// session to a workflow-routed replacement within the current step visit
+// (AC-TASKS-BATCH-002.5). It is a no-op when the coordinator is already the
+// replacement or is empty (the normal claim path handles an empty visit). It
+// never steals authority from a session that is not the one being replaced.
+func (s *Service) transferStepVisitCoordinator(ctx context.Context, taskID, stepID, prevSessionID, newSessionID string) error {
+	reader, ok := s.repo.(interface {
+		GetStepVisitCoordinator(context.Context, string, string) (string, string, error)
+	})
+	if !ok {
+		return fmt.Errorf("step visit coordinator storage is unavailable")
+	}
+	visitID, coordinatorID, err := reader.GetStepVisitCoordinator(ctx, taskID, stepID)
+	if err != nil {
+		return fmt.Errorf("read step visit coordinator for transfer: %w", err)
+	}
+	if coordinatorID == "" || coordinatorID == newSessionID {
+		return nil
+	}
+	if coordinatorID != prevSessionID {
+		return fmt.Errorf("step visit coordinator is %q, not the replaced session %q", coordinatorID, prevSessionID)
+	}
+	transferStore, ok := s.repo.(interface {
+		TransferStepVisitCoordinator(context.Context, string, string, string, string) (string, error)
+	})
+	if !ok {
+		return fmt.Errorf("step visit coordinator transfer is unavailable")
+	}
+	if _, err := transferStore.TransferStepVisitCoordinator(ctx, taskID, visitID, coordinatorID, newSessionID); err != nil {
+		return fmt.Errorf("transfer step visit coordinator for task %s step %s: %w", taskID, stepID, err)
+	}
+	return nil
+}
+
 // processOnEnter processes the on_enter events for a step after transitioning
 // to it. transitionID is the workflow-step transition ledger row allocated for this
 // step-entry by the write site that persisted the transition (0 when no
@@ -4785,6 +5189,22 @@ func (s *Service) processOnEnter(ctx context.Context, taskID string, session *mo
 	}
 	sessionSwitched := session.ID != prevSessionID
 	sessionID := session.ID
+	if step.AutoAdvanceRequiresSignal {
+		if sessionSwitched {
+			if err := s.transferStepVisitCoordinator(ctx, taskID, step.ID, prevSessionID, sessionID); err != nil {
+				s.logger.Error("workflow step entry failed to transfer coordinator authority",
+					zap.String("task_id", taskID), zap.String("step_id", step.ID), zap.String("session_id", sessionID), zap.Error(err))
+				s.setSessionWaitingForInput(ctx, taskID, sessionID, session)
+				return
+			}
+		}
+		if err := s.claimStepVisitCoordinator(ctx, taskID, step.ID, sessionID); err != nil {
+			s.logger.Error("workflow step entry has no coordinator authority",
+				zap.String("task_id", taskID), zap.String("step_id", step.ID), zap.String("session_id", sessionID), zap.Error(err))
+			s.setSessionWaitingForInput(ctx, taskID, sessionID, session)
+			return
+		}
+	}
 	isPassthrough := s.agentManager.IsPassthroughSession(ctx, sessionID)
 
 	// Stale session.State left over from a previous turn (e.g. the agent's
@@ -4887,10 +5307,20 @@ func (s *Service) launchAfterOnEnterDispatch(
 			return
 		}
 	}
-	// Automatic cold-cache continuation (WP5 case B): when the reused session's
-	// provider cache is cold, reset its context and lead with a cheap handoff
-	// instead of re-reading the full conversation.
-	if effectivePrompt != "" && s.shouldAutoResumeWithHandoff(ctx, session, step, isPassthrough) {
+	// A one-shot move may request an explicit handoff. When present it replaces
+	// the cache-based automatic continuation for this entry so the session is
+	// never extracted twice.
+	if effectivePrompt != "" && step.EntryRouting != nil && step.EntryRouting.Handoff != nil {
+		outcome, handoff := s.applyMoveEntryHandoff(ctx, taskID, session, step, effectivePrompt, entryIDs...)
+		switch outcome {
+		case moveHandoffApplied:
+			effectivePrompt = composeResumeHandoffPrompt(handoff, effectivePrompt)
+		case moveHandoffPaused:
+			// The entry paused into the inbox recovery question. Sending the
+			// prompt now would defeat the pause.
+			return
+		}
+	} else if effectivePrompt != "" && s.shouldAutoResumeWithHandoff(ctx, session, step, isPassthrough) {
 		outcome, handoff := s.applyAutoResumeHandoff(ctx, taskID, session, step, effectivePrompt, entryIDs...)
 		switch outcome {
 		case autoResumeApplied:
@@ -5598,13 +6028,10 @@ func (s *Service) processStepExitAndEnterForDeferredMove(
 	if err != nil {
 		return
 	}
-	// Overlay one-shot move options onto a transient copy of the target step so
-	// the ordinary on_enter path applies the reset and appended instructions;
-	// the durable step is never mutated.
-	entryStep := targetStep
-	if entryOptions != nil {
-		entryStep = workflowmove.OverlayStep(targetStep, entryOptions)
-	}
+	// Every deferred move carries explicit-move identity, even without
+	// one-shot options, so on_enter uses the same follow-up eligibility as the
+	// immediate and queued entry paths. The durable step is never mutated.
+	entryStep := deferredMoveEntryStep(targetStep, entryOptions)
 	s.processOnEnter(ctx, identity.TaskID, fresh, entryStep, taskDescription, transitionID, fromStep)
 }
 

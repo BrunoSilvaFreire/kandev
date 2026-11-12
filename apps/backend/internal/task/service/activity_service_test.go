@@ -103,6 +103,116 @@ func TestListTaskActivityMergesAndPaginatesWithoutDuplicates(t *testing.T) {
 	}
 }
 
+func TestListTaskActivityFetchesCompleteTimestampTieGroupAcrossPages(t *testing.T) {
+	svc, _, repo := createTestService(t)
+	seedActivityTask(t, repo)
+	ctx := context.Background()
+	boundary := activityBase.Add(10 * time.Minute)
+	older := boundary.Add(-time.Minute)
+	insert := func(at time.Time, index int) {
+		_, err := repo.DB().ExecContext(ctx, `
+			INSERT INTO task_step_transitions
+				(task_id, session_id, from_workflow_id, from_workflow_step_id, to_workflow_id, to_workflow_step_id,
+				 trigger, actor_kind, actor_id, trigger_detail, contract_version, occurred_at)
+			VALUES ('task-a', 'sess-a', 'wf-a', 'step-plan', 'wf-a', 'step-impl', ?, 'system', '', NULL, 1, ?)`,
+			fmt.Sprintf("tie-%d", index), at)
+		if err != nil {
+			t.Fatalf("insert tied transition %d: %v", index, err)
+		}
+	}
+	for i := 0; i < 9; i++ {
+		insert(boundary, i)
+	}
+	for i := 0; i < 3; i++ {
+		insert(older, i)
+	}
+
+	page1, hasMore, err := svc.ListTaskActivity(ctx, "task-a", models.TaskActivityFilter{StepID: "step-impl", Limit: 2})
+	if err != nil {
+		t.Fatalf("page 1: %v", err)
+	}
+	if !hasMore || len(page1) != 9 {
+		t.Fatalf("page 1 len/hasMore = %d/%v, want complete 9-row tie group and more", len(page1), hasMore)
+	}
+	for _, event := range page1 {
+		if !event.OccurredAt.Equal(boundary) {
+			t.Fatalf("page 1 contains event at %s, want boundary %s", event.OccurredAt, boundary)
+		}
+	}
+
+	allEvents := append([]*models.TaskActivityEvent{}, page1...)
+	cursor := page1[len(page1)-1].OccurredAt
+	pageNumber := 2
+	for hasMore {
+		page, more, pageErr := svc.ListTaskActivity(ctx, "task-a", models.TaskActivityFilter{
+			StepID: "step-impl", Limit: 2, Before: &cursor,
+		})
+		if pageErr != nil {
+			t.Fatalf("page %d: %v", pageNumber, pageErr)
+		}
+		if len(page) == 0 {
+			t.Fatalf("page %d is empty while hasMore was true", pageNumber)
+		}
+		allEvents = append(allEvents, page...)
+		cursor = page[len(page)-1].OccurredAt
+		hasMore = more
+		pageNumber++
+	}
+	seen := make(map[string]bool, len(allEvents))
+	tiedCount := 0
+	olderCount := 0
+	for _, event := range allEvents {
+		key := string(event.Kind) + ":" + event.ID
+		if seen[key] {
+			t.Fatalf("duplicate event across pages: %s", key)
+		}
+		seen[key] = true
+		if event.Transition != nil {
+			if len(event.Transition.Trigger) >= len("tie-") && event.Transition.Trigger[:len("tie-")] == "tie-" {
+				if event.OccurredAt.Equal(boundary) {
+					tiedCount++
+				} else if event.OccurredAt.Equal(older) {
+					olderCount++
+				}
+			}
+		}
+	}
+	if tiedCount != 9 || olderCount != 3 {
+		t.Fatalf("saw %d tied and %d older inserted transitions, want 9 and 3", tiedCount, olderCount)
+	}
+}
+
+func TestListTaskActivityIncludesDurableStepGateAndDocumentCreation(t *testing.T) {
+	svc, _, repo := createTestService(t)
+	seedActivityTask(t, repo)
+	ctx := context.Background()
+	visitAt := activityBase.Add(time.Minute)
+	if _, err := repo.DB().ExecContext(ctx, `INSERT INTO task_step_visits (visit_id, task_id, workflow_id, step_id, entry_ordinal, entered_at, provenance) VALUES ('visit-a','task-a','wf-a','step-plan',1,?,'activation_baseline')`, visitAt); err != nil {
+		t.Fatal(err)
+	}
+	gateAt := activityBase.Add(2 * time.Minute)
+	if _, err := repo.DB().ExecContext(ctx, `INSERT INTO task_completion_gate_history (id,task_id,workspace_id,revision,action,actor_kind,actor_id,reason,details,created_at) VALUES ('gate-a','task-a','ws-a',2,'criterion_verified','human','user-a','','{}',?)`, gateAt); err != nil {
+		t.Fatal(err)
+	}
+	docAt := activityBase.Add(3 * time.Minute)
+	if _, err := repo.DB().ExecContext(ctx, `INSERT INTO task_document_revisions (id,task_id,document_key,revision_number,title,content,author_kind,author_name,created_at,updated_at) VALUES ('doc-a','task-a','design',1,'Design','body','agent','Alpha',?,?)`, docAt, docAt); err != nil {
+		t.Fatal(err)
+	}
+	events, _, err := svc.ListTaskActivity(ctx, "task-a", models.TaskActivityFilter{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := map[models.TaskActivityKind]bool{}
+	for _, event := range events {
+		kinds[event.Kind] = true
+	}
+	for _, kind := range []models.TaskActivityKind{models.ActivityKindStepVisit, models.ActivityKindGateHistory, models.ActivityKindDocumentCreated} {
+		if !kinds[kind] {
+			t.Fatalf("missing durable %q event in %#v", kind, events)
+		}
+	}
+}
+
 func TestListTaskActivityStepFilterAndSessionlessVisit(t *testing.T) {
 	svc, _, repo := createTestService(t)
 	seedActivityTask(t, repo)

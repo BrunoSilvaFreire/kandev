@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useId, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 import { IconInfoCircle } from "@tabler/icons-react";
 import { Button } from "@kandev/ui/button";
 import { Checkbox } from "@kandev/ui/checkbox";
@@ -18,12 +18,19 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from "@kandev/ui/drawer";
-import { Textarea } from "@kandev/ui/textarea";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@kandev/ui/select";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@kandev/ui/tooltip";
 import { useTouchDrawer } from "@/hooks/use-compact-task-chrome";
+import { useAppStore } from "@/components/state-provider";
+import { useTaskSessions } from "@/hooks/use-task-sessions";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
+import type { HandoffDiscovery } from "@/lib/api/domains/session-api";
 import type { WorkflowMoveEntryOptions } from "@/lib/api/domains/kanban-api";
+import {
+  HandoffInstructionsField,
+  HandoffOptionsFields,
+} from "@/components/task/handoff/handoff-options-fields";
 
 import { useWorkflowMoveSubmit, workflowMoveShortcutLabel } from "./use-workflow-move-submit";
 import {
@@ -31,16 +38,41 @@ import {
   type WorkflowMovePreviewTarget,
 } from "./workflow-move-preview-footer";
 
+/** Recipient select sentinel: force a fresh session with the step's profile. */
+export const MOVE_RECIPIENT_NEW_SESSION = "new";
+/** Recipient select sentinel: keep the workflow/step default routing. Radix
+ *  Select forbids an empty item value, so the sentinel is non-empty and mapped
+ *  back to "no recipient" in the payload. */
+export const MOVE_RECIPIENT_DEFAULT = "workflow-default";
+
 export type WorkflowMoveOptionsDraft = {
   resetContext: boolean;
   instructions: string;
+  /** Skip the durable step prompt while still starting a turn with instructions.
+   *  Only meaningful while autoStart is on. */
   skipStepPrompt: boolean;
+  /** Start a turn automatically on entry. Off lands the task idle and drops
+   *  instructions and handoff (they would have no turn to ride). */
+  autoStart: boolean;
+  /** Recipient select value: default, {@link MOVE_RECIPIENT_NEW_SESSION}, or a session id. */
+  recipient: string;
+  handoffEnabled: boolean;
+  handoffAttachedSessionIds: string[];
+  handoffDiscovery: HandoffDiscovery;
+  /** Human-confirmed takeover of a stale or conflicting step coordinator. */
+  forceCoordinator: boolean;
 };
 
-const EMPTY_DRAFT: WorkflowMoveOptionsDraft = {
+export const EMPTY_MOVE_OPTIONS_DRAFT: WorkflowMoveOptionsDraft = {
   resetContext: false,
   instructions: "",
   skipStepPrompt: false,
+  autoStart: true,
+  recipient: MOVE_RECIPIENT_DEFAULT,
+  handoffEnabled: false,
+  handoffAttachedSessionIds: [],
+  handoffDiscovery: "none",
+  forceCoordinator: false,
 };
 
 export function workflowMoveOptionsPayload(
@@ -48,8 +80,26 @@ export function workflowMoveOptionsPayload(
 ): WorkflowMoveEntryOptions | undefined {
   const payload: WorkflowMoveEntryOptions = {};
   if (draft.resetContext) payload.reset_context = true;
-  if (draft.skipStepPrompt) payload.skip_step_prompt = true;
-  if (draft.instructions.trim()) payload.instructions = draft.instructions.trim();
+  if (!draft.autoStart) {
+    // Off enters the step without a turn. Instructions and a handoff would be
+    // dropped, so they are deliberately not sent.
+    payload.skip_step_prompt = true;
+  } else {
+    if (draft.skipStepPrompt) payload.skip_step_prompt = true;
+    const instructions = draft.instructions.trim();
+    if (instructions) payload.instructions = instructions;
+    if (draft.handoffEnabled) {
+      payload.handoff = {
+        attached_session_ids: draft.handoffAttachedSessionIds,
+        discovery: draft.handoffDiscovery,
+      };
+    }
+  }
+  if (draft.recipient === MOVE_RECIPIENT_NEW_SESSION) payload.new_session = true;
+  else if (draft.recipient && draft.recipient !== MOVE_RECIPIENT_DEFAULT) {
+    payload.session_id = draft.recipient;
+  }
+  if (draft.forceCoordinator) payload.override_coordinator = true;
   return Object.keys(payload).length > 0 ? payload : undefined;
 }
 
@@ -58,18 +108,78 @@ export function workflowMoveOptionsPayload(
  * proceed popover, dialog, drawer).
  */
 export function useWorkflowMoveOptionsForm() {
-  const [draft, setDraft] = useState<WorkflowMoveOptionsDraft>(EMPTY_DRAFT);
+  const [draft, setDraft] = useState<WorkflowMoveOptionsDraft>(EMPTY_MOVE_OPTIONS_DRAFT);
 
   const patchDraft = useCallback((patch: Partial<WorkflowMoveOptionsDraft>) => {
     setDraft((current) => ({ ...current, ...patch }));
   }, []);
-  const resetDraft = useCallback(() => setDraft(EMPTY_DRAFT), []);
+  const resetDraft = useCallback(() => setDraft(EMPTY_MOVE_OPTIONS_DRAFT), []);
 
   return {
     draft,
     patchDraft,
     resetDraft,
   };
+}
+
+function isTerminalMoveRecipientState(state: string | undefined): boolean {
+  return state === "COMPLETED" || state === "FAILED" || state === "CANCELLED";
+}
+
+/** Prior non-terminal sessions of the active task, for the recipient select. */
+function useMoveRecipientOptions(): { id: string; label: string }[] {
+  const { t } = useTranslation();
+  const taskId = useAppStore((state) => state.tasks?.activeTaskId ?? null);
+  const { sessions } = useTaskSessions(taskId);
+  return useMemo(
+    () =>
+      sessions
+        .filter((session) => !isTerminalMoveRecipientState(session.state))
+        .map((session) => ({
+          id: session.id,
+          label: session.name?.trim() || t("task:panelAgent"),
+        })),
+    [sessions, t],
+  );
+}
+
+function MoveRecipientSelect({
+  value,
+  onChange,
+  isTouchSurface,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  isTouchSurface: boolean;
+}) {
+  const { t } = useTranslation();
+  const recipients = useMoveRecipientOptions();
+  return (
+    <div className="grid gap-1.5">
+      <span className="font-medium">{t("task:workflowMoveRecipient")}</span>
+      <Select value={value} onValueChange={onChange}>
+        <SelectTrigger
+          className={cn("cursor-pointer", isTouchSurface && "min-h-11")}
+          data-testid="workflow-move-recipient"
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={MOVE_RECIPIENT_DEFAULT} className="cursor-pointer">
+            {t("task:workflowMoveRecipientDefault")}
+          </SelectItem>
+          {recipients.map((recipient) => (
+            <SelectItem key={recipient.id} value={recipient.id} className="cursor-pointer">
+              {recipient.label}
+            </SelectItem>
+          ))}
+          <SelectItem value={MOVE_RECIPIENT_NEW_SESSION} className="cursor-pointer">
+            {t("task:workflowMoveRecipientNewSession")}
+          </SelectItem>
+        </SelectContent>
+      </Select>
+    </div>
+  );
 }
 
 type WorkflowMoveOptionsFieldsProps = {
@@ -80,9 +190,159 @@ type WorkflowMoveOptionsFieldsProps = {
   autoFocusInstructions?: boolean;
 };
 
+/** Shared checkbox row for the one-shot move overrides. */
+function MoveToggle({
+  id,
+  testId,
+  label,
+  checked,
+  disabled = false,
+  rowClass,
+  checkboxClass,
+  onCheckedChange,
+}: {
+  id: string;
+  testId: string;
+  label: string;
+  checked: boolean;
+  disabled?: boolean;
+  rowClass: string;
+  checkboxClass: string;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  return (
+    <div className={rowClass}>
+      <Checkbox
+        className={checkboxClass}
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={(next) => onCheckedChange(next === true)}
+        id={id}
+        data-testid={testId}
+      />
+      <label className="cursor-pointer leading-snug" htmlFor={id}>
+        {label}
+      </label>
+    </div>
+  );
+}
+
+/** Human takeover toggle with its explanatory line. */
+function MoveForceCoordinatorToggle({
+  id,
+  checked,
+  rowClass,
+  checkboxClass,
+  onCheckedChange,
+}: {
+  id: string;
+  checked: boolean;
+  rowClass: string;
+  checkboxClass: string;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="grid gap-1">
+      <MoveToggle
+        id={id}
+        testId="workflow-move-force-coordinator"
+        label={t("task:workflowMoveForceCoordinator")}
+        checked={checked}
+        rowClass={rowClass}
+        checkboxClass={checkboxClass}
+        onCheckedChange={onCheckedChange}
+      />
+      <p className="pl-7 text-muted-foreground">{t("task:workflowMoveForceCoordinatorHint")}</p>
+    </div>
+  );
+}
+
+/** Hand-off toggle with a hint tooltip; owned separately so the fields body
+ *  stays within the function-length limit. */
+function MoveHandoffToggle({
+  id,
+  checked,
+  disabled,
+  rowClass,
+  checkboxClass,
+  hintButtonClass,
+  onCheckedChange,
+}: {
+  id: string;
+  checked: boolean;
+  disabled: boolean;
+  rowClass: string;
+  checkboxClass: string;
+  hintButtonClass: string;
+  onCheckedChange: (checked: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className={rowClass}>
+      <MoveToggle
+        id={id}
+        testId="workflow-move-handoff"
+        label={t("task:workflowMoveHandOffContext")}
+        checked={checked}
+        disabled={disabled}
+        rowClass="flex min-w-0 flex-1 items-start gap-2.5"
+        checkboxClass={checkboxClass}
+        onCheckedChange={onCheckedChange}
+      />
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            className={hintButtonClass}
+            aria-label={t("workflows:moreInformation")}
+            data-testid="workflow-move-handoff-hint"
+          >
+            <IconInfoCircle className="size-3.5" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="top" className="max-w-xs leading-relaxed">
+          {t("task:workflowMoveHandOffContextHint")}
+        </TooltipContent>
+      </Tooltip>
+    </div>
+  );
+}
+
+/** The optional handoff picker, kept out of the fields body for its length. */
+function MoveHandoffFields({
+  taskId,
+  draft,
+  onDraftChange,
+}: {
+  taskId: string | null;
+  draft: WorkflowMoveOptionsDraft;
+  onDraftChange: (patch: Partial<WorkflowMoveOptionsDraft>) => void;
+}) {
+  return (
+    <HandoffOptionsFields
+      taskId={taskId ?? ""}
+      sourceSessionId={null}
+      value={{
+        instructions: "",
+        attachedSessionIds: draft.handoffAttachedSessionIds,
+        discovery: draft.handoffDiscovery,
+      }}
+      showInstructions={false}
+      onChange={(patch) =>
+        onDraftChange({
+          handoffAttachedSessionIds: patch.attachedSessionIds ?? draft.handoffAttachedSessionIds,
+          handoffDiscovery: patch.discovery ?? draft.handoffDiscovery,
+        })
+      }
+    />
+  );
+}
+
 /**
  * Move fields own their typography because portaled menus do not share the
  * dialog/popover text baseline. Touch surfaces retain larger labels and targets.
+ * The task whose sessions the pickers list is the active task.
  */
 export function WorkflowMoveOptionsFields({
   draft,
@@ -92,8 +352,12 @@ export function WorkflowMoveOptionsFields({
   autoFocusInstructions,
 }: WorkflowMoveOptionsFieldsProps) {
   const { t } = useTranslation();
+  const taskId = useAppStore((state) => state.tasks?.activeTaskId ?? null);
   const resetContextId = useId();
+  const autoStartId = useId();
   const skipStepPromptId = useId();
+  const forceCoordinatorId = useId();
+  const handoffId = useId();
   const rowClass = isTouchSurface
     ? "flex items-center gap-2.5 min-h-11"
     : "flex items-start gap-2.5";
@@ -104,58 +368,67 @@ export function WorkflowMoveOptionsFields({
   );
   return (
     <div className={cn("grid min-w-0 gap-3 text-xs/relaxed", isTouchSurface && "text-sm/relaxed")}>
-      <div className={rowClass}>
-        <Checkbox
-          className={checkboxClass}
-          checked={draft.resetContext}
-          onCheckedChange={(checked) => onDraftChange({ resetContext: checked === true })}
-          id={resetContextId}
-          data-testid="workflow-move-reset-context"
-        />
-        <label className="cursor-pointer leading-snug" htmlFor={resetContextId}>
-          {t("task:workflowMoveResetContext")}
-        </label>
-      </div>
-      <div className={rowClass}>
-        <div className="flex min-w-0 flex-1 items-start gap-2.5">
-          <Checkbox
-            className={checkboxClass}
-            checked={draft.skipStepPrompt}
-            onCheckedChange={(checked) => onDraftChange({ skipStepPrompt: checked === true })}
-            id={skipStepPromptId}
-            data-testid="workflow-move-skip-step-prompt"
-          />
-          <label className="cursor-pointer leading-snug" htmlFor={skipStepPromptId}>
-            {t("task:workflowMoveSkipStepPrompt")}
-          </label>
-        </div>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              className={hintButtonClass}
-              aria-label={t("workflows:moreInformation")}
-              data-testid="workflow-move-skip-step-prompt-hint"
-            >
-              <IconInfoCircle className="size-3.5" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="top" className="max-w-xs leading-relaxed">
-            {t("task:workflowMoveSkipStepPromptHint")}
-          </TooltipContent>
-        </Tooltip>
-      </div>
-      <label className="grid gap-1.5">
-        <span className="font-medium">{t("task:workflowMoveInstructions")}</span>
-        <Textarea
-          autoFocus={autoFocusInstructions}
-          value={draft.instructions}
-          onChange={(event) => onDraftChange({ instructions: event.target.value })}
-          placeholder={t("task:workflowMoveInstructionsPlaceholder")}
-          rows={instructionsRows}
-          data-testid="workflow-move-instructions"
-        />
-      </label>
+      <MoveRecipientSelect
+        value={draft.recipient}
+        onChange={(recipient) => onDraftChange({ recipient })}
+        isTouchSurface={isTouchSurface}
+      />
+      <MoveToggle
+        id={autoStartId}
+        testId="workflow-move-auto-start"
+        label={t("task:workflowMoveStartAutomatically")}
+        checked={draft.autoStart}
+        rowClass={rowClass}
+        checkboxClass={checkboxClass}
+        onCheckedChange={(autoStart) => onDraftChange({ autoStart })}
+      />
+      <MoveToggle
+        id={skipStepPromptId}
+        testId="workflow-move-skip-step-prompt"
+        label={t("task:workflowMoveSkipStepPrompt")}
+        checked={draft.skipStepPrompt}
+        disabled={!draft.autoStart}
+        rowClass={rowClass}
+        checkboxClass={checkboxClass}
+        onCheckedChange={(skipStepPrompt) => onDraftChange({ skipStepPrompt })}
+      />
+      <MoveToggle
+        id={resetContextId}
+        testId="workflow-move-reset-context"
+        label={t("task:workflowMoveResetContext")}
+        checked={draft.resetContext}
+        rowClass={rowClass}
+        checkboxClass={checkboxClass}
+        onCheckedChange={(resetContext) => onDraftChange({ resetContext })}
+      />
+      <MoveForceCoordinatorToggle
+        id={forceCoordinatorId}
+        checked={draft.forceCoordinator}
+        rowClass={rowClass}
+        checkboxClass={checkboxClass}
+        onCheckedChange={(forceCoordinator) => onDraftChange({ forceCoordinator })}
+      />
+      <HandoffInstructionsField
+        scopeKey={`workflow-move:${taskId ?? ""}`}
+        value={draft.instructions}
+        onChange={(instructions) => onDraftChange({ instructions })}
+        rows={instructionsRows}
+        disabled={!draft.autoStart}
+        showLabel={false}
+        autoFocus={autoFocusInstructions}
+      />
+      <MoveHandoffToggle
+        id={handoffId}
+        checked={draft.handoffEnabled}
+        disabled={!draft.autoStart}
+        rowClass={rowClass}
+        checkboxClass={checkboxClass}
+        hintButtonClass={hintButtonClass}
+        onCheckedChange={(handoffEnabled) => onDraftChange({ handoffEnabled })}
+      />
+      {draft.autoStart && draft.handoffEnabled ? (
+        <MoveHandoffFields taskId={taskId} draft={draft} onDraftChange={onDraftChange} />
+      ) : null}
     </div>
   );
 }

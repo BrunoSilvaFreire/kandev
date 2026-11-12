@@ -226,9 +226,33 @@ If a batch cannot pass independently, keep it with its required integration in
 one work order. Add only dependencies that actually block the outcome. Preserve
 the exact acceptance IDs, likely files, and verification commands in each work order.
 
-Use `parallel-safe` only when files are disjoint and the tasks share no schema,
-migration, generated contract, lockfile, or package configuration. A wave does
-not authorize subagents.
+### Dependency batches and worker packets
+
+For a plan with multiple increments, keep stable increment IDs as the units of
+acceptance and completion, then group executable work into dependency batches.
+List each increment's result, prerequisite increment IDs and external
+prerequisites, expected write paths, shared files or contracts, concurrency
+eligibility, acceptance IDs, focused checks, and integration handoff. Show the
+dependency graph or an equivalent acyclic dependency table, and identify the
+integration owner and combined checks for each batch. Put foundational shared
+contracts before increments that depend on them.
+
+Mark increments `parallel-safe` only when their write paths are disjoint and
+they share no schema, migration, generated contract, lockfile, package
+configuration, or other integration-sensitive artifact. Recheck ownership
+against the current diff before dispatch; serialize work if a conflict appears.
+Each parallel candidate needs a worker packet with its bounded scope, owned
+paths, expected result, dependencies, acceptance IDs, focused commands, shared
+contracts to preserve, and required report-back (changed paths, check results,
+and integration notes). Name one coordinator for plan and batch-log updates.
+
+Include focused validation for each increment, combined validation after each
+integrated batch, and the final required suite on the complete result. Map
+failures to affected increments, shared interfaces, or integration work; fixes
+may form another dependency batch and validation repeats after integration.
+Keep implementation, integration, fixes, and validation in the implementation
+step. A wave does not authorize subagents or other delegation; follow the
+applicable workflow's explicit authorization rules.
 
 ### 4. Define verification
 

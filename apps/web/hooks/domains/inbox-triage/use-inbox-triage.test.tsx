@@ -33,19 +33,19 @@ function questionTask(turnId: string) {
   };
 }
 
+beforeEach(() => {
+  window.localStorage.clear();
+  resetAcknowledgedTriageForTests();
+  state.tasks = [];
+  state.snapshots = {};
+  state.bundles = [];
+});
+
+afterEach(() => {
+  resetAcknowledgedTriageForTests();
+});
+
 describe("useInboxTriageNudge", () => {
-  beforeEach(() => {
-    window.localStorage.clear();
-    resetAcknowledgedTriageForTests();
-    state.tasks = [];
-    state.snapshots = {};
-    state.bundles = [];
-  });
-
-  afterEach(() => {
-    resetAcknowledgedTriageForTests();
-  });
-
   it("counts an unacknowledged possible question, then clears it on acknowledgement", () => {
     state.tasks = [questionTask("turn-1")];
     const { result } = renderHook(() => useInboxTriageNudge());
@@ -127,3 +127,44 @@ describe("useInboxTriageNudge", () => {
     expect(result.current.additionalCount).toBe(1);
   });
 });
+
+describe("useInboxTriageNudge blocker projection", () => {
+  it("clears a failed session after a successful replacement while retaining its open gate", () => {
+    const task = blockedTaskWithFailure();
+    state.tasks = [task];
+    const { result, rerender } = renderHook(() => useInboxTriageNudge());
+    expect(result.current.items[0]).toMatchObject({
+      kind: "session_failure",
+      sessionId: "s-failed",
+      reasonDetail: "Provider session failed safely",
+    });
+
+    state.tasks = [{ ...task, statusSummary: { ...task.statusSummary, active_error: null } }];
+    rerender();
+    expect(result.current.items).toHaveLength(1);
+    expect(result.current.items[0]).toMatchObject({
+      kind: "completion_gate",
+      reason: "completion_gate",
+      count: 2,
+    });
+  });
+});
+
+function blockedTaskWithFailure() {
+  return {
+    id: "t1",
+    title: "Blocked task",
+    primarySessionId: "s-primary",
+    updatedAt: "2026-10-06T11:00:00Z",
+    statusSummary: {
+      completion_gate: { revision: 4, blocker_count: 2, blocked: true },
+      active_error: {
+        scope: "session",
+        session_id: "s-failed",
+        stamp: "failure-1",
+        occurred_at: "2026-10-06T10:00:00Z",
+        preview: "Provider session failed safely",
+      },
+    },
+  };
+}

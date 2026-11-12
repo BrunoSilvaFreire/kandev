@@ -280,6 +280,45 @@ func (s *DocumentService) ListDocuments(ctx context.Context, taskID string) ([]*
 	return s.repo.ListDocuments(ctx, taskID)
 }
 
+// ResolveReference returns metadata only when the named document belongs to
+// the task and a persisted revision records the supplied producing session.
+func (s *DocumentService) ResolveReference(ctx context.Context, taskID, sessionID, documentID string) (string, string, error) {
+	if taskID == "" || sessionID == "" || documentID == "" {
+		return "", "", ErrDocumentNotFound
+	}
+	sessionReader, ok := s.repo.(interface {
+		GetTaskSession(context.Context, string) (*models.TaskSession, error)
+	})
+	if !ok {
+		return "", "", ErrDocumentNotFound
+	}
+	session, err := sessionReader.GetTaskSession(ctx, sessionID)
+	if err != nil || session == nil || session.TaskID != taskID {
+		return "", "", ErrDocumentNotFound
+	}
+	documents, err := s.repo.ListDocuments(ctx, taskID)
+	if err != nil {
+		return "", "", err
+	}
+	for _, doc := range documents {
+		if doc == nil || doc.ID != documentID {
+			continue
+		}
+		revisions, err := s.repo.ListDocumentRevisions(ctx, taskID, doc.Key, 0)
+		if err != nil {
+			return "", "", err
+		}
+		for _, revision := range revisions {
+			if revision != nil && revision.SourceTaskID != nil && *revision.SourceTaskID == taskID &&
+				revision.SourceSessionID != nil && *revision.SourceSessionID == sessionID {
+				return doc.Key, doc.Title, nil
+			}
+		}
+		return "", "", ErrDocumentNotFound
+	}
+	return "", "", ErrDocumentNotFound
+}
+
 // ListRevisions returns revision history for a document, newest-first.
 func (s *DocumentService) ListRevisions(ctx context.Context, taskID, key string, limit int) ([]*models.TaskDocumentRevision, error) {
 	if taskID == "" {

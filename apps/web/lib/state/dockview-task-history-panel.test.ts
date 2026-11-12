@@ -28,6 +28,17 @@ describe("openTaskHistory", () => {
     expect(panel?.params.stepId).toBe("step-plan");
   });
 
+  it("adds Task History beside the requested group", () => {
+    const api = makeApi({ extraGroupIds: ["secondary-group"] });
+    const store = makeStore(api);
+    const actions = buildExtraPanelActions(store.set, store.get);
+
+    actions.openTaskHistory({ groupId: "secondary-group" });
+
+    const panel = api.getPanel(TASK_HISTORY_PANEL_ID) as unknown as MockPanel | undefined;
+    expect(panel?.group.id).toBe("secondary-group");
+  });
+
   it("retargets an already-open panel instead of creating another", () => {
     const api = makeApi();
     const store = makeStore(api);

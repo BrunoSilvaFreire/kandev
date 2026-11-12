@@ -228,9 +228,16 @@ function pickDynamic(raw: RawProfile): DynamicAgentProfile | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const document = value as Record<string, unknown>;
   const version = typeof document.version === "number" ? document.version : 0;
+  const selectionStrategy = document.selectionStrategy ?? document.selection_strategy;
   const candidates = Array.isArray(document.candidates) ? document.candidates : [];
   return {
     version,
+    ...(selectionStrategy === "legacy_ranked" ||
+    selectionStrategy === "ordered" ||
+    selectionStrategy === "round_robin" ||
+    selectionStrategy === "weighted"
+      ? { selectionStrategy }
+      : {}),
     preferredTags: pickDynamicTags(document.preferredTags ?? document.preferred_tags),
     avoidedTags: pickDynamicTags(document.avoidedTags ?? document.avoided_tags),
     candidates: candidates.flatMap((candidate) => {
@@ -254,6 +261,9 @@ function pickDynamic(raw: RawProfile): DynamicAgentProfile | undefined {
           position,
           executionProfileId: agentProfileId(executionProfileId),
           enabled: typeof item.enabled === "boolean" ? item.enabled : true,
+          ...(typeof item.baseWeight === "number" || typeof item.base_weight === "number"
+            ? { baseWeight: (item.baseWeight ?? item.base_weight) as number }
+            : {}),
           policies: normalizeDynamicPolicy(item.policies ?? item.policy, legacyRules),
         },
       ];
@@ -384,6 +394,9 @@ export function toAgentProfilePayload(
   if (profile.dynamic) {
     payload.dynamic = {
       version: profile.dynamic.version,
+      ...(profile.dynamic.selectionStrategy
+        ? { selection_strategy: profile.dynamic.selectionStrategy }
+        : {}),
       preferred_tags: profile.dynamic.preferredTags,
       avoided_tags: profile.dynamic.avoidedTags,
       candidates: profile.dynamic.candidates.map((candidate) => {
@@ -392,6 +405,7 @@ export function toAgentProfilePayload(
           position: candidate.position,
           execution_profile_id: candidate.executionProfileId,
           enabled: candidate.enabled,
+          base_weight: candidate.baseWeight ?? 1,
           policies: {
             version: policy.version,
             transient: {

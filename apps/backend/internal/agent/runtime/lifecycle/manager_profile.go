@@ -183,6 +183,7 @@ func (m *Manager) resolveProfileSessionConfigAndPolicy(ctx context.Context, prof
 		FallbackModel:     info.FallbackModel,
 		AutoFallback:      info.AutoFallback,
 		RequireExactModel: info.RequireExactModel,
+		RequireExactMode:  info.RequireExactMode,
 	}
 }
 

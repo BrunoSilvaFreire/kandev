@@ -960,7 +960,11 @@ func (s *Server) adapterAction(
 
 	if err := action(agentAdapter); err != nil {
 		s.logger.Error(msg.Action+" failed", zap.Error(err))
-		resp, _ := ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, err.Error(), nil)
+		code := ws.ErrorCodeInternalError
+		if errors.Is(err, streams.ErrSessionModeNotAdvertised) {
+			code = ws.ErrorCodeSessionModeNotAdvertised
+		}
+		resp, _ := ws.NewError(msg.ID, msg.Action, code, err.Error(), nil)
 		return resp
 	}
 

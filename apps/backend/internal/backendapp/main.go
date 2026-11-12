@@ -2027,6 +2027,7 @@ func startSchedulingRuntime(
 	orchScheduler := officeservice.NewSchedulerIntegration(
 		runProcessorSvc, tickInterval,
 	)
+	runProcessorSvc.SetPlainTaskRunLauncher(newPlainTaskRunLauncher(repos, orchestratorSvc))
 	// A ceiling-deferred Office launch is replayed by the orchestrator's own
 	// sweep, independent of this scheduler; it needs a fresh runtime JWT
 	// rather than the one captured (and redacted) at defer time.

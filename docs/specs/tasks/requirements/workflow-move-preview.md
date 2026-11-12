@@ -10,6 +10,13 @@ owners:
 
 ## Overview
 
+An explicit workflow move also carries transient entry identity when it has no
+entry options. For a destination using profile-session reuse, preview and live
+routing may select the same nonterminal `completion_follow_up` session. Such a
+session remains ineligible for automatic workflow entry, terminal sessions
+remain ineligible in every route, and a forced-new move still creates a fresh
+session.
+
 Before moving a task, users can see which conversation will receive the step
 and which model and settings it is expected to use. The tasks system owns this
 capability because it owns workflow recipient selection and step entry behavior.

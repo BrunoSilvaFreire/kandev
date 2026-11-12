@@ -196,5 +196,18 @@
   "quickChatCreatedTask": "이 채팅에서 만든 작업: {{title}}",
   "quickChatCreatedTaskPrefix": "이 채팅에서 만든 작업:",
   "quickChatMoreTasks_one": "외 작업 {{count}}개",
-  "quickChatMoreTasks_other": "외 작업 {{count}}개"
+  "quickChatMoreTasks_other": "외 작업 {{count}}개",
+  "deleteConversation": "대화 삭제",
+  "initialPrompt": "첫 메시지",
+  "initialPromptHelp": "채팅이 시작되자마자 보낼 첫 메시지를 작성하세요. 비워 두면 빈 채팅으로 시작합니다.",
+  "initialPromptPlaceholder": "에이전트가 수행할 작업을 설명하세요",
+  "openFullPage": "전체 페이지에서 열기",
+  "openInPanel": "패널에서 열기",
+  "quickChatRowActions": "{{name}} 작업",
+  "quickChatsEmpty": "아직 빠른 채팅이 없습니다",
+  "quickChatsEmptyHint": "빠른 채팅 버튼이나 사이드바에서 시작하세요.",
+  "quickChatsLoadFailed": "빠른 채팅을 불러오지 못했습니다.",
+  "renameQuickChat": "빠른 채팅 이름 변경",
+  "renameQuickChatDescription": "목록과 탭 표시줄에 사용할 이름을 선택하세요.",
+  "untitledQuickChat": "제목 없는 빠른 채팅"
 }

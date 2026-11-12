@@ -13,6 +13,7 @@ import { cleanupSharesParentWorkspace } from "@/components/task/task-cleanup-sum
 import { TaskDeleteConfirmDialog } from "@/components/task/task-delete-confirm-dialog";
 import { type Repository, type Task } from "@/lib/types/http";
 import { isTaskInFlight } from "@/lib/ui/state-icons";
+import { taskAuxClickProps } from "@/lib/routing/task-aux-click";
 import { formatRelativeTime } from "@/lib/utils";
 import { TasksPagination } from "./tasks-pagination";
 import { TaskListRowPrimaryContent } from "./rich-task-list-row";
@@ -276,6 +277,7 @@ function TaskListRow({
       data-level={level}
       className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-2 text-sm transition-colors hover:bg-muted/60 cursor-pointer"
       onClick={() => onRowClick(task)}
+      {...taskAuxClickProps(task.id)}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {

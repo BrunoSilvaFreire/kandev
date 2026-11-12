@@ -3,6 +3,7 @@
 import {
   IconBrandVscode,
   IconChartBar,
+  IconChecklist,
   IconDeviceDesktop,
   IconFileDescription,
   IconFileText,
@@ -323,17 +324,33 @@ function DocumentsPanelMenuItem({ groupId }: { groupId: string }) {
 }
 
 /** "+" menu row that opens the durable task activity timeline. */
-function TaskHistoryPanelMenuItem() {
+function TaskHistoryPanelMenuItem({ groupId }: { groupId: string }) {
   const { t } = useTranslation();
   const openTaskHistory = useDockviewStore((s) => s.openTaskHistory);
   return (
     <DropdownMenuItem
       data-testid="add-panel-task-history-item"
-      onClick={() => openTaskHistory()}
+      onClick={() => openTaskHistory({ groupId })}
       className={MENU_ITEM_CLASS}
     >
       <IconTimeline className={MENU_ICON_CLASS} />
       {t("task:panelTaskHistory")}
+    </DropdownMenuItem>
+  );
+}
+
+/** "+" menu row that opens the human-attested completion requirements panel. */
+function CompletionRequirementsPanelMenuItem({ groupId }: { groupId: string }) {
+  const { t } = useTranslation();
+  const addCompletionRequirementsPanel = useDockviewStore((s) => s.addCompletionRequirementsPanel);
+  return (
+    <DropdownMenuItem
+      data-testid="add-panel-completion-requirements-item"
+      onClick={() => addCompletionRequirementsPanel({ groupId })}
+      className={MENU_ITEM_CLASS}
+    >
+      <IconChecklist className={MENU_ICON_CLASS} />
+      {t("task:panelCompletionRequirements")}
     </DropdownMenuItem>
   );
 }
@@ -424,7 +441,8 @@ export function AddPanelMenuItems({
       )}
       {!state.isPassthrough && <UsagePanelMenuItem groupId={groupId} />}
       <DocumentsPanelMenuItem groupId={groupId} />
-      <TaskHistoryPanelMenuItem />
+      <TaskHistoryPanelMenuItem groupId={groupId} />
+      <CompletionRequirementsPanelMenuItem groupId={groupId} />
       {!state.hasChanges && (
         <DropdownMenuItem onClick={() => addChangesPanel(groupId)} className={MENU_ITEM_CLASS}>
           <IconGitBranch className={MENU_ICON_CLASS} />

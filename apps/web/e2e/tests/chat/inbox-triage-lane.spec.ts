@@ -24,6 +24,10 @@ test.describe("Inbox Triage lane", () => {
     await expect(sidebarInbox).toContainText("2", { timeout: 30_000 });
 
     const questionRow = await assertTriageLane(testPage, question.id);
+    await expect(testPage.getByLabel("Filter by age")).toBeVisible();
+    await expect(testPage.getByLabel("Filter by task")).toBeVisible();
+    await expect(testPage.getByRole("combobox", { name: "Sort" })).toBeVisible();
+    await expect(testPage.getByRole("combobox", { name: "Group" })).toBeVisible();
 
     // Viewing the lane acknowledges the surfaced identities: the lane badge
     // clears and the navigation entry drops back to the clarification count.

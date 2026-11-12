@@ -16,5 +16,8 @@
   "errorDescription": "Ocorreu um erro ao carregar as tarefas que falharam neste espaço de trabalho. Isto será repetido automaticamente.",
   "truncatedNotice": "A mostrar as primeiras tarefas falhadas. Há mais à espera.",
   "reasonKindQuota": "Limite de utilização atingido",
-  "reasonKindProviderUnavailable": "Fornecedor indisponível"
+  "reasonKindProviderUnavailable": "Fornecedor indisponível",
+  "searchLoadedPlaceholder": "Pesquisar tarefas falhadas carregadas",
+  "loadedPageScope": "A pesquisa aplica-se às tarefas falhadas carregadas.",
+  "noMatches": "Nenhuma tarefa falhada carregada corresponde à pesquisa."
 }

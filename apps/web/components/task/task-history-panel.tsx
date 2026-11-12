@@ -56,32 +56,71 @@ function useSessionLabel(sessionId: string | null | undefined): string | null {
 }
 
 function historyRowTitle(t: TFunction, event: TaskActivityEvent, stepName: string | null): string {
-  switch (event.kind) {
-    case "transition":
-      return stepName
-        ? t("task:taskHistoryStepMoved", { step: stepName })
-        : t("task:taskHistoryStepMovedUnknown");
-    case "session_created":
-      return t("task:taskHistorySessionCreated");
-    case "session_completed":
-      return t("task:taskHistorySessionCompleted");
-    case "route":
-      return t("task:taskHistoryRoute");
-    case "document_revision":
-      return t("task:taskHistoryDocumentRevision", {
-        key: event.document_revision?.document_key ?? "",
-        number: event.document_revision?.revision_number ?? 0,
-      });
-    case "review_run":
-      return t("task:taskHistoryReviewRun");
+  if (event.kind === "transition") return transitionTitle(t, stepName);
+  if (event.kind === "document_revision") return documentRevisionTitle(t, event);
+  if (event.kind === "document_created") return documentCreatedTitle(t, event);
+  if (event.kind === "step_visit") return stepVisitTitle(t, stepName);
+  if (event.kind === "completion_gate") return gateHistoryTitle(t, event);
+  return fixedHistoryTitle(t, event.kind) ?? event.kind;
+}
+
+function transitionTitle(t: TFunction, stepName: string | null): string {
+  return stepName
+    ? t("task:taskHistoryStepMoved", { step: stepName })
+    : t("task:taskHistoryStepMovedUnknown");
+}
+
+function documentRevisionTitle(t: TFunction, event: TaskActivityEvent): string {
+  return t("task:taskHistoryDocumentRevision", {
+    title: event.document_revision?.title || event.document_revision?.document_key || "",
+    number: event.document_revision?.revision_number ?? 0,
+  });
+}
+
+function documentCreatedTitle(t: TFunction, event: TaskActivityEvent): string {
+  return t("task:taskHistoryDocumentCreated", {
+    title: event.document_revision?.title || event.document_revision?.document_key || "",
+  });
+}
+
+function stepVisitTitle(t: TFunction, stepName: string | null): string {
+  return t("task:taskHistoryStepEntered", {
+    step: stepName ?? t("task:taskHistoryUnknownStep"),
+  });
+}
+
+function fixedHistoryTitle(t: TFunction, kind: TaskActivityEvent["kind"]): string | null {
+  const keys: Partial<Record<TaskActivityEvent["kind"], string>> = {
+    session_created: "task:taskHistorySessionCreated",
+    session_completed: "task:taskHistorySessionCompleted",
+    route: "task:taskHistoryRoute",
+    review_run: "task:taskHistoryReviewRun",
+  };
+  const key = keys[kind];
+  return key ? t(key) : null;
+}
+
+function gateHistoryTitle(t: TFunction, event: TaskActivityEvent): string {
+  const revision = event.gate_history?.revision ?? 0;
+  const values = { revision, reason: event.gate_history?.reason ?? "" };
+  switch (event.gate_history?.action) {
+    case "criteria_set":
+    case "criteria_enrolled":
+      return t("task:taskHistoryGateSet", values);
+    case "criterion_verified":
+      return t("task:taskHistoryGateVerified", values);
+    case "completion_overridden":
+    case "handoff_overridden":
+      return t("task:taskHistoryGateOverride", values);
     default:
-      return event.kind;
+      return t("task:taskHistoryGateSet", values);
   }
 }
 
 function historyIcon(kind: TaskActivityEvent["kind"]): React.ReactNode {
   if (kind === "route") return <IconRoute className="h-3.5 w-3.5" />;
-  if (kind === "document_revision") return <IconFileText className="h-3.5 w-3.5" />;
+  if (kind === "document_revision" || kind === "document_created")
+    return <IconFileText className="h-3.5 w-3.5" />;
   return <IconSparkles className="h-3.5 w-3.5" />;
 }
 
@@ -91,36 +130,61 @@ function historyDetail(
   event: TaskActivityEvent,
   names: HistoryNames,
 ): { detail: string | null; sessionId: string | null } {
-  switch (event.kind) {
-    case "transition":
-      return event.route
-        ? {
-            detail: routeExplanation(t, event, names),
-            sessionId: event.route.destination_session_id ?? null,
-          }
-        : { detail: transitionExplanation(t, event), sessionId: null };
-    case "session_created":
-    case "session_completed":
-      return sessionDetail(t, event);
-    case "route":
-      return {
-        detail: routeExplanation(t, event, names),
-        sessionId: event.route?.destination_session_id ?? null,
-      };
-    case "review_run":
-      return reviewDetail(t, event);
-    default:
-      return { detail: null, sessionId: null };
+  if (event.kind === "transition") return transitionDetail(t, event, names);
+  if (event.kind === "session_created" || event.kind === "session_completed") {
+    return sessionDetail(t, event, names);
   }
+  if (event.kind === "route") {
+    return {
+      detail: routeExplanation(t, event, names),
+      sessionId: event.route?.destination_session_id ?? null,
+    };
+  }
+  if (event.kind === "review_run") return reviewDetail(t, event);
+  if (event.kind === "document_created" || event.kind === "document_revision") {
+    return documentDetail(event);
+  }
+  if (event.kind === "step_visit") return stepVisitDetail(t, event, names);
+  if (event.kind === "completion_gate")
+    return { detail: event.gate_history?.reason || null, sessionId: null };
+  return { detail: null, sessionId: null };
+}
+
+function transitionDetail(t: TFunction, event: TaskActivityEvent, names: HistoryNames) {
+  return event.route
+    ? {
+        detail: routeExplanation(t, event, names),
+        sessionId: event.route.destination_session_id ?? null,
+      }
+    : { detail: transitionExplanation(t, event), sessionId: null };
+}
+
+function documentDetail(event: TaskActivityEvent) {
+  return {
+    detail: event.document_revision?.author_name || event.document_revision?.author_kind || null,
+    sessionId: event.document_revision?.source_session_id ?? null,
+  };
+}
+
+function stepVisitDetail(t: TFunction, event: TaskActivityEvent, names: HistoryNames) {
+  return {
+    detail: event.step_visit
+      ? t("task:taskHistoryStepEntered", {
+          step: names.stepName ?? t("task:taskHistoryUnknownStep"),
+        })
+      : null,
+    sessionId: null,
+  };
 }
 
 function sessionDetail(
   t: TFunction,
   event: TaskActivityEvent,
+  names: HistoryNames,
 ): { detail: string | null; sessionId: string | null } {
   const session = event.session;
   return {
-    detail: session?.name || session?.agent_profile_id || t("task:taskHistoryUnknownSession"),
+    detail: session?.name || names.profileName || t("task:taskHistoryUnknownSession"),
     sessionId: session?.id ?? null,
   };
 }
@@ -169,7 +233,9 @@ function HistoryRowActions({
 }) {
   const { t } = useTranslation();
   const reviewKey =
-    event.kind === "document_revision" ? event.document_revision?.document_key : null;
+    event.kind === "document_revision" || event.kind === "document_created"
+      ? event.document_revision?.document_key
+      : null;
   return (
     <>
       {reviewKey && onReview && (
@@ -208,13 +274,21 @@ function HistoryRow({
   onReview?: (documentKey: string) => void;
 }) {
   const { t } = useTranslation();
-  const stepName = useStepName(event.transition?.to_step_id ?? event.route?.destination_step_id);
-  const profileName = useProfileLabel(event.route?.agent_profile_id);
+  const stepName = useStepName(
+    event.transition?.to_step_id ?? event.route?.destination_step_id ?? event.step_visit?.step_id,
+  );
+  const profileName = useProfileLabel(
+    event.route?.agent_profile_id ?? event.session?.agent_profile_id,
+  );
   const sourceSessionName = useSessionLabel(event.route?.source_session_id);
   const destinationSessionName = useSessionLabel(event.route?.destination_session_id);
   const names: HistoryNames = { stepName, profileName, sourceSessionName, destinationSessionName };
   const title = historyRowTitle(t, event, stepName);
   const time = formatRelativeTime(event.occurred_at);
+  const absoluteTime = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "long",
+  }).format(new Date(event.occurred_at));
   const { detail, sessionId } = historyDetail(t, event, names);
   const fields = rawHistoryFields(t, event, names);
 
@@ -239,7 +313,14 @@ function HistoryRow({
           </details>
         )}
       </div>
-      <span className="shrink-0 text-[0.6875rem] text-muted-foreground">{time}</span>
+      <time
+        className="shrink-0 text-[0.6875rem] text-muted-foreground"
+        dateTime={event.occurred_at}
+        title={absoluteTime}
+        aria-label={`${time} (${absoluteTime})`}
+      >
+        {time}
+      </time>
       <HistoryRowActions
         event={event}
         sessionId={sessionId}

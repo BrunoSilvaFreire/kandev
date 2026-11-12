@@ -1,5 +1,6 @@
-import { useCallback, type RefObject } from "react";
+import { useCallback, useRef, useState, type RefObject } from "react";
 import { launchSession } from "@/lib/services/session-launch-service";
+import { handoffDraft, type HandoffDiscovery } from "@/lib/api/domains/session-api";
 import { useAppStore } from "@/components/state-provider";
 import { buildStartRequest } from "@/lib/services/session-launch-helpers";
 import {
@@ -9,20 +10,155 @@ import {
 import type { TaskFormInputsHandle } from "@/components/task-create-dialog-types";
 import type { FileAttachment } from "@/components/task/chat/file-attachment";
 import type { AgentProfileOption } from "@/lib/state/slices";
-import type { SummarizeSessionResult } from "@/hooks/use-summarize-session";
-import { applySummarizeSessionResult, type SummaryToastFn } from "./session-context-summary";
+import { applyHandoffDraftResult, type SummaryToastFn } from "./session-context-summary";
 import { t } from "@/lib/i18n";
 import { recordAgentProfileRecentUseBestEffort } from "@/lib/agent-profile-recent-use";
 import type { AgentProfileRecentUseRecord } from "@/lib/agent-profile-recent-use";
 
+/** The context-select token prefix that marks a handoff-summary option. */
+export const SESSION_HANDOFF_PREFIX = "summarize:";
+
+/** The source session named by a `summarize:<id>` context value, or null. */
+export function sessionHandoffSourceId(value: string): string | null {
+  return value.startsWith(SESSION_HANDOFF_PREFIX)
+    ? value.slice(SESSION_HANDOFF_PREFIX.length)
+    : null;
+}
+
+export type SessionHandoffOptions = {
+  instructions: string;
+  attachedSessionIds: string[];
+  discovery: HandoffDiscovery;
+};
+
+export const EMPTY_SESSION_HANDOFF_OPTIONS: SessionHandoffOptions = {
+  instructions: "",
+  attachedSessionIds: [],
+  discovery: "none",
+};
+
 type SessionContextChangeOpts = {
   promptRef: RefObject<TaskFormInputsHandle | null>;
   initialPrompt: string | null;
-  summarize: (sessionId: string) => Promise<SummarizeSessionResult>;
+  selectHandoffSource: (sessionId: string) => void;
+  setContextValue: (v: string) => void;
+  setHasPrompt: (v: boolean) => void;
+};
+
+type SessionHandoffDraftOpts = {
+  /** Applies the drafted prompt to the host form; false when it is gone. */
+  applyPrompt: (value: string) => boolean;
   toast: SummaryToastFn;
   setContextValue: (v: string) => void;
   setHasPrompt: (v: boolean) => void;
 };
+
+/**
+ * Owns the transfer dialog's handoff options and drafts through the backend.
+ * Selecting a source session is inert; the explicit {@link draft} action uses
+ * the current options. Changing an option marks the draft stale so one
+ * extraction is not spent per toggle and a user's edits are never overwritten
+ * silently.
+ */
+export function useSessionHandoffDraft({
+  applyPrompt,
+  toast,
+  setContextValue,
+  setHasPrompt,
+}: SessionHandoffDraftOpts) {
+  const [handoffOptions, setHandoffOptions] = useState<SessionHandoffOptions>(
+    EMPTY_SESSION_HANDOFF_OPTIONS,
+  );
+  const [isDrafting, setIsDrafting] = useState(false);
+  const [needsRedraft, setNeedsRedraft] = useState(false);
+  const [hasDraft, setHasDraft] = useState(false);
+  const optionsRef = useRef(handoffOptions);
+  optionsRef.current = handoffOptions;
+  const sourceRef = useRef<string | null>(null);
+  // Monotonic request id: a slower, superseded extraction must not overwrite the
+  // prompt a newer request already delivered.
+  const requestSeqRef = useRef(0);
+
+  const runDraft = useCallback(
+    async (sessionId: string, options: SessionHandoffOptions) => {
+      requestSeqRef.current += 1;
+      const requestSeq = requestSeqRef.current;
+      setIsDrafting(true);
+      try {
+        const result = await handoffDraft(sessionId, {
+          instructions: options.instructions,
+          attached_session_ids: options.attachedSessionIds,
+          discovery: options.discovery,
+        });
+        if (requestSeq !== requestSeqRef.current) return;
+        applyHandoffDraftResult({
+          result: { prompt: result.prompt },
+          applyPrompt,
+          setContextValue,
+          setHasPrompt,
+          toast,
+        });
+        setNeedsRedraft(false);
+        setHasDraft(true);
+      } catch (error) {
+        if (requestSeq !== requestSeqRef.current) return;
+        applyHandoffDraftResult({
+          result: {
+            prompt: null,
+            // i18n-exempt: operator diagnostic; the user sees translated copy.
+            error: error instanceof Error ? error.message : undefined,
+          },
+          applyPrompt,
+          setContextValue,
+          setHasPrompt,
+          toast,
+        });
+      } finally {
+        if (requestSeq === requestSeqRef.current) setIsDrafting(false);
+      }
+    },
+    [applyPrompt, setContextValue, setHasPrompt, toast],
+  );
+
+  const draftHandoff = useCallback(
+    async (sessionId: string) => {
+      sourceRef.current = sessionId;
+      await runDraft(sessionId, optionsRef.current);
+    },
+    [runDraft],
+  );
+
+  /** Re-extract with the current options. Explicit, so a user's edits survive
+   *  until they ask for a new draft. */
+  const redraft = useCallback(async () => {
+    const source = sourceRef.current;
+    if (!source) return;
+    await runDraft(source, optionsRef.current);
+  }, [runDraft]);
+
+  const selectSource = useCallback((sessionId: string) => {
+    if (sourceRef.current !== sessionId) setNeedsRedraft(true);
+    sourceRef.current = sessionId;
+  }, []);
+
+  const updateHandoffOptions = useCallback((patch: Partial<SessionHandoffOptions>) => {
+    const next = { ...optionsRef.current, ...patch };
+    optionsRef.current = next;
+    setHandoffOptions(next);
+    if (sourceRef.current) setNeedsRedraft(true);
+  }, []);
+
+  return {
+    handoffOptions,
+    updateHandoffOptions,
+    draftHandoff,
+    selectSource,
+    redraft,
+    needsRedraft,
+    hasDraft,
+    isDrafting,
+  };
+}
 
 function launchErrorDescription(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -88,6 +224,7 @@ async function launchNewSession(params: {
     prompt: params.prompt,
     profileExplicit: params.profileExplicit,
     attachments: toMessageAttachments(params.attachments),
+    activationSource: "user_action",
   });
   const response = await launchSession(request);
   if (!response.session_id) throw new Error("Session created but no session ID returned");
@@ -119,7 +256,7 @@ async function promoteActivateAndMove(params: {
 }
 
 export function useSessionContextChange(opts: SessionContextChangeOpts) {
-  const { promptRef, initialPrompt, summarize, toast, setContextValue, setHasPrompt } = opts;
+  const { promptRef, initialPrompt, selectHandoffSource, setContextValue, setHasPrompt } = opts;
   return useCallback(
     async (value: string) => {
       if (!value) return;
@@ -130,13 +267,11 @@ export function useSessionContextChange(opts: SessionContextChangeOpts) {
       } else if (value === "blank" && promptRef.current) {
         promptRef.current.setValue("");
         setHasPrompt(false);
-      } else if (value.startsWith("summarize:")) {
-        const sessionId = value.slice("summarize:".length);
-        const result = await summarize(sessionId);
-        applySummarizeSessionResult({ result, promptRef, setContextValue, setHasPrompt, toast });
+      } else if (value.startsWith(SESSION_HANDOFF_PREFIX)) {
+        selectHandoffSource(value.slice(SESSION_HANDOFF_PREFIX.length));
       }
     },
-    [initialPrompt, promptRef, summarize, setContextValue, setHasPrompt, toast],
+    [initialPrompt, promptRef, selectHandoffSource, setContextValue, setHasPrompt],
   );
 }
 

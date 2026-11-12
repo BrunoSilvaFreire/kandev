@@ -21,5 +21,8 @@
   "stepStartsNoAgent": "此任务的当前步骤不会启动代理。",
   "truncatedNotice": "还有更多历史问题可查看。",
   "loadMore": "加载更多历史记录",
-  "loadMoreError": "无法加载更多历史记录。请重试。"
+  "loadMoreError": "无法加载更多历史记录。请重试。",
+  "searchLoadedPlaceholder": "搜索已加载的历史记录",
+  "loadedPageScope": "搜索范围为当前已加载的历史记录。",
+  "noMatches": "没有符合搜索条件的已加载历史记录。"
 }

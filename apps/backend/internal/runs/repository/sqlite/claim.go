@@ -293,6 +293,12 @@ func (r *Repository) commitClaim(ctx context.Context, tx *sqlx.Tx, candidate *mo
 func (r *Repository) claimGateBlocks(
 	ctx context.Context, tx *sqlx.Tx, candidate *models.Run, limits ClaimSafetyLimits, budgetWindowStart time.Time,
 ) (bool, string) {
+	plainTaskProfile, err := r.isPlainTaskProfile(ctx, tx, candidate.AgentProfileID)
+	if err != nil {
+		shared.LaunchCheckFailedTotal.Add(shared.LaunchSafetyLabel("gate", gateAgentCeiling), 1)
+		r.recordGateOutcome(ctx, tx, candidate.WorkspaceID, gateAgentCeiling, false)
+		return true, gateAgentCeiling
+	}
 	if r.evalAgentCeilingGate(ctx, tx, candidate, limits) {
 		return true, gateAgentCeiling
 	}
@@ -301,6 +307,11 @@ func (r *Repository) claimGateBlocks(
 	}
 	if r.evalInstanceCeilingGate(ctx, tx, candidate, limits) {
 		return true, gateInstanceCeiling
+	}
+	if plainTaskProfile {
+		// Plain task profiles share the durable queue and its resource ceilings,
+		// but have no Office workspace budget to consume.
+		return false, ""
 	}
 
 	if candidate.HumanRooted {
@@ -317,6 +328,18 @@ func (r *Repository) claimGateBlocks(
 		return true, gateWorkspaceBudget
 	}
 	return false, ""
+}
+
+func (r *Repository) isPlainTaskProfile(ctx context.Context, tx *sqlx.Tx, profileID string) (bool, error) {
+	var workspaceID string
+	err := tx.QueryRowContext(ctx, tx.Rebind(`SELECT workspace_id FROM agent_profiles WHERE id = ? AND deleted_at IS NULL`), profileID).Scan(&workspaceID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return workspaceID == "", nil
 }
 
 // recordGateOutcome persists a gate's evaluation outcome for workspaceID

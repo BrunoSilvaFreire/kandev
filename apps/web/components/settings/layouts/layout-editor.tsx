@@ -56,6 +56,7 @@ export const placeholderComponents: Record<string, React.FunctionComponent<IDock
   usage: PlaceholderPanel,
   documents: PlaceholderPanel,
   "task-history": PlaceholderPanel,
+  "completion-requirements": PlaceholderPanel,
   todos: PlaceholderPanel,
 };
 

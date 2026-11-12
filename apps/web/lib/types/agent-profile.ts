@@ -33,6 +33,7 @@ export type MCPSelectionMode = "inherit" | "selected";
 
 export type DynamicErrorClass = "transient" | "hard";
 export type DynamicPolicyOutcome = "skip" | "stop";
+export type DynamicSelectionStrategy = "legacy_ranked" | "ordered" | "round_robin" | "weighted";
 
 export type DynamicRetryPolicy = {
   enabled: boolean;
@@ -67,6 +68,8 @@ export type DynamicAgentCandidate = {
   position: number;
   executionProfileId: AgentProfileId;
   enabled: boolean;
+  /** Omitted by older clients and normalized to 1 by the backend. */
+  baseWeight?: number;
   policies: DynamicAgentPolicy;
   /** Read compatibility for clients that still construct legacy drafts. */
   rules?: Record<string, string>;
@@ -74,6 +77,8 @@ export type DynamicAgentCandidate = {
 
 export type DynamicAgentProfile = {
   version: number;
+  /** Omission preserves the legacy ranked selection behavior. */
+  selectionStrategy?: DynamicSelectionStrategy;
   /**
    * Soft scheduling preferences matched against each candidate's concrete
    * profile tags. They never discover candidates and never override capacity or

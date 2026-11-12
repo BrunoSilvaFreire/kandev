@@ -16,5 +16,8 @@
   "errorDescription": "この workspace で失敗したタスクの読み込み中に問題発生。自動で再試行する。",
   "truncatedNotice": "最初の失敗タスクだけ表示中。続きは待機中。",
   "reasonKindQuota": "利用上限に達しました",
-  "reasonKindProviderUnavailable": "プロバイダーを利用できません"
+  "reasonKindProviderUnavailable": "プロバイダーを利用できません",
+  "searchLoadedPlaceholder": "読み込み済みの失敗タスクを検索",
+  "loadedPageScope": "現在読み込まれている失敗タスクが検索対象です。",
+  "noMatches": "検索に一致する読み込み済みの失敗タスクはありません。"
 }

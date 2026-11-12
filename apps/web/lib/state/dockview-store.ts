@@ -78,6 +78,7 @@ import {
   type OpenPanelOpts,
   type PreviewType,
   type ReviewPanelOptions,
+  type SidePanelOpts,
 } from "./dockview-panel-actions";
 import { buildExtraPanelActions } from "./dockview-extra-panel-actions";
 import { preserveChatScrollDuringLayout } from "./dockview-scroll-preserve";
@@ -276,11 +277,17 @@ type DockviewStore = {
   addUsagePanel: (opts?: { groupId?: string; quiet?: boolean; inCenter?: boolean }) => void;
   /** Open the metadata-only task document catalog panel. */
   addDocumentsPanel: (opts?: { groupId?: string; quiet?: boolean; inCenter?: boolean }) => void;
+  /** Open the task completion requirements (human-attested criteria) panel. */
+  addCompletionRequirementsPanel: (opts?: {
+    groupId?: string;
+    quiet?: boolean;
+    inCenter?: boolean;
+  }) => void;
   /** Open (or retarget) the Review singleton for a document key. */
   openDocumentReview: (documentKey: string) => void;
   /** Open (or retarget) the singleton Task History panel, optionally filtered
    *  to one destination step. */
-  openTaskHistory: (stepId?: string) => void;
+  openTaskHistory: (stepIdOrOptions?: string | (SidePanelOpts & { stepId?: string })) => void;
   addBackgroundWorkPanel: (opts?: {
     groupId?: string;
     quiet?: boolean;

@@ -28,6 +28,11 @@ type ListClarificationBundlesOptions struct {
 	// exactly this workspace_id (spec L7/L7a). Empty means unfiltered — it
 	// is never read as "workspace_id is empty" (L7a.4).
 	WorkspaceID string
+	// TaskID optionally narrows to bundles whose resolved task is exactly this
+	// task. Empty means unfiltered. Applied inside the query (not as a
+	// post-query filter) so a task's own bundles are never crowded out of the
+	// page by other tasks' bundles.
+	TaskID string
 	// CreatedSince optionally excludes bundles created before this instant
 	// (spec L8). Nil means unfiltered.
 	CreatedSince *time.Time

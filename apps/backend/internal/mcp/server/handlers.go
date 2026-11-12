@@ -25,32 +25,34 @@ var askQuestionKeepAliveInterval = 20 * time.Second
 // Argument-name constants used across the ask_user_question_kandev handler.
 // Pulled out so goconst stays happy and renames stay safe.
 const (
-	promptArg              = "prompt"
-	questionsArg           = "questions"
-	optionsArg             = "options"
-	allowCustomTextArg     = "allow_custom_text"
-	instructionsArg        = "instructions"
-	idArg                  = "id"
-	titleArg               = "title"
-	labelArg               = "label"
-	descriptionArg         = "description"
-	optionIDFieldName      = "option_id"
-	questionIDFieldKey     = "question_id"
-	answeredFieldKey       = "answered"
-	rejectedFieldKey       = "rejected"
-	documentArg            = "document"
-	messageArg             = "message"
-	autopilotArg           = "autopilot"
-	contextParagraphsArg   = "context_paragraphs"
-	approvalSubjectArg     = "subject"
-	approvalDocumentKeyArg = "document_key"
-	approvalSummaryArg     = "summary"
-	objType                = "object"
-	propsKey               = "properties"
-	reqKey                 = "required"
-	typeKey                = "type"
-	stringType             = "string"
-	agentProfileIDArg      = "agent_profile_id"
+	promptArg                 = "prompt"
+	questionsArg              = "questions"
+	optionsArg                = "options"
+	allowCustomTextArg        = "allow_custom_text"
+	instructionsArg           = "instructions"
+	idArg                     = "id"
+	titleArg                  = "title"
+	labelArg                  = "label"
+	descriptionArg            = "description"
+	optionIDFieldName         = "option_id"
+	questionIDFieldKey        = "question_id"
+	answeredFieldKey          = "answered"
+	rejectedFieldKey          = "rejected"
+	documentArg               = "document"
+	messageArg                = "message"
+	autopilotArg              = "autopilot"
+	contextParagraphsArg      = "context_paragraphs"
+	approvalSubjectArg        = "subject"
+	approvalDocumentKeyArg    = "document_key"
+	approvalSummaryArg        = "summary"
+	approvalCriterionIDArg    = "criterion_id"
+	approvalCriteriaChangeArg = "criteria_change"
+	objType                   = "object"
+	propsKey                  = "properties"
+	reqKey                    = "required"
+	typeKey                   = "type"
+	stringType                = "string"
+	agentProfileIDArg         = "agent_profile_id"
 )
 
 func moveTaskEntryOptionsToolOption() mcp.ToolOption {
@@ -168,8 +170,122 @@ func (s *Server) listTasksHandler() server.ToolHandlerFunc {
 		if err := s.backend.RequestPayload(ctx, ws.ActionMCPListTasks, payload, &result); err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
+		// Optional client-side narrowing after the workspace read. The full
+		// workflow list is already scoped to the caller, so filtering it here
+		// adds no visibility; it is a convenience for board sweeps.
+		filterTaskListResult(result, req.GetString("state", ""), req.GetString("workflow_step_id", ""), req.GetString("query", ""))
 		data, _ := json.MarshalIndent(result, "", "  ")
 		return mcp.NewToolResultText(string(data)), nil
+	}
+}
+
+// filterTaskListResult narrows a list_tasks_kandev result in place by the
+// optional state and workflow_step_id filters. An empty filter matches every
+// task; the total is recomputed so callers can detect that a filter applied.
+func filterTaskListResult(result map[string]interface{}, state, workflowStepID, query string) {
+	if state == "" && workflowStepID == "" && query == "" {
+		return
+	}
+	raw, ok := result["tasks"].([]interface{})
+	if !ok {
+		return
+	}
+	filtered := make([]interface{}, 0, len(raw))
+	for _, entry := range raw {
+		task, ok := entry.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if state != "" && asString(task["state"]) != state {
+			continue
+		}
+		if workflowStepID != "" && asString(task["workflow_step_id"]) != workflowStepID {
+			continue
+		}
+		if query != "" && !taskMatchesQuery(task, query) {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	result["tasks"] = filtered
+	result["total"] = len(filtered)
+}
+
+// taskMatchesQuery reports whether the task's title, description, identifier,
+// or ID contains the lowercase needle. The list payload is already scoped to
+// the caller, so this is a convenience filter, not an authorization boundary.
+func taskMatchesQuery(task map[string]interface{}, needle string) bool {
+	needle = strings.ToLower(strings.TrimSpace(needle))
+	for _, field := range []string{"title", "description", "identifier", "id"} {
+		if strings.Contains(strings.ToLower(asString(task[field])), needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func asString(value interface{}) string {
+	text, _ := value.(string)
+	return text
+}
+
+func (s *Server) listTaskTransitionsHandler() server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		taskID, err := req.RequireString("task_id")
+		if err != nil {
+			return mcp.NewToolResultError("task_id is required"), nil
+		}
+		payload := map[string]string{"task_id": taskID}
+		var result map[string]interface{}
+		if err := s.backend.RequestPayload(ctx, ws.ActionMCPListTaskTransitions, payload, &result); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		data, _ := json.MarshalIndent(result, "", "  ")
+		return mcp.NewToolResultText(string(data)), nil
+	}
+}
+
+func (s *Server) bulkTaskOperationHandler() server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		operation, err := req.RequireString("operation")
+		if err != nil {
+			return mcp.NewToolResultError("operation is required"), nil
+		}
+		taskIDs := stringArrayArg(req, "task_ids")
+		if len(taskIDs) == 0 {
+			return mcp.NewToolResultError("task_ids must contain at least one task"), nil
+		}
+		payload := map[string]interface{}{
+			"operation":         operation,
+			"task_ids":          taskIDs,
+			"sender_task_id":    s.taskID,
+			"sender_session_id": s.sessionID,
+		}
+		if s.taskID != "" {
+			payload[mcpKeyCallerTaskID] = s.taskID
+		}
+		if value := req.GetString("workflow_id", ""); value != "" {
+			payload["workflow_id"] = value
+		}
+		if value := req.GetString("workflow_step_id", ""); value != "" {
+			payload["workflow_step_id"] = value
+		}
+		if value := req.GetString("transition", ""); value != "" {
+			payload["transition"] = value
+		}
+		if value := req.GetString("prompt", ""); value != "" {
+			payload["prompt"] = value
+		}
+		if args := req.GetArguments(); args["position"] != nil {
+			payload["position"] = args["position"]
+		}
+		if args := req.GetArguments(); args["entry_options"] != nil {
+			payload["entry_options"] = args["entry_options"]
+		}
+		if args := req.GetArguments(); args["dry_run"] != nil {
+			payload["dry_run"] = args["dry_run"]
+		}
+		return s.forwardToBackend(ctx, ws.ActionMCPBulkTaskOperation, payload)
 	}
 }
 
@@ -700,6 +816,31 @@ func (s *Server) stopTaskHandler() server.ToolHandlerFunc {
 	}
 }
 
+func (s *Server) cancelStepWorkerHandler() server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		taskID, err := req.RequireString(mcpKeyTaskID)
+		if err != nil {
+			return mcp.NewToolResultError("task_id is required"), nil
+		}
+		workerSessionID, err := req.RequireString("worker_session_id")
+		if err != nil {
+			return mcp.NewToolResultError("worker_session_id is required"), nil
+		}
+		payload := map[string]interface{}{
+			mcpKeyTaskID:        taskID,
+			"worker_session_id": workerSessionID,
+			"sender_task_id":    s.taskID,
+			"sender_session_id": s.sessionID,
+		}
+		var result map[string]interface{}
+		if err := s.backend.RequestPayload(ctx, ws.ActionMCPCancelStepWorker, payload, &result); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		data, _ := json.MarshalIndent(result, "", "  ")
+		return mcp.NewToolResultText(string(data)), nil
+	}
+}
+
 // spawnSessionHandler spawns an additional agent session on an existing task.
 // task_id defaults to the server's own task; sender identity is injected so
 // the spawned session can identify and reply to its spawner.
@@ -914,9 +1055,11 @@ func (s *Server) requestApprovalHandler() server.ToolHandlerFunc {
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		subject := req.GetString(approvalSubjectArg, "")
 		documentKey := req.GetString(approvalDocumentKeyArg, "")
+		criterionID := req.GetString(approvalCriterionIDArg, "")
+		criteriaChange := req.GetArguments()[approvalCriteriaChangeArg]
 		title := req.GetString(titleArg, "")
 		summary := req.GetString(approvalSummaryArg, "")
-		if errResult := validateApprovalRequestArgs(subject, documentKey, title, summary); errResult != nil {
+		if errResult := validateApprovalRequestArgs(subject, documentKey, criterionID, title, summary); errResult != nil {
 			return errResult, nil
 		}
 
@@ -928,8 +1071,22 @@ func (s *Server) requestApprovalHandler() server.ToolHandlerFunc {
 			"approval": &clarificationprotocol.ApprovalMeta{
 				Subject:     subject,
 				DocumentKey: documentKey,
+				CriterionID: criterionID,
 				Title:       title,
 			},
+		}
+		if subject == clarificationprotocol.ApprovalSubjectTaskCompletionCriteriaChange {
+			if criteriaChange == nil {
+				return mcp.NewToolResultError("criteria_change is required for task_completion_criteria_change"), nil
+			}
+			change := decodeCriteriaChange(criteriaChange)
+			if change == nil {
+				return mcp.NewToolResultError("criteria_change must include expected_revision, plan_revision_id, and criteria"), nil
+			}
+			if err := s.prepareCriteriaChangeApproval(ctx, change, summary); err != nil {
+				return mcp.NewToolResultError(err.Error()), nil
+			}
+			payload["approval"].(*clarificationprotocol.ApprovalMeta).CriteriaChange = change
 		}
 
 		result, errResult := s.requestClarification(ctx, req, payload)
@@ -940,17 +1097,78 @@ func (s *Server) requestApprovalHandler() server.ToolHandlerFunc {
 	}
 }
 
+func (s *Server) prepareCriteriaChangeApproval(ctx context.Context, change *clarificationprotocol.TaskCompletionCriteriaChangeApproval, rationale string) error {
+	if s.taskID == "" {
+		return fmt.Errorf("criteria change approval requires an active task")
+	}
+	var gate map[string]interface{}
+	if err := s.backend.RequestPayload(ctx, ws.ActionMCPGetTaskCompletionGate, map[string]string{"task_id": s.taskID}, &gate); err != nil {
+		return fmt.Errorf("read current completion gate: %w", err)
+	}
+	currentRevision, ok := gate["revision"].(float64)
+	if !ok || int64(currentRevision) != change.ExpectedRevision {
+		return fmt.Errorf("completion gate changed; read the current gate and submit a new approval request")
+	}
+	var plan map[string]interface{}
+	if err := s.backend.RequestPayload(ctx, ws.ActionMCPGetTaskPlan, map[string]string{"task_id": s.taskID}, &plan); err != nil {
+		return fmt.Errorf("read current task plan: %w", err)
+	}
+	writeVersion, _ := plan["version"].(string)
+	if writeVersion == "" {
+		return fmt.Errorf("task plan changed; read the current approved plan and submit a new approval request")
+	}
+	currentPlanVersion, _ := gate["current_plan_write_version"].(string)
+	if currentPlanVersion != "" && currentPlanVersion != writeVersion {
+		return fmt.Errorf("completion gate does not match the current plan head")
+	}
+	change.PlanWriteVersion = writeVersion
+	criteriaValue, ok := gate["criteria"]
+	if !ok {
+		return fmt.Errorf("current completion gate omitted its criteria")
+	}
+	encoded, err := json.Marshal(criteriaValue)
+	if err != nil {
+		return fmt.Errorf("read current completion criteria: %w", err)
+	}
+	var current []struct {
+		ID              string `json:"id"`
+		Description     string `json:"description"`
+		EvidenceSubject struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"evidence_subject"`
+	}
+	if err := json.Unmarshal(encoded, &current); err != nil {
+		return fmt.Errorf("decode current completion criteria: %w", err)
+	}
+	if len(current) == 0 {
+		return fmt.Errorf("there is no current completion criteria set to replace")
+	}
+	change.OldCriteria = make([]clarificationprotocol.CompletionCriterion, len(current))
+	for i, criterion := range current {
+		change.OldCriteria[i] = clarificationprotocol.CompletionCriterion{ID: criterion.ID, Description: criterion.Description,
+			EvidenceSubject: clarificationprotocol.CompletionEvidenceSubject{Kind: criterion.EvidenceSubject.Kind, ID: criterion.EvidenceSubject.ID}}
+	}
+	change.Rationale = strings.TrimSpace(rationale)
+	return nil
+}
+
 const approvalTitleRuneCap = 60
 
-func validateApprovalRequestArgs(subject, documentKey, title, summary string) *mcp.CallToolResult {
+func validateApprovalRequestArgs(subject, documentKey, criterionID, title, summary string) *mcp.CallToolResult {
 	switch subject {
 	case clarificationprotocol.ApprovalSubjectTaskPlan:
 	case clarificationprotocol.ApprovalSubjectDocument:
 		if strings.TrimSpace(documentKey) == "" {
 			return mcp.NewToolResultError("document_key is required when subject is \"document\"")
 		}
+	case clarificationprotocol.ApprovalSubjectTaskCompletionCriterion:
+		if strings.TrimSpace(criterionID) == "" {
+			return mcp.NewToolResultError("criterion_id is required when subject is \"task_completion_criterion\"")
+		}
+	case clarificationprotocol.ApprovalSubjectTaskCompletionCriteriaChange:
 	default:
-		return mcp.NewToolResultError("subject must be \"task_plan\" or \"document\"")
+		return mcp.NewToolResultError("subject must be task_plan, document, task_completion_criterion, or task_completion_criteria_change")
 	}
 	if strings.TrimSpace(title) == "" {
 		return mcp.NewToolResultError("title is required")
@@ -962,6 +1180,18 @@ func validateApprovalRequestArgs(subject, documentKey, title, summary string) *m
 		return mcp.NewToolResultError("summary is required")
 	}
 	return nil
+}
+
+func decodeCriteriaChange(value interface{}) *clarificationprotocol.TaskCompletionCriteriaChangeApproval {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil
+	}
+	var change clarificationprotocol.TaskCompletionCriteriaChangeApproval
+	if json.Unmarshal(data, &change) != nil {
+		return nil
+	}
+	return &change
 }
 
 // extractApprovalOutcome shapes the resolver-filled approval outcome into the

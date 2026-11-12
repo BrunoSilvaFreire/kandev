@@ -190,6 +190,7 @@ type ExecutePromptResponse struct {
 	ResponseTokens int    `json:"response_tokens,omitempty"`
 	DurationMs     int    `json:"duration_ms,omitempty"`
 	Error          string `json:"error,omitempty"`
+	ErrorCode      string `json:"error_code,omitempty"`
 }
 
 // ModelInfoDTO represents a model for API responses.

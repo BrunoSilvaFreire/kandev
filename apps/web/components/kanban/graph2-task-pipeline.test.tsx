@@ -180,6 +180,21 @@ describe("Graph2TaskPipeline — no reorder surface (AC.38)", () => {
   });
 });
 
+describe("Graph2TaskPipeline — middle click", () => {
+  it("opens the task page in a new tab", () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    renderPipeline(makeTask("step-2"), STEPS);
+
+    fireEvent(
+      screen.getByTestId("pipeline-task-task-1"),
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    );
+
+    expect(open).toHaveBeenCalledWith("/t/task-1", "_blank", "noopener,noreferrer");
+    open.mockRestore();
+  });
+});
+
 describe("Graph2TaskPipeline — actions cluster stays reachable off-screen (defect 2)", () => {
   it("keeps the actions menu trigger outside the horizontally-scrollable step run region", () => {
     renderPipeline(makeTask("step-2"), STEPS);

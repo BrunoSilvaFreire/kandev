@@ -3,11 +3,11 @@ package handlers
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -233,6 +233,7 @@ func (h *Handlers) httpExecutePrompt(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, dto.ExecutePromptResponse{Error: "failed to create call record"})
 		return
 	}
+	h.logger.Info("utility prompt started", zap.String("call_id", callID), zap.String("utility_agent_id", req.UtilityAgentID), zap.String("agent_profile_id", prepared.AgentProfileID), zap.String("model", prepared.Model), zap.Int("attempt", 1))
 
 	w := newPromptResponder(c, acceptsNDJSON(c))
 	if sessionless {
@@ -304,6 +305,7 @@ func (h *Handlers) executeSessionPrompt(
 	prepared *service.PromptRequest,
 	callID string,
 ) {
+	startedAt := time.Now()
 	if w.stream {
 		ctx = agentctlutil.WithProgressReporter(ctx, func(p agentctlutil.PromptProgress) {
 			w.progressFrame(p)
@@ -317,6 +319,14 @@ func (h *Handlers) executeSessionPrompt(
 		profileExecutor, ok := h.executor.(profileInferenceExecutor)
 		if !ok {
 			_ = h.controller.FailCall(ctx, callID, "profile-aware inference executor is unavailable", 0)
+			h.logger.Error("utility prompt failed",
+				zap.String("call_id", callID),
+				zap.String("phase", "preflight"),
+				zap.Int("attempt", 1),
+				zap.String("outcome", "failure"),
+				zap.Int64("duration_ms", time.Since(startedAt).Milliseconds()),
+				zap.String("failure_code", "execution_unavailable"),
+			)
 			w.finish(http.StatusServiceUnavailable, dto.ExecutePromptResponse{CallID: callID, Error: "profile-aware inference executor is unavailable"})
 			return
 		}
@@ -325,25 +335,43 @@ func (h *Handlers) executeSessionPrompt(
 		resp, err = h.executor.ExecuteInferencePrompt(ctx, req.SessionID, prepared.AgentCLI, prepared.Model, prepared.ResolvedPrompt)
 	}
 	if err != nil {
-		h.logger.Error("failed to execute prompt", zap.Error(err), zap.String("call_id", callID))
-		_ = h.controller.FailCall(ctx, callID, err.Error(), 0)
+		duration := time.Since(startedAt).Milliseconds()
+		h.logger.Error("failed to execute prompt",
+			zap.String("call_id", callID),
+			zap.String("phase", "prompt_send"),
+			zap.Int("attempt", 1),
+			zap.String("outcome", "failure"),
+			zap.String("failure_code", "execution_failed"),
+			zap.Int64("duration_ms", duration),
+		)
+		_ = h.controller.FailCall(ctx, callID, "utility prompt execution failed", 0)
 		w.finish(http.StatusInternalServerError, dto.ExecutePromptResponse{
 			CallID: callID,
-			Error:  "failed to execute prompt: " + err.Error(),
+			Error:  "The utility agent could not complete the request. Check its configuration and try again.", ErrorCode: "execution_failed",
 		})
 		return
 	}
 	if resp == nil {
 		const message = "utility executor returned no response"
+		duration := time.Since(startedAt).Milliseconds()
+		h.logger.Error("utility prompt failed",
+			zap.String("call_id", callID),
+			zap.String("phase", "response"),
+			zap.Int("attempt", 1),
+			zap.String("outcome", "failure"),
+			zap.String("failure_code", "execution_failed"),
+			zap.Int64("duration_ms", duration),
+		)
 		_ = h.controller.FailCall(ctx, callID, message, 0)
 		w.finish(http.StatusInternalServerError, dto.ExecutePromptResponse{CallID: callID, Error: message})
 		return
 	}
 	if !resp.Success {
-		_ = h.controller.FailCall(ctx, callID, resp.Error, resp.DurationMs)
+		h.logger.Warn("utility prompt failed", zap.String("call_id", callID), zap.String("phase", "response"), zap.String("utility_agent_id", req.UtilityAgentID), zap.String("agent_profile_id", prepared.AgentProfileID), zap.String("model", prepared.Model), zap.Int("attempt", 1), zap.Int("duration_ms", resp.DurationMs), zap.String("failure_code", "execution_failed"), zap.String("outcome", "failure"))
+		_ = h.controller.FailCall(ctx, callID, "utility prompt execution failed", resp.DurationMs)
 		w.finish(http.StatusOK, dto.ExecutePromptResponse{
-			CallID:     callID,
-			Error:      resp.Error,
+			CallID: callID,
+			Error:  "The utility agent could not complete the request. Check its configuration and try again.", ErrorCode: "execution_failed",
 			DurationMs: resp.DurationMs,
 		})
 		return
@@ -351,6 +379,7 @@ func (h *Handlers) executeSessionPrompt(
 	if err := h.controller.CompleteCall(ctx, callID, resp.Response, resp.PromptTokens, resp.ResponseTokens, resp.DurationMs); err != nil {
 		h.logger.Warn("failed to update call record", zap.Error(err), zap.String("call_id", callID))
 	}
+	h.logger.Info("utility prompt completed", zap.String("call_id", callID), zap.String("phase", "response"), zap.String("utility_agent_id", req.UtilityAgentID), zap.String("agent_profile_id", prepared.AgentProfileID), zap.String("model", prepared.Model), zap.Int("attempt", 1), zap.Int64("duration_ms", time.Since(startedAt).Milliseconds()), zap.String("outcome", "success"))
 	w.finish(http.StatusOK, dto.ExecutePromptResponse{
 		Success:        true,
 		CallID:         callID,
@@ -379,8 +408,9 @@ func (h *Handlers) executeSessionless(
 	result, status, err := h.executeSessionlessPrepared(ctx, prepared, callID)
 	if err != nil {
 		w.finish(status, dto.ExecutePromptResponse{
-			CallID: callID,
-			Error:  err.Error(),
+			CallID:    callID,
+			Error:     err.Error(),
+			ErrorCode: "execution_failed",
 		})
 		return
 	}
@@ -401,8 +431,10 @@ func (h *Handlers) executeSessionlessPrepared(
 	prepared *service.PromptRequest,
 	callID string,
 ) (*hostutility.PromptResult, int, error) {
+	startedAt := time.Now()
 	if h.hostExecutor == nil {
 		_ = h.controller.FailCall(ctx, callID, "host utility not configured", 0)
+		h.logSessionlessOutcome(callID, "preflight", "failure", "execution_unavailable", startedAt)
 		return nil, http.StatusServiceUnavailable, errors.New("host utility not configured; session_id is required")
 	}
 	var result *hostutility.PromptResult
@@ -411,6 +443,7 @@ func (h *Handlers) executeSessionlessPrepared(
 		profileExecutor, ok := h.hostExecutor.(profileHostUtilityExecutor)
 		if !ok {
 			_ = h.controller.FailCall(ctx, callID, "profile-aware host utility executor is unavailable", 0)
+			h.logSessionlessOutcome(callID, "preflight", "failure", "execution_unavailable", startedAt)
 			return nil, http.StatusServiceUnavailable, errors.New("profile-aware host utility executor is unavailable")
 		}
 		result, err = h.executeSessionlessProfilePrompt(ctx, profileExecutor, prepared, callID)
@@ -418,19 +451,39 @@ func (h *Handlers) executeSessionlessPrepared(
 		result, err = h.hostExecutor.ExecutePrompt(ctx, prepared.AgentCLI, prepared.Model, "", prepared.ResolvedPrompt)
 	}
 	if err != nil {
-		h.logger.Error("failed to execute sessionless prompt", zap.Error(err), zap.String("call_id", callID))
-		_ = h.controller.FailCall(ctx, callID, err.Error(), 0)
-		return nil, http.StatusInternalServerError, fmt.Errorf("failed to execute prompt: %w", err)
+		h.logSessionlessOutcome(callID, "prompt_send", "failure", "execution_failed", startedAt)
+		_ = h.controller.FailCall(ctx, callID, "utility prompt execution failed", 0)
+		return nil, http.StatusInternalServerError, errors.New("The utility agent could not complete the request. Check its configuration and try again.")
 	}
 	if result == nil {
 		const message = "host utility returned no response"
 		_ = h.controller.FailCall(ctx, callID, message, 0)
+		h.logSessionlessOutcome(callID, "response", "failure", "execution_failed", startedAt)
 		return nil, http.StatusInternalServerError, errors.New(message)
 	}
 	if err := h.controller.CompleteCall(ctx, callID, result.Response, result.PromptTokens, result.ResponseTokens, result.DurationMs); err != nil {
 		h.logger.Warn("failed to update call record", zap.Error(err), zap.String("call_id", callID))
 	}
+	h.logSessionlessOutcome(callID, "response", "success", "", startedAt)
 	return result, http.StatusOK, nil
+}
+
+func (h *Handlers) logSessionlessOutcome(callID, phase, outcome, failureCode string, startedAt time.Time) {
+	fields := []zap.Field{
+		zap.String("call_id", callID),
+		zap.String("phase", phase),
+		zap.Int("attempt", 1),
+		zap.String("outcome", outcome),
+		zap.Int64("duration_ms", time.Since(startedAt).Milliseconds()),
+	}
+	if failureCode != "" {
+		fields = append(fields, zap.String("failure_code", failureCode))
+	}
+	if outcome == "success" {
+		h.logger.Info("sessionless utility prompt completed", fields...)
+		return
+	}
+	h.logger.Error("sessionless utility prompt failed", fields...)
 }
 
 func utilityFailure(storedErr error, response string, providerID string) *routingerr.Error {

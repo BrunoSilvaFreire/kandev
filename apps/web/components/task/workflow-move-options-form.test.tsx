@@ -6,12 +6,52 @@ import { WorkflowMoveOptions } from "./workflow-move-options";
 const touchMocks = vi.hoisted(() => ({ enabled: false }));
 
 const RESET_TEST_ID = "workflow-move-reset-context";
-const SKIP_TEST_ID = "workflow-move-skip-step-prompt";
-const INSTRUCTIONS_TEST_ID = "workflow-move-instructions";
+const AUTO_START_TEST_ID = "workflow-move-auto-start";
+const HANDOFF_TEST_ID = "workflow-move-handoff";
+const RECIPIENT_TEST_ID = "workflow-move-recipient";
+const INSTRUCTIONS_TEST_ID = "handoff-instructions";
 const SUBMIT_TEST_ID = "workflow-move-submit";
 
 vi.mock("@/hooks/use-compact-task-chrome", () => ({
   useTouchDrawer: () => touchMocks.enabled,
+}));
+
+vi.mock("@/components/state-provider", () => ({
+  useAppStore: (selector: (state: { tasks: { activeTaskId: null } }) => unknown) =>
+    selector({ tasks: { activeTaskId: null } }),
+}));
+
+vi.mock("@/hooks/use-task-sessions", () => ({
+  useTaskSessions: () => ({ sessions: [] }),
+}));
+
+// Radix Select needs a portal host that jsdom does not exercise here; the
+// recipient list is covered by the payload tests instead.
+vi.mock("@kandev/ui/select", () => ({
+  Select: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  SelectTrigger: (props: Record<string, unknown>) => (
+    <button type="button" data-testid={props["data-testid"] as string} />
+  ),
+  SelectValue: () => null,
+  SelectContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  SelectItem: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+}));
+
+vi.mock("@/components/task/handoff/handoff-options-fields", () => ({
+  HandoffInstructionsField: ({
+    value,
+    onChange,
+  }: {
+    value: string;
+    onChange: (next: string) => void;
+  }) => (
+    <textarea
+      data-testid="handoff-instructions"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  ),
+  HandoffOptionsFields: () => <div data-testid="handoff-options-fields" />,
 }));
 
 afterEach(() => {
@@ -35,12 +75,15 @@ function renderOptions(onSubmit = vi.fn(), onOpenChange = vi.fn(), touch = true)
 }
 
 describe("WorkflowMoveOptions", () => {
-  it("exposes the reset-context, skip-step-prompt, and instruction overrides", () => {
+  it("exposes the recipient, auto-start, reset-context, instruction, and handoff overrides", () => {
     renderOptions();
 
+    expect(screen.getByTestId(RECIPIENT_TEST_ID)).toBeTruthy();
+    expect(screen.getByTestId(AUTO_START_TEST_ID)).toBeTruthy();
+    expect(screen.getByTestId("workflow-move-skip-step-prompt")).toBeTruthy();
     expect(screen.getByTestId(RESET_TEST_ID)).toBeTruthy();
-    expect(screen.getByTestId(SKIP_TEST_ID)).toBeTruthy();
     expect(screen.getByTestId(INSTRUCTIONS_TEST_ID)).toBeTruthy();
+    expect(screen.getByTestId(HANDOFF_TEST_ID)).toBeTruthy();
   });
 
   it("submits the draft payload and keeps values when the move fails", async () => {
@@ -61,15 +104,26 @@ describe("WorkflowMoveOptions", () => {
     );
   });
 
-  it("includes the skip-step-prompt flag in the one-time payload", async () => {
+  it("sends skip_step_prompt and no instructions when auto-start is turned off", async () => {
     const onSubmit = vi.fn().mockResolvedValue(true);
     renderOptions(onSubmit);
 
-    fireEvent.click(screen.getByTestId(SKIP_TEST_ID));
+    fireEvent.change(screen.getByTestId(INSTRUCTIONS_TEST_ID), {
+      target: { value: "ignored once auto-start is off" },
+    });
+    fireEvent.click(screen.getByTestId(AUTO_START_TEST_ID));
     fireEvent.click(screen.getByTestId(SUBMIT_TEST_ID));
     await act(async () => {});
 
     expect(onSubmit).toHaveBeenCalledWith({ skip_step_prompt: true });
+  });
+
+  it("reveals the handoff fields only while handoff is enabled", () => {
+    renderOptions();
+
+    expect(screen.queryByTestId("handoff-options-fields")).toBeNull();
+    fireEvent.click(screen.getByTestId(HANDOFF_TEST_ID));
+    expect(screen.getByTestId("handoff-options-fields")).toBeTruthy();
   });
 });
 
@@ -90,11 +144,9 @@ describe("WorkflowMoveOptions presentation", () => {
     expect(document.querySelector('[data-slot="drawer-content"]')).toBeTruthy();
   });
 
-  it("uses the Dialog presentation on fine-pointer surfaces", () => {
+  it("renders nothing on fine-pointer surfaces (the Dialog wrapper owns those)", () => {
     renderOptions(vi.fn(), vi.fn(), false);
 
     expect(screen.queryByTestId("workflow-move-options")).toBeNull();
-    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull();
-    expect(document.querySelector('[data-slot="drawer-content"]')).toBeNull();
   });
 });

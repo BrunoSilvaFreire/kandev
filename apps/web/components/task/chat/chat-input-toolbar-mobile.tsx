@@ -13,6 +13,7 @@ import { ChatInputPluginActions } from "./chat-input-plugin-actions";
 import { ContextPopover } from "./context-popover";
 import { ImplementPlanButton } from "./implement-plan-button";
 import { ResetContextButton } from "./reset-context-button";
+import { ResumeHandoffControl } from "./resume-handoff-control";
 import { AttachFilesButton, PlanToggleButton, SubmitButton } from "./chat-input-toolbar-primitives";
 import { McpIndicator } from "./mcp-explorer/mcp-indicator";
 import type { ContextFile } from "@/lib/state/context-files-store";
@@ -57,6 +58,7 @@ type MobileToolbarProps = {
   submitShortcut: (typeof SHORTCUTS)[keyof typeof SHORTCUTS];
   composerCapability?: PluginComposerCapability;
   composerSurface?: "task-chat" | "quick-chat";
+  onHandoffNotSent?: (prompt: string) => void;
   presentation?: "desktop" | "mobile";
 };
 
@@ -144,6 +146,37 @@ function MobileDefaultLeftActions(props: MobileToolbarProps) {
   );
 }
 
+function MobileSessionRoutingControls(props: MobileLeftActionsProps) {
+  if (props.hideAgentControls || !props.sessionId) return null;
+  return (
+    <>
+      {!props.isAgentBusy && (
+        <div
+          key="reset-context"
+          data-testid="toolbar-item-reset-context"
+          className={props.resetConfirmationOpen ? "w-full min-w-0" : undefined}
+        >
+          <ResetContextButton
+            sessionId={props.sessionId}
+            presentation="mobile"
+            onConfirmationOpenChange={props.onResetConfirmationOpenChange}
+          />
+        </div>
+      )}
+      {!props.resetConfirmationOpen && (
+        <div key="resume-handoff" data-testid="toolbar-item-resume-handoff">
+          <ResumeHandoffControl
+            taskId={props.taskId}
+            sessionId={props.sessionId}
+            onHandoffNotSent={props.onHandoffNotSent}
+            presentation="mobile"
+          />
+        </div>
+      )}
+    </>
+  );
+}
+
 function MobileLeftActions(props: MobileLeftActionsProps) {
   return (
     <div className="relative min-w-0 flex-1">
@@ -163,19 +196,7 @@ function MobileLeftActions(props: MobileLeftActionsProps) {
           }
         >
           {!props.resetConfirmationOpen ? <MobileDefaultLeftActions {...props} /> : null}
-          {!props.hideAgentControls && props.sessionId && !props.isAgentBusy && (
-            <div
-              key="reset-context"
-              data-testid="toolbar-item-reset-context"
-              className={props.resetConfirmationOpen ? "w-full min-w-0" : undefined}
-            >
-              <ResetContextButton
-                sessionId={props.sessionId}
-                presentation="mobile"
-                onConfirmationOpenChange={props.onResetConfirmationOpenChange}
-              />
-            </div>
-          )}
+          <MobileSessionRoutingControls {...props} />
           {!props.resetConfirmationOpen && !props.hideAgentControls && !props.isAgentBusy && (
             <div data-testid="toolbar-item-enhance">
               <EnhancePromptButton

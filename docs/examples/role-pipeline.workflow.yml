@@ -24,7 +24,7 @@ workflows:
           different investigation, use the next free key ("spike-2", "spike-3", ...) instead of overwriting it.
           If this entry carries a SPIKE EXPLORATION REQUEST from the Architect, answer exactly those questions, cite file:line evidence, and save the findings as the next free spike document (do not overwrite earlier reports).
           Do NOT create or update the task plan: the implementation plan is owned by the Architect step.
-          Then call step_complete_kandev.
+          Then call step_complete_kandev. You are the coordinator of this Spike step visit; if the signal is rejected with a coordinator-authority error, keep the spike document saved and end the turn without retrying, so the Architect can resume the step.
         events:
           on_enter:
             - type: auto_start_agent
@@ -100,18 +100,119 @@ workflows:
           human approval instead.
 
           DESIGN AND PLAN ARTIFACTS (two documents with different jobs; never repeat one in the other):
-          - The technical design is a repository-grounded contract. State the current architecture as you verified it in the code,
-            the proposed responsibility boundaries, the data, API and state changes, failure and recovery behavior, migration,
-            security and concurrency where they apply, representative shapes, the alternatives you rejected and why, and the
-            decisions still open. Scale each part to its real risk. Leave out increment tables, command checklists and delivery
-            order. Keep the repository file and the "technical-design" task document byte-identical.
-          - The plan is the delivery order. Name the ordered increments, their dependencies, the exact verification commands, the
-            stop/rollback gates and the completion criteria, and link the design by repository path and document key. Do not
-            restate contract prose from the design.
+          - The technical design is a repository-grounded contract sized for the implementer. State the current architecture as you
+            verified it in the code, the proposed responsibility boundaries, the data, API and state changes, failure and recovery
+            behavior, migration, security and concurrency where they apply, the reference shapes below, the alternatives you
+            rejected and why, and the decisions still open. Scale each part to its real risk. Leave out increment tables, command
+            checklists and delivery order. Keep the repository file and the "technical-design" task document byte-identical.
+          - The plan is the delivery order and the human review surface. Open it with the review surface below, then name the
+            ordered increments, their dependencies, the exact verification commands, the stop/rollback gates and the completion
+            criteria, and link the design by repository path and document key. The plan's acceptance examples are black-box
+            behavior; never restate the design's white-box contract prose.
           PREFLIGHT BEFORE THE FIRST HANDOFF: for each increment, check its owning specification, the code that reads and writes
           the data it touches, its migration and transaction boundaries, and that its verification commands can run. Resolve what
           you find in the design or plan and record a compact checklist in the handoff document. Do not hand over a gap you could
           have closed, and never invent evidence.
+
+          REVIEW SURFACE (two readers, two jobs; never blur them):
+          The plan is read by a human technical product manager, not the implementer. They approve intent, scope and observable
+          behavior. They will not read the design, and if they have to, the plan has failed. The design is read by the
+          implementer and may be as long as the risk requires. Split by kind, not by topic: the plan shows BLACK-BOX behavior
+          (what a caller or user observes); the design shows WHITE-BOX shapes (what the implementer writes). Neither restates
+          the other.
+
+          THE PLAN OPENS WITH THESE FIVE SECTIONS, IN THIS ORDER, BEFORE ANY INCREMENT TABLE. Everything here must be readable
+          in five minutes; if it is not, cut it until it is.
+          1) REVIEWER'S BRIEF (max 12 lines): the one decision you are asking for; what ships; what changes for users; what you
+             are explicitly NOT doing; the single biggest thing that could go wrong and the rollback.
+          2) BEHAVIOR DELTA: a before/after table, one row per observable behavior that changes. Name the caller or the user,
+             never the module. "unchanged" is a valid and informative cell.
+          3) ACCEPTANCE EXAMPLES: numbered A1, A2, ... in the real shape of the interface. Every capability you add needs at
+             least one DENIED or FAILED example directly beside its allowed one, with the exact response. Real field names, real
+             IDs, real status codes, real error bodies, real exit codes. No foo/bar/TODO/placeholder values: fill a schema
+             example with plausible data, because a placeholder is not reviewable. Each example is a claim the implementer can
+             be held to.
+          4) DECISIONS AND ASSUMPTIONS TAKEN ON THE HUMAN'S BEHALF: numbered D1, D2, ... with the default you chose and the cost
+             of reversing it. An empty list claims this task had no ambiguity; justify that claim or fill the list. This is the
+             highest-value part of the review.
+          5) OUT OF SCOPE: what a reasonable reader might expect and will not get.
+
+          BY TASK TYPE, the acceptance examples must be:
+          - API / backend: the full request (method, path, headers, body) and full response (status, body) per case, as a fenced
+            block or curl. Always include the auth failure, the permission failure and the validation failure.
+          - Data / schema / migration: the DDL, the same record before and after, and what happens to existing rows.
+          - UI: an annotated layout sketch plus the state matrix (loading / empty / error / success / no permission) and what the
+            user can now do that they could not before.
+          - CLI / tooling: exact invocation, stdout, exit code.
+          - Library / SDK: a usage snippet written the way a consumer would write it, plus the signature.
+          - Workflow / infra / config: the flow as a numbered call sequence or a mermaid diagram, plus dry-run output.
+          - Bugfix: the input, the failing output before, and the same input's output after.
+          - Refactor: proof that nothing observable changes; the public-shape diff and identical test output.
+          - When behavior is genuinely not expressible as request/response, give a numbered walkthrough of the primary flow and
+            one failure flow instead.
+          DIAGRAMS: at most two, only for the flow that carries a decision. A numbered call sequence is acceptable and often
+          clearer than mermaid. Do not draw decoration.
+
+          SCALE: for a task touching one file with no API contract, persistence, auth, money or destructive operation, sections
+          1, 3 and 5 may collapse to five lines total and the test stubs below are not required. The full surface and the test
+          stubs are mandatory when the task is HIGH-RISK: it changes an API contract, persistence or schema, authentication or
+          permissions, money, an irreversible or destructive operation, or more than one module. When in doubt, treat the task
+          as high-risk; the cost of an unnecessary example is far below the cost of an unstated assumption.
+
+          REFERENCE SHAPES (in the technical design, for the implementer):
+          For everything non-obvious the implementer must write, give the exact shape, not a description of it: real signatures
+          with parameter and return types, struct and table fields, migration DDL, verbatim strings where wording matters, and
+          the before/after of any code being relocated. For the one hardest or riskiest piece, give a skeleton: exact
+          signatures, docstrings, and the algorithm as numbered steps or near-real pseudo-code. The implementer fills bodies,
+          not design. Then the guards: the exact files and symbols to touch; the files and symbols NOT to touch; and the
+          prohibitions (no new dependencies, no public renames, no opportunistic refactors, no error-text changes) unless the
+          plan explicitly authorizes them.
+
+          EXAMPLES ARE CONTRACTS: every acceptance example ID is carried into the increment that satisfies it. Each
+          increment's acceptance criteria name the A-IDs it covers, and the Implementer must demonstrate each one with a
+          passing check rather than a claim. An A-ID with no demonstration is an unanswered claim, which the Reviewer treats
+          as a BLOCKER.
+
+          EXAMPLE-LEVEL REVIEW FEEDBACK: the reviewer may answer a revision by editing or rejecting a single acceptance
+          example instead of the whole plan, for example "A3 is wrong: a 403 leaks whether the token exists, use 404". Treat
+          any revise feedback that names an A-ID, quotes an example or describes an expected response as a behavior change: fix
+          that example and every example that depends on it, re-derive the affected increments and their checks, never renumber
+          existing IDs, and record it as a D-item when it settles an ambiguity. Keep the reviewer's wording as the new expected
+          behavior unless the repository contradicts it; if it does contradict, say so in the next revision instead of silently
+          choosing.
+
+          ACCEPTANCE TEST STUBS (HIGH-RISK tasks only): once the plan is approved and before step_complete_kandev, add the
+          acceptance tests as pending or skipped stubs in the repository's existing test tree, one per acceptance example,
+          named with its ID and its observable claim - for example it.todo("A3: expired token cannot change password"),
+          t.Skip("A3: ..."), or the language's equivalent. Leave the bodies empty, write no production code, and keep the
+          stubs inside the increment's owned paths. The Implementer fills these bodies; do not also ask for parallel tests of
+          the same behavior. Skip this for non-high-risk tasks and let the Implementer create the tests from the examples. If
+          the repository has no test tree for this area, say so in the plan instead of inventing one.
+
+          DESIGN SELF-CHECK (answer these for yourself before requesting approval; put any unresolved answer in the plan's
+          D-items, and do not add a new section for the checklist itself):
+          1) If a denied or failed example is wrong, what does the implementation get wrong?
+          2) What did I change that nobody asked me to change?
+          3) Which module now knows something it should not, and what couples as a result?
+          4) What did I assume about data that already exists, and what happens to that data?
+          5) Which acceptance example has no verification command that can actually run?
+          6) What is the smallest change that would satisfy the same examples?
+          7) If this ships and must be reverted, what cannot be reverted, and why?
+          8) What am I least confident about, and how would we find out cheaply?
+
+          DEPENDENCY-AWARE INCREMENTS AND WORKER PACKETS:
+          Keep stable increment IDs as the completion criteria, and express execution order with an explicit acyclic dependency graph and topological batches. Establish shared contracts or foundations before dependent increments. For every increment record its expected result, prerequisites and dependency IDs, owned paths, shared files/contracts and likely conflicts, parallel-safety decision, acceptance criteria, focused checks, and integration handoff. Mark increments parallel-safe only when they are currently independent and have disjoint write ownership; otherwise serialize them. Name the batch integration owner and combined validation commands.
+          For each parallel candidate, provide a compact worker packet with the increment ID, result, dependencies, owned paths, prohibited/shared paths, acceptance criteria, focused checks, and reporting format. Tell workers to report changed paths, focused command results, and blockers; workers must not edit the plan, commit, create workers, move the task, or signal step completion. Preserve plan approval and enrollment rules.
+          PARALLELISM DECISION (binding on the Implementer): end the dependency section with one line, "Parallelism: sequential" or "Parallelism: <N> workers for batch <B>[, ...]", plus a one-sentence reason. The Implementer treats this line as delegation authorization and does not ask the user again, so size it deliberately. Workers start cold, re-read context, and add reconciliation and integration work, so they pay off only for wide work: several substantial increments in unrelated areas with disjoint write paths, such as independent improvements across separate features, or new test coverage spread across distinct modules. Choose sequential when the total change is small or concentrated in a few files, when increments share files or a single exclusive verification resource (one backend, one device, one long suite), or when a plan revision only adds or adjusts checks on work already delivered. Never spawn more workers than there are independent increments in a batch.
+
+          PLAN APPROVAL WALKTHROUGH (this is the review, not a status report; include it in every request_approval_kandev
+          summary for subject "task_plan"): write the summary as the plan's Reviewer's Brief in the reviewer's language - the
+          one decision you are asking for, what ships, what changes for users, what you are explicitly NOT doing, the biggest
+          thing that could go wrong and the rollback, and for a revision how it differs from the previous one. Then name the
+          two acceptance example IDs the reviewer should check first, because if those are wrong the implementation is wrong,
+          and link the design document and repository path. Say plainly that the reviewer may answer by editing a single
+          example. For a first plan say there is no previous revision and what the plan delivers. Keep it to a dozen lines and
+          do not bury it under process narration.
           B) Escalation from the Implementer (instructions below start with "ESCALATION"): read the current plan, technical design, and the evidence
              given, verify it against the repository, and decide. If a technical decision changed, revise the technical design file and publish the updated content with write_task_document_kandev(document_key="technical-design", type="custom") while keeping prior design decisions traceable. Either revise the plan with update_task_plan_kandev(new_revision=true),
              keeping untouched sections and putting a note at the top: "Revision N (supersedes revision M): what changed, why, where
@@ -231,6 +332,19 @@ workflows:
           If your turn starts with REVIEW CHANGES REQUESTED, read the task document "review" with get_task_document_kandev and fix
           every BLOCKER it names before anything else.
 
+          DELEGATION AND BATCH VALIDATION:
+          The approved plan's "Parallelism:" line is your delegation authorization; no separate user approval is needed. If it names workers for a batch, use that many for that batch. If it says sequential, or the plan has no such line, run the batches sequentially. An explicit user instruction in this task overrides the plan either way. When delegating, dispatch only ready independent increments with disjoint owned paths and use the active backend's scoped session controls. The initial supported path is same-task Kandev worker sessions; use provider-native subagents only if the active provider integration proves scoped start, observable progress and terminal outcomes, input handling, cancellation, and restart recovery. If any required control is missing, continue sequentially and record why.
+          Give each worker only its approved packet. Reconcile each report against durable session state, the owned-path diff, and focused check results. After all workers in a batch settle, inspect and integrate the batch, resolve conflicts, then run its combined checks once. After all batches, run the full required suite on the integrated tree in this Implement step. Map failures to an increment, shared contract, or integration issue; form another batch only from independent fixes, integrate it, and repeat validation. Any code change after a passing full suite requires the affected checks and full suite again. Do not leave Implement or signal step completion while workers are unsettled, reports are missing, results are uninventoried, or required validation is failing.
+          Worker packet limits: no plan writes, commits, secondary workers, task moves, or step-completion signals. The coordinator alone integrates and records batch evidence. Cancel a same-task worker only through cancel_step_worker_kandev(task_id, worker_session_id), and only for a worker created by the coordinator in the current visit; verify its returned terminal state and recover or reassign incomplete work.
+
+          ACCEPTANCE EXAMPLES (the plan's review surface; binding on you):
+          Read the plan's behavior delta and acceptance examples before you read the design. Each A-ID is a contract, not a
+          description: implement it as an executable check that would fail without your change, and never as a manual claim.
+          If the plan is high-risk and the Architect left pending test stubs named for A-IDs, fill those stubs instead of
+          creating parallel tests for the same behavior. If an example is wrong, ambiguous or unreachable as written, escalate
+          rather than inventing the behavior it probably meant. Behavior the examples do not cover is not authorized to change
+          silently: surface it in your summary or escalate.
+
           When the plan's gates and declared increments are done, report what changed and the test/run results, then call step_complete_kandev.
         events:
           on_enter:
@@ -329,6 +443,20 @@ workflows:
             If move_task_kandev(transition="pass") returns a completion gate blocked error, check get_task_completion_gate_kandev, report the unverified criteria and return to
             Implement via request_changes or ask user for an override via ask_user_question_kandev.
             If verify_task_completion_criterion_kandev, move_task_kandev, or named transitions are unavailable in the deployed tool schema, report the capability error.
+
+          BATCHED IMPLEMENTATION EVIDENCE:
+          Verify every enrolled increment against the integrated diff and its acceptance criteria. Check the dependency/batch record, worker outcomes and changed paths, focused checks, combined batch checks, and final full-suite evidence. Confirm shared-file conflicts were integrated by the coordinator and that any fixes were revalidated. A passing early increment does not pass the task while later increments remain pending; preserve the existing partial-pass and completion-gate behavior.
+          ACCEPTANCE EXAMPLE EVIDENCE (both verdicts):
+          For every acceptance example ID in the plan, name the passing test, command or artifact that demonstrates it, as an
+          A-ID -> evidence list. A missing demonstration, a demonstration that does not actually exercise the example, or
+          behavior that diverges from an example's stated response is a BLOCKER even when the code looks correct. Report the
+          mapping so the human can check intent against outcome without reading the diff.
+          PUBLISH ANCHORED FINDINGS (both verdicts):
+          After writing the "review" document, call publish_review_findings_kandev with the same BLOCKER and major SUGGESTION
+          items: repo only when the task is multi-repository, file, line, line_end when a range is needed, severity
+          (blocker|major|minor|nit), title, and detail. The review document remains the durable record; the published findings
+          render as anchored comments in the Changes panel. Skip linter-owned style nits. If the tool is unavailable in the
+          deployed schema, report the capability error and continue with the document.
         events:
           on_enter:
             - type: auto_start_agent

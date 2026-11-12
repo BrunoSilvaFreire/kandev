@@ -283,12 +283,13 @@ func ValidWorkflowStyle(style string) bool {
 
 // StepSpec is the engine's compiled step shape.
 type StepSpec struct {
-	ID         string
-	WorkflowID string
-	Name       string
-	Position   int
-	Prompt     string
-	Events     map[Trigger][]Action
+	ID                        string
+	WorkflowID                string
+	Name                      string
+	Position                  int
+	Prompt                    string
+	AutoAdvanceRequiresSignal bool
+	Events                    map[Trigger][]Action
 }
 
 // CompileStep translates workflow models into typed step specs for the engine.
@@ -309,12 +310,13 @@ func CompileStep(step *wfmodels.WorkflowStep) StepSpec {
 		TriggerOnAgentError:        compileGenericActions(step.Events.OnAgentError),
 	}
 	return StepSpec{
-		ID:         step.ID,
-		WorkflowID: step.WorkflowID,
-		Name:       step.Name,
-		Position:   step.Position,
-		Prompt:     step.Prompt,
-		Events:     events,
+		ID:                        step.ID,
+		WorkflowID:                step.WorkflowID,
+		Name:                      step.Name,
+		Position:                  step.Position,
+		Prompt:                    step.Prompt,
+		AutoAdvanceRequiresSignal: step.AutoAdvanceRequiresSignal,
+		Events:                    events,
 	}
 }
 

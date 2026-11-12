@@ -780,12 +780,17 @@ func (r *ProfileExecutionResolver) loadDynamicProfile(ctx context.Context, profi
 		return dynamic.Profile{}, fmt.Errorf("load dynamic profile %s: %w", profileID, err)
 	}
 	profile := dynamic.Profile{
-		ID: profileID, Version: config.Version,
+		ID: profileID, SelectionProfileID: sourceProfileID, Version: config.Version,
+		Strategy: selection.StrategyLegacyRanked, Preferences: selection.RankPreferences{PreferredTags: config.PreferredTags, AvoidedTags: config.AvoidedTags},
 		Candidates: make([]dynamic.Candidate, 0, len(routes)),
+	}
+	if config.SelectionStrategy != nil {
+		profile.Strategy = selection.SelectionStrategy(*config.SelectionStrategy)
 	}
 	for _, route := range routes {
 		candidate := dynamic.Candidate{
 			ID: route.ExecutionProfileID, Enabled: route.Enabled,
+			Position: route.Position, BaseWeight: route.BaseWeight,
 			BindingKey: dynamic.ResourceKey(dynamic.ScopeProfile, route.ExecutionProfileID),
 		}
 		if route.RulesJSON != "" {
@@ -854,6 +859,7 @@ func (r *ProfileExecutionResolver) rankDynamicCandidates(
 		if candidate.Enabled && candidate.QuotaState == selection.QuotaKnown && candidate.Remaining <= 0 {
 			candidate.Enabled = false
 		}
+		profile.Candidates[position] = candidate
 		if !candidate.Enabled {
 			if selection.Matches(candidate.Tags, preferredTags) {
 				preferredUnavailable = true
@@ -865,6 +871,9 @@ func (r *ProfileExecutionResolver) rankDynamicCandidates(
 			ProfileID: candidate.ID, Position: position, Tags: candidate.Tags,
 			QuotaState: candidate.QuotaState, Remaining: candidate.Remaining,
 		})
+	}
+	if profile.Strategy != selection.StrategyLegacyRanked && profile.Strategy != "" {
+		return
 	}
 	ranked := selection.RankCandidates(selection.RankInput{
 		Candidates: eligible, Preferences: preferences, PreferredUnavailable: preferredUnavailable,

@@ -27,6 +27,7 @@ func TestClassifyKeepsCodesAndGivesEveryFailureAReasonAndAction(t *testing.T) {
 	}{
 		{"archived", Rule(RuleArchived, "archived tasks cannot be moved"), CodeArchived, RuleArchived},
 		{"active session", fmt.Errorf("move: %w", RuleObserved(RuleActiveSession, "task has an active session (RUNNING)", "session RUNNING")), CodeActiveSession, RuleActiveSession},
+		{"coordinator conflict", RuleObserved(RuleCoordinatorConflict, "only the coordinator session may move", "coordinator old"), CodeCoordinatorConflict, RuleCoordinatorConflict},
 		{"workspace", Rule(RuleDifferentWorkspace, "x"), CodeDifferentWorkspace, RuleDifferentWorkspace},
 		{"foreign step", Rule(RuleStepNotInWorkflow, "x"), CodeWorkflowStep, RuleStepNotInWorkflow},
 		{"unknown transition", Rule(RuleUnknownTransition, "x"), CodeTransitionUnknown, RuleUnknownTransition},
@@ -150,5 +151,19 @@ func TestDetailsKeepsLegacyCodeKeys(t *testing.T) {
 	details := Classify(repoerrors.ErrTaskCompletionGateBlocked, Input{Gate: gate(false)}).Details()
 	if details["code"] != CodeGateBlocked || details["error_code"] != CodeGateBlocked || details["gate"] == nil {
 		t.Fatalf("details = %+v", details)
+	}
+}
+
+func TestClassifyCoordinatorConflictIsUserActionableWithoutIncident(t *testing.T) {
+	got := Classify(RuleObserved(RuleCoordinatorConflict, "only the coordinator session may move", "coordinator old"), Input{})
+	if got.Code != CodeCoordinatorConflict || got.Actionability != ActionabilityUser {
+		t.Fatalf("code/actionability = %q/%q, want %q/user", got.Code, got.Actionability, CodeCoordinatorConflict)
+	}
+	if got.IncidentID != "" {
+		t.Fatalf("coordinator conflict allocated incident %q", got.IncidentID)
+	}
+	if len(got.Reasons) != 1 || got.Reasons[0].Rule != RuleCoordinatorConflict ||
+		got.Reasons[0].CTA == nil || got.Reasons[0].CTA.Kind != ctaForceMove {
+		t.Fatalf("reasons = %+v, want one %q with %q CTA", got.Reasons, RuleCoordinatorConflict, ctaForceMove)
 	}
 }

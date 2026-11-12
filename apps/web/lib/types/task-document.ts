@@ -55,3 +55,5 @@ export type TaskDocumentRevision = {
   created_at: string;
   updated_at: string;
 };
+
+export type TaskDocumentReference = { key: string; title: string };

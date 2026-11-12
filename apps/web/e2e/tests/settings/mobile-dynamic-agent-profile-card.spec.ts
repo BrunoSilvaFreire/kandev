@@ -112,4 +112,78 @@ test.describe("Dynamic Agents settings card on mobile", () => {
       await releaseFeature();
     }
   });
+
+  test("saves and reloads weighted settings with reachable phone controls", async ({
+    testPage,
+    backend,
+    apiClient,
+    seedData,
+  }) => {
+    test.setTimeout(60_000);
+    const releaseFeature = await backend.useEnv({
+      KANDEV_FEATURES_DYNAMIC_AGENT_ROUTING: "true",
+    });
+    let profileId = "";
+
+    try {
+      const profile = await apiClient.createDynamicAgentProfile(
+        `Mobile Strategy UI ${Date.now()}`,
+        [
+          {
+            executionProfileId: seedData.agentProfileId,
+            enabled: true,
+            unclassifiedEnabled: false,
+            consecutiveFailureThreshold: 0,
+          },
+        ],
+      );
+      profileId = profile.id;
+      const profileUrl = `/settings/agents/dynamic/profiles/${profile.id}`;
+      await testPage.goto(profileUrl);
+      const strategy = testPage
+        .getByTestId("dynamic-selection-strategy-control")
+        .getByRole("combobox");
+      await expect(strategy).toContainText("Legacy ranked");
+
+      await strategy.tap();
+      await testPage.getByRole("option", { name: "Weighted" }).tap();
+      const weight = testPage.getByTestId(`dynamic-candidate-weight-${seedData.agentProfileId}`);
+      await expect(weight).toBeVisible();
+      await weight.fill("6");
+      await expect
+        .poll(async () => {
+          const box = await weight.boundingBox();
+          return box ? Math.min(box.height, box.width > 0 ? box.height : 0) : 0;
+        })
+        .toBeGreaterThanOrEqual(44);
+      await testPage.getByRole("button", { name: "Save changes" }).tap();
+      await expect
+        .poll(async () => (await apiClient.getAgentProfile(profile.id)).dynamic?.selectionStrategy)
+        .toBe("weighted");
+      await expect
+        .poll(
+          async () =>
+            (await apiClient.getAgentProfile(profile.id)).dynamic?.candidates[0]?.baseWeight,
+        )
+        .toBe(6);
+
+      await testPage.reload();
+      await expect(
+        testPage.getByTestId("dynamic-selection-strategy-control").getByRole("combobox"),
+      ).toContainText("Weighted");
+      await expect(
+        testPage.getByTestId(`dynamic-candidate-weight-${seedData.agentProfileId}`),
+      ).toHaveValue("6");
+      await expect
+        .poll(
+          async () =>
+            testPage.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
+          { timeout: 10_000 },
+        )
+        .toBe(true);
+    } finally {
+      if (profileId) await apiClient.deleteAgentProfile(profileId, true);
+      await releaseFeature();
+    }
+  });
 });

@@ -60,27 +60,40 @@ type KanbanTriageTask = {
   statusSummary?: {
     possible_question?: boolean;
     possible_question_turn_id?: string;
+    completion_gate?: TriageTaskInput["completion_gate"];
+    active_error?: TriageTaskInput["active_error"];
   } | null;
 };
 
 function toTriageTask(task: KanbanTriageTask): TriageTaskInput {
-  const interruptedAt = task.metadata?.interrupted_at;
+  const metadata = task.metadata ?? {};
+  const statusSummary = task.statusSummary ?? {};
   return {
     id: task.id,
     title: task.title,
     state: task.state as TaskState | undefined,
     primary_session_id: task.primarySessionId ?? null,
-    possible_question: task.statusSummary?.possible_question ?? false,
-    possible_question_turn_id: task.statusSummary?.possible_question_turn_id ?? null,
+    possible_question: defaultValue(statusSummary.possible_question, false),
+    possible_question_turn_id: defaultValue(statusSummary.possible_question_turn_id, null),
+    completion_gate: defaultValue(statusSummary.completion_gate, null),
+    active_error: defaultValue(statusSummary.active_error, null),
     // Unset stays unset: only an explicit false retires a cached episode.
     interrupted: task.interrupted,
-    interrupted_at: typeof interruptedAt === "string" ? interruptedAt : null,
-    interruption: task.interruption ?? null,
-    review_episode_id: task.reviewEpisodeId ?? null,
-    review_entered_at: task.reviewEnteredAt ?? null,
-    blocked: task.blocked ?? false,
-    updated_at: task.updatedAt ?? null,
+    interruption: defaultValue(task.interruption, null),
+    review_episode_id: defaultValue(task.reviewEpisodeId, null),
+    review_entered_at: defaultValue(task.reviewEnteredAt, null),
+    blocked: defaultValue(task.blocked, false),
+    updated_at: defaultValue(task.updatedAt, null),
+    interrupted_at: stringOrNull(metadata.interrupted_at),
   };
+}
+
+function defaultValue<T>(value: T | null | undefined, fallback: T): T {
+  return value ?? fallback;
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
 }
 
 /** Builds the ordered triage lane from the current store projections. */

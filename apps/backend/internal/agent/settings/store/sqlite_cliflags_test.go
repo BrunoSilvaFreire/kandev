@@ -40,6 +40,7 @@ func TestCLIFlags_RoundTrip(t *testing.T) {
 		AgentID:          agent.ID,
 		Name:             "default",
 		AgentDisplayName: "Copilot",
+		RequireExactMode: true,
 		CLIFlags: []models.CLIFlag{
 			{Description: "allow all tools", Flag: "--allow-all-tools", Enabled: true},
 			{Description: "custom dir", Flag: "--add-dir /shared", Enabled: false},
@@ -55,6 +56,9 @@ func TestCLIFlags_RoundTrip(t *testing.T) {
 	}
 	if len(got.CLIFlags) != 2 {
 		t.Fatalf("cli_flags length mismatch: got %d", len(got.CLIFlags))
+	}
+	if !got.RequireExactMode {
+		t.Fatal("require_exact_mode was not preserved on insert")
 	}
 	if got.CLIFlags[0].Flag != "--allow-all-tools" || !got.CLIFlags[0].Enabled {
 		t.Errorf("first flag mismatch: %+v", got.CLIFlags[0])
@@ -74,6 +78,9 @@ func TestCLIFlags_RoundTrip(t *testing.T) {
 	}
 	if len(got2.CLIFlags) != 1 || got2.CLIFlags[0].Flag != "--no-ask-user" {
 		t.Errorf("post-update cli_flags mismatch: %+v", got2.CLIFlags)
+	}
+	if !got2.RequireExactMode {
+		t.Error("require_exact_mode was not preserved on update")
 	}
 }
 

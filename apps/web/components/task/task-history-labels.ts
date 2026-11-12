@@ -23,6 +23,8 @@ export function routingReasonLabel(t: TFunction, reason: string): string {
       return t("task:routingReasonReusedExisting");
     case "step_primary":
       return t("task:routingReasonStepPrimary");
+    case "entry_override":
+      return t("task:routingReasonEntryOverride");
     case "unavailable_handoff":
       return t("task:routingReasonUnavailableHandoff");
     case "explicit_target":

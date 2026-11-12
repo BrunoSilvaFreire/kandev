@@ -121,7 +121,9 @@ func (h *Handlers) httpCreateProfile(c *gin.Context) {
 		if errors.Is(err, controller.ErrDynamicProfileCandidatesRequired) ||
 			errors.Is(err, controller.ErrDynamicProfilePositions) ||
 			errors.Is(err, controller.ErrDynamicProfileRule) ||
-			errors.Is(err, controller.ErrDynamicProfileCandidate) {
+			errors.Is(err, controller.ErrDynamicProfileCandidate) ||
+			errors.Is(err, controller.ErrInvalidDynamicSelectionStrategy) ||
+			errors.Is(err, controller.ErrInvalidDynamicCandidateWeight) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
 		}
@@ -206,7 +208,9 @@ func isInvalidDynamicProfileUpdateError(err error) bool {
 	return errors.Is(err, controller.ErrDynamicProfileCandidatesRequired) ||
 		errors.Is(err, controller.ErrDynamicProfilePositions) ||
 		errors.Is(err, controller.ErrDynamicProfileRule) ||
-		errors.Is(err, controller.ErrDynamicProfileCandidate)
+		errors.Is(err, controller.ErrDynamicProfileCandidate) ||
+		errors.Is(err, controller.ErrInvalidDynamicSelectionStrategy) ||
+		errors.Is(err, controller.ErrInvalidDynamicCandidateWeight)
 }
 
 func isProfileUpdateConflictError(err error) bool {

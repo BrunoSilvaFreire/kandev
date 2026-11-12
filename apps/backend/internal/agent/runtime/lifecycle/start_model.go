@@ -55,6 +55,7 @@ type StartModelPolicy struct {
 	// requirement. Dormant fallback settings and advertised variations do not
 	// satisfy this policy.
 	RequireExactModel bool
+	RequireExactMode  bool
 }
 
 // ModelSelectionOutcome describes the executor-authoritative result.

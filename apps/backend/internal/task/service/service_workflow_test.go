@@ -1347,3 +1347,32 @@ func must(t *testing.T, err error) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestService_MoveTaskForceCoordinatorOverrideAllowsRunningSibling(t *testing.T) {
+	svc, _, repo := createTestService(t)
+	ctx := context.Background()
+	seedMoveWorkflows(t, ctx, repo)
+	seedMoveSteps(svc)
+	createMoveTask(t, ctx, repo, "task-force-move", "wf-source", "step-source", nil)
+	createMoveSession(t, ctx, repo, "session-primary-idle", "task-force-move", models.TaskSessionStateWaitingForInput, models.ReviewStatusNone)
+	must(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID:        "session-sibling-running",
+		TaskID:    "task-force-move",
+		State:     models.TaskSessionStateRunning,
+		IsPrimary: false,
+	}))
+
+	if _, err := svc.MoveTask(ctx, "task-force-move", "wf-source", "step-review-target", 0); err == nil {
+		t.Fatal("ordinary move succeeded while a non-primary session is running")
+	}
+
+	moved, err := svc.MoveTaskWithOptions(ctx, "task-force-move", "wf-source", "step-review-target", 0, MoveTaskOptions{
+		ForceCoordinatorOverride: true,
+	})
+	if err != nil {
+		t.Fatalf("forced move: %v", err)
+	}
+	if moved.Task.WorkflowStepID != "step-review-target" {
+		t.Fatalf("forced move step = %q, want step-review-target", moved.Task.WorkflowStepID)
+	}
+}

@@ -1,9 +1,4 @@
-import type { RefObject } from "react";
-import type { SummarizeSessionResult } from "@/hooks/use-summarize-session";
 import { t } from "@/lib/i18n";
-
-type PromptValueTarget = { value: string } | { setValue: (value: string) => void };
-type PromptValueRef = RefObject<PromptValueTarget | null>;
 
 export type SummaryToastFn = (opts: {
   title: string;
@@ -11,47 +6,47 @@ export type SummaryToastFn = (opts: {
   variant?: "error" | "default";
 }) => void;
 
+export type HandoffDraftOutcome = {
+  /** The composed handoff prompt, or null when drafting failed. */
+  prompt: string | null;
+  error?: string;
+};
+
 export function sanitizePromptText(value: string): string {
   return value.replace(/\r/g, "").replace(/[<>]/g, " ");
 }
 
-export function applySummarizeSessionResult({
+/**
+ * Apply a backend-drafted handoff to the dialog prompt. On failure the dialog
+ * returns to Blank context and shows the error, matching the old client-side
+ * summarize behavior. `applyPrompt` returns false when the host prompt is gone.
+ */
+export function applyHandoffDraftResult({
   result,
-  promptRef,
+  applyPrompt,
   setContextValue,
   setHasPrompt,
   toast,
 }: {
-  result: SummarizeSessionResult;
-  promptRef: PromptValueRef;
+  result: HandoffDraftOutcome;
+  applyPrompt: (value: string) => boolean;
   setContextValue: (v: string) => void;
   setHasPrompt: (v: boolean) => void;
   toast: SummaryToastFn;
 }) {
-  const setPromptValue = (value: string): boolean => {
-    const target = promptRef.current;
-    if (!target) return false;
-    if ("setValue" in target) {
-      target.setValue(value);
-    } else {
-      target.value = value;
-    }
-    return true;
-  };
-
-  if (result.summary === null) {
+  if (result.prompt === null) {
     setContextValue("blank");
-    setPromptValue("");
+    applyPrompt("");
     setHasPrompt(false);
     toast({
-      title: t("task:summarizeFailed"),
-      description: result.error ?? t("task:summarizeCouldNotGenerate"),
+      title: t("task:handoffDraftFailed"),
+      description: result.error ?? t("task:handoffDraftCouldNotGenerate"),
       variant: "error",
     });
     return;
   }
 
-  if (setPromptValue(sanitizePromptText(result.summary))) {
+  if (applyPrompt(sanitizePromptText(result.prompt))) {
     setHasPrompt(true);
   }
 }

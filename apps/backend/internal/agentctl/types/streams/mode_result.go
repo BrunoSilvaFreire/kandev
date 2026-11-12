@@ -1,5 +1,9 @@
 package streams
 
+import "errors"
+
+var ErrSessionModeNotAdvertised = errors.New("session mode is not advertised")
+
 // ModeResult reports what a mode change actually achieved.
 //
 // It exists because the previous event was built from the requested mode: a

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
+	"github.com/kandev/kandev/internal/clarification/protocol"
 	"github.com/kandev/kandev/internal/common/logger"
 	"github.com/kandev/kandev/internal/task/models"
 	"github.com/kandev/kandev/internal/task/plancomments"
@@ -21,8 +23,11 @@ var ErrApprovalCommentsChanged = errors.New("approval plan comments changed")
 // ApprovalSupport implements the clarification approval subject reader and
 // comment consumer on top of the task plan and document services.
 type ApprovalSupport struct {
-	plans  *PlanService
-	docs   *DocumentService
+	plans *PlanService
+	docs  *DocumentService
+	gates interface {
+		GetTaskCompletionGate(context.Context, string) (*models.TaskCompletionGateSnapshot, error)
+	}
 	logger *logger.Logger
 }
 
@@ -33,6 +38,65 @@ func NewApprovalSupport(plans *PlanService, docs *DocumentService, log *logger.L
 		docs:   docs,
 		logger: log.WithFields(zap.String("component", "approval-support")),
 	}
+}
+
+func (a *ApprovalSupport) SetCompletionGateReader(reader interface {
+	GetTaskCompletionGate(context.Context, string) (*models.TaskCompletionGateSnapshot, error)
+}) {
+	a.gates = reader
+}
+
+type approvedPlanReceiptReader interface {
+	HasApprovedTaskPlanRevision(context.Context, string, string, string) (bool, error)
+}
+
+func (a *ApprovalSupport) PrepareCompletionCriteriaChange(
+	ctx context.Context,
+	taskID string,
+	change *protocol.TaskCompletionCriteriaChangeApproval,
+) error {
+	if a == nil || a.plans == nil || a.gates == nil || change == nil {
+		return errors.New("completion criteria approval validation is unavailable")
+	}
+	gate, err := a.gates.GetTaskCompletionGate(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if gate.Revision != change.ExpectedRevision {
+		return repoerrors.ErrTaskCompletionCriteriaConflict
+	}
+	plan, err := a.plans.GetPlan(ctx, taskID)
+	if err != nil || plan == nil {
+		return repoerrors.ErrTaskCompletionGateBlocked
+	}
+	latest, err := a.plans.GetLatestRevision(ctx, taskID)
+	if err != nil || latest == nil || latest.ID != change.PlanRevisionID || plan.WriteVersion != change.PlanWriteVersion {
+		return repoerrors.ErrTaskCompletionGateBlocked
+	}
+	receiptReader, ok := a.plans.repo.(approvedPlanReceiptReader)
+	if !ok {
+		return repoerrors.ErrTaskCompletionGateBlocked
+	}
+	approved, err := receiptReader.HasApprovedTaskPlanRevision(ctx, taskID, latest.ID, plan.WriteVersion)
+	if err != nil {
+		return err
+	}
+	if !approved {
+		return repoerrors.ErrTaskCompletionGateBlocked
+	}
+	change.OldCriteria = make([]protocol.CompletionCriterion, len(gate.Criteria))
+	for i, criterion := range gate.Criteria {
+		change.OldCriteria[i] = protocol.CompletionCriterion{ID: criterion.ID, Description: criterion.Description,
+			EvidenceSubject: protocol.CompletionEvidenceSubject{Kind: criterion.EvidenceSubject.Kind, ID: criterion.EvidenceSubject.ID}}
+	}
+	if len(change.OldCriteria) == 0 {
+		return errors.New("there is no current completion criteria set to replace")
+	}
+	if len(change.ProposedCriteria) == 0 && !change.FullRemoval {
+		return errors.New("full_removal must be true to remove every completion criterion")
+	}
+	change.Rationale = strings.TrimSpace(change.Rationale)
+	return nil
 }
 
 // CurrentVersion returns the subject's current optimistic-concurrency token.

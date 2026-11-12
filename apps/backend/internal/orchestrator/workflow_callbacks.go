@@ -278,7 +278,21 @@ func (c *autoStartAgentCallback) Execute(ctx context.Context, in engine.ActionIn
 	if in.State.IsPassthrough {
 		return engine.ActionResult{}, nil
 	}
-
+	if in.Step.AutoAdvanceRequiresSignal {
+		coordinatorStore, ok := c.svc.repo.(interface {
+			ClaimCurrentStepVisitCoordinator(context.Context, string, string, string) (string, string, error)
+		})
+		if !ok {
+			return engine.ActionResult{}, fmt.Errorf("step visit coordinator storage is unavailable")
+		}
+		_, coordinatorID, err := coordinatorStore.ClaimCurrentStepVisitCoordinator(ctx, in.State.TaskID, in.Step.ID, in.State.SessionID)
+		if err != nil {
+			return engine.ActionResult{}, fmt.Errorf("claim step visit coordinator: %w", err)
+		}
+		if coordinatorID != in.State.SessionID {
+			return engine.ActionResult{}, fmt.Errorf("step visit coordinator is %q, not auto-start session %q", coordinatorID, in.State.SessionID)
+		}
+	}
 	_, err := c.svc.LaunchSession(ctx, &LaunchSessionRequest{
 		TaskID:         in.State.TaskID,
 		Intent:         IntentWorkflowStep,

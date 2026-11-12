@@ -649,3 +649,69 @@ func TestListUnresolvedClarificationBundles_IncludesNestedOnlyQuestionID(t *test
 		t.Fatalf("bundles = %+v, want exactly pending-L16b (nested question.id resolves the fallback)", page.Bundles)
 	}
 }
+
+func TestSessionResumeBundleIsLiveOnCompletedLifecycleTurn(t *testing.T) {
+	repo := newRepoForSessionTests(t)
+	ctx := context.Background()
+	seedBundleTask(t, repo, "task-resume", "")
+	seedBundleSession(t, repo, "sess-resume", "task-resume")
+	// A cross-task resume approval is created on a completed lifecycle turn.
+	// The turn must not be treated as the current conversational turn, but the
+	// system bundle remains visible and claimable.
+	_, err := repo.db.Exec(repo.db.Rebind(`
+		INSERT INTO task_session_turns
+			(id, task_session_id, task_id, started_at, completed_at, metadata, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+	`), "turn-resume", "sess-resume", "task-resume", time.Now().UTC(), time.Now().UTC(),
+		`{"lifecycle_only":true}`, time.Now().UTC(), time.Now().UTC())
+	if err != nil {
+		t.Fatalf("seed lifecycle turn: %v", err)
+	}
+	meta := map[string]interface{}{
+		"pending_id":     "pending-resume",
+		"question_id":    "session_resume_approval",
+		"question_index": 0,
+		"question_total": 1,
+		"status":         "pending",
+		"session_resume": map[string]interface{}{
+			"approval_id":       "pending-resume",
+			"caller_task_id":    "caller-task",
+			"caller_session_id": "caller-session",
+			"target_task_id":    "task-resume",
+			"target_session_id": "sess-resume",
+		},
+		"question": map[string]interface{}{
+			"id": "session_resume_approval", "title": "Approve?", "prompt": "Approve?",
+			"options": []map[string]interface{}{
+				{"option_id": "approve", "label": "Approve", "description": ""},
+				{"option_id": "reject", "label": "Reject", "description": ""},
+			},
+		},
+	}
+	metaJSON, err := json.Marshal(meta)
+	if err != nil {
+		t.Fatalf("marshal metadata: %v", err)
+	}
+	_, err = repo.db.Exec(repo.db.Rebind(`
+		INSERT INTO task_session_messages
+			(id, task_session_id, task_id, turn_id, author_type, author_id, content, requests_input, type, metadata, created_at)
+		VALUES (?, ?, ?, ?, 'agent', '', 'Approve?', 0, 'clarification_request', ?, ?)
+	`), "msg-resume", "sess-resume", "task-resume", "turn-resume", string(metaJSON), time.Now().UTC())
+	if err != nil {
+		t.Fatalf("insert session resume message: %v", err)
+	}
+
+	page, err := repo.ListUnresolvedClarificationBundles(ctx, unscopedOpts(50))
+	if err != nil {
+		t.Fatalf("ListUnresolvedClarificationBundles: %v", err)
+	}
+	if len(page.Bundles) != 1 || page.Bundles[0].PendingID != "pending-resume" {
+		t.Fatalf("bundles = %+v, want the session resume bundle", page.Bundles)
+	}
+
+	claimed, ok, err := repo.CompleteActiveClarificationBundle(ctx, "pending-resume", "answered",
+		map[string]interface{}{"session_resume_approval": map[string]interface{}{"question_id": "session_resume_approval", "selected_options": []string{"approve"}}})
+	if err != nil || !ok || len(claimed) != 1 {
+		t.Fatalf("claim session resume bundle = (%d, %v, %v), want one claimed row", len(claimed), ok, err)
+	}
+}

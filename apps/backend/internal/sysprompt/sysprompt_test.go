@@ -134,11 +134,11 @@ func TestInjectConfigContext_SystemContentStrippable(t *testing.T) {
 
 func TestKandevContext_HasExpectedPlaceholders(t *testing.T) {
 	ctx := KandevContext()
-	taskCount := strings.Count(ctx, "{task_id}")
-	sessionCount := strings.Count(ctx, "{session_id}")
+	taskCount := strings.Count(ctx, "Kandev Task ID: {task_id}")
+	sessionCount := strings.Count(ctx, "Kandev Session ID: {session_id}")
 	stepCount := strings.Count(ctx, "{step_complete_section}")
-	assert.Equal(t, 1, taskCount, "KandevContext should have exactly 1 {task_id} placeholder")
-	assert.Equal(t, 1, sessionCount, "KandevContext should have exactly 1 {session_id} placeholder")
+	assert.Equal(t, 1, taskCount, "KandevContext should inject the task ID in exactly one labeled header")
+	assert.Equal(t, 1, sessionCount, "KandevContext should inject the session ID in exactly one labeled header")
 	assert.Equal(t, 1, stepCount, "KandevContext should have exactly 1 {step_complete_section} placeholder")
 }
 
@@ -243,12 +243,18 @@ func TestFormatKandevContext_CoordinatorTaskControlsFollowCapability(t *testing.
 	// terminal session. The injected block, not trial and error, has to be
 	// where it learns which tool restarts the task.
 	assert.Contains(t, taskMode, "spawn_session_kandev to put the task back to work")
+	// The Implement coordinator must be able to discover the scoped worker
+	// cancellation control from the injected guidance; otherwise it concludes
+	// no worker controls exist and silently falls back to sequential execution.
+	assert.Contains(t, taskMode, "cancel_step_worker_kandev")
+	assert.Contains(t, taskMode, "worker_session_id")
 
 	for _, mode := range []string{"office", "config"} {
 		t.Run(mode, func(t *testing.T) {
 			context := FormatKandevContextWithOptions("task-abc", "session-xyz", KandevContextOptions{})
 			assert.NotContains(t, context, "delivery_mode")
 			assert.NotContains(t, context, "stop_task_kandev")
+			assert.NotContains(t, context, "cancel_step_worker_kandev")
 			assert.NotContains(t, context, "{coordinator_task_control_section}")
 		})
 	}

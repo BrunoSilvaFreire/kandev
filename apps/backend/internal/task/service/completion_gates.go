@@ -32,6 +32,7 @@ type TaskCompletionHumanConfirmation struct {
 // Host adapters use the plugin actor identity and reject that field.
 type SetTaskCompletionCriteriaRequest struct {
 	ExpectedRevision  int64                            `json:"expected_revision"`
+	ReplacementIntent bool                             `json:"replacement_intent,omitempty"`
 	PlanRevisionID    string                           `json:"plan_revision_id,omitempty"`
 	Criteria          []models.TaskCompletionCriterion `json:"criteria"`
 	HumanConfirmation *TaskCompletionHumanConfirmation `json:"human_confirmation,omitempty"`
@@ -119,8 +120,9 @@ func (s *Service) SetTaskCompletionCriteria(ctx context.Context, taskID string, 
 	actorKind, actorID, human := taskCompletionActor(ctx)
 	change := models.TaskCompletionCriteriaChange{
 		TaskID: task.ID, WorkspaceID: task.WorkspaceID, ExpectedRevision: request.ExpectedRevision,
-		PlanRevisionID: strings.TrimSpace(request.PlanRevisionID),
-		Criteria:       sanitizeCompletionCriteria(request.Criteria), ActorKind: actorKind, ActorID: actorID,
+		ReplacementIntent: request.ReplacementIntent,
+		PlanRevisionID:    strings.TrimSpace(request.PlanRevisionID),
+		Criteria:          sanitizeCompletionCriteria(request.Criteria), ActorKind: actorKind, ActorID: actorID,
 	}
 	if request.HumanConfirmation != nil {
 		if !human || strings.TrimSpace(request.HumanConfirmation.Reason) == "" {
@@ -157,9 +159,10 @@ func (s *Service) EnrollTaskPlanIncrements(ctx context.Context, taskID string, r
 		}
 	}
 	return s.SetTaskCompletionCriteria(ctx, taskID, SetTaskCompletionCriteriaRequest{
-		ExpectedRevision: request.ExpectedRevision,
-		PlanRevisionID:   request.PlanRevisionID,
-		Criteria:         criteria,
+		ExpectedRevision:  request.ExpectedRevision,
+		ReplacementIntent: request.ReplacementIntent,
+		PlanRevisionID:    request.PlanRevisionID,
+		Criteria:          criteria,
 	})
 }
 
@@ -264,7 +267,8 @@ func (s *Service) VerifyTaskCompletionCriterion(ctx context.Context, taskID stri
 	if strings.TrimSpace(request.Evidence.Subject.ID) == "" {
 		request.Evidence.Subject.ID = strings.TrimSpace(request.CriterionID)
 	}
-	if strings.TrimSpace(request.Evidence.Subject.Revision) == "" {
+	if request.Evidence.Subject.Kind != models.TaskCompletionEvidenceHumanAttestation &&
+		strings.TrimSpace(request.Evidence.Subject.Revision) == "" {
 		gate, readErr := repo.GetTaskCompletionGate(ctx, task.ID)
 		if readErr == nil && gate != nil {
 			for _, candidate := range gate.Criteria {

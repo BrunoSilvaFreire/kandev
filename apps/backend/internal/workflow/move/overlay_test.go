@@ -203,6 +203,9 @@ func TestOverlayStep_EmptyOptionsCopiesWithoutChangingKnobs(t *testing.T) {
 	if got.Prompt != step.Prompt || got.AgentProfileID != step.AgentProfileID {
 		t.Fatalf("empty overlay changed knobs: %+v", *got)
 	}
+	if got.EntryRouting == nil || !got.EntryRouting.ExplicitMove {
+		t.Fatal("option-less move overlay must carry explicit move identity")
+	}
 	if OverlayStep(nil, &EntryOptions{ResetContext: true}) != nil {
 		t.Fatal("OverlayStep(nil step) should return nil")
 	}

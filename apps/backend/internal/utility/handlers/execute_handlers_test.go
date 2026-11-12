@@ -4,14 +4,18 @@ import (
 	"errors"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/kandev/kandev/internal/agent/hostutility"
 	"github.com/kandev/kandev/internal/agent/runtime/lifecycle"
 	agentsettingsmodels "github.com/kandev/kandev/internal/agent/settings/models"
 	agentctlutil "github.com/kandev/kandev/internal/agentctl/server/utility"
+	"github.com/kandev/kandev/internal/common/logger"
 	"github.com/kandev/kandev/internal/utility/dto"
 	"github.com/kandev/kandev/internal/utility/models"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 // executePrompt POSTs to /utility/execute and decodes the response.
@@ -30,6 +34,44 @@ func seedExecutableAgent(f *utilityFixture) *models.UtilityAgent {
 		ID: "custom-1", Name: "Reviewer", Prompt: "Review this: {{GitDiff}}",
 		AgentID: "codex-acp", Model: "gpt-5", Enabled: true,
 	})
+}
+
+func assertSessionlessOutcomeLog(t *testing.T, logs *observer.ObservedLogs, outcome, phase, failureCode string) {
+	t.Helper()
+	wantMessage := "sessionless utility prompt completed"
+	if outcome == "failure" {
+		wantMessage = "sessionless utility prompt failed"
+	}
+	assertUtilityOutcomeLog(t, logs, wantMessage, outcome, phase, failureCode)
+}
+
+func assertUtilityOutcomeLog(t *testing.T, logs *observer.ObservedLogs, message, outcome, phase, failureCode string) {
+	t.Helper()
+	var entry *observer.LoggedEntry
+	for _, candidate := range logs.All() {
+		if candidate.Message == message {
+			if entry != nil {
+				t.Fatalf("multiple terminal outcome entries: %s", message)
+			}
+			copy := candidate
+			entry = &copy
+		}
+	}
+	if entry == nil {
+		t.Fatalf("missing terminal outcome entry %q in %#v", message, logs.All())
+	}
+	values := make(map[string]zap.Field, len(entry.Context))
+	for _, field := range entry.Context {
+		values[field.Key] = field
+	}
+	_, hasDuration := values["duration_ms"]
+	if values["call_id"].String == "" || values["phase"].String != phase || values["attempt"].Integer != 1 ||
+		values["outcome"].String != outcome || !hasDuration || values["duration_ms"].Integer < 0 {
+		t.Fatalf("lifecycle fields = %#v", values)
+	}
+	if failureCode != "" && values["failure_code"].String != failureCode {
+		t.Fatalf("failure_code = %q, want %q", values["failure_code"].String, failureCode)
+	}
 }
 
 // TestExecutePromptSessionSuccess pins the full success contract of the
@@ -96,16 +138,20 @@ func TestExecutePromptSessionFailures(t *testing.T) {
 			executor: &stubInferenceExecutor{err: errors.New("agentctl unreachable")},
 		})
 		seedExecutableAgent(f)
+		observed, logs := observer.New(zap.DebugLevel)
+		f.handlers.logger, _ = logger.NewFromZap(zap.New(observed))
 
 		status, got := executePrompt(t, f, `{"utility_agent_id":"custom-1","session_id":"session-1"}`)
 		if status != http.StatusInternalServerError {
 			t.Fatalf("status = %d, body = %#v", status, got)
 		}
-		if got.Success || got.Error != "failed to execute prompt: agentctl unreachable" {
+		if got.Success || got.ErrorCode != "execution_failed" || got.Error != "The utility agent could not complete the request. Check its configuration and try again." {
 			t.Fatalf("response = %#v", got)
 		}
+		assertUtilityOutcomeLog(t, logs, "failed to execute prompt", "failure", "prompt_send", "execution_failed")
+		assertNoProviderTextInLogs(t, logs, "agentctl unreachable")
 		record := f.repo.call(got.CallID)
-		if record == nil || record.Status != "failed" || record.ErrorMessage != "agentctl unreachable" {
+		if record == nil || record.Status != "failed" || record.ErrorMessage != "utility prompt execution failed" {
 			t.Fatalf("call record = %#v", record)
 		}
 	})
@@ -117,20 +163,50 @@ func TestExecutePromptSessionFailures(t *testing.T) {
 			}},
 		})
 		seedExecutableAgent(f)
+		observed, logs := observer.New(zap.DebugLevel)
+		f.handlers.logger, _ = logger.NewFromZap(zap.New(observed))
 
 		status, got := executePrompt(t, f, `{"utility_agent_id":"custom-1","session_id":"session-1"}`)
 		if status != http.StatusOK {
 			t.Fatalf("status = %d, body = %#v", status, got)
 		}
-		want := dto.ExecutePromptResponse{CallID: got.CallID, Error: "model refused", DurationMs: 7}
+		want := dto.ExecutePromptResponse{CallID: got.CallID, Error: "The utility agent could not complete the request. Check its configuration and try again.", ErrorCode: "execution_failed", DurationMs: 7}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("response = %#v, want %#v", got, want)
 		}
+		assertUtilityOutcomeLog(t, logs, "utility prompt failed", "failure", "response", "execution_failed")
 		record := f.repo.call(got.CallID)
 		if record == nil || record.Status != "failed" || record.DurationMs != 7 {
 			t.Fatalf("call record = %#v", record)
 		}
 	})
+
+	t.Run("nil executor response logs a terminal failure", func(t *testing.T) {
+		f := newUtilityFixture(t, utilityFixtureOptions{executor: &stubInferenceExecutor{returnNil: true}})
+		seedExecutableAgent(f)
+		observed, logs := observer.New(zap.DebugLevel)
+		f.handlers.logger, _ = logger.NewFromZap(zap.New(observed))
+
+		status, got := executePrompt(t, f, `{"utility_agent_id":"custom-1","session_id":"session-1"}`)
+		if status != http.StatusInternalServerError {
+			t.Fatalf("status = %d, body = %#v", status, got)
+		}
+		assertUtilityOutcomeLog(t, logs, "utility prompt failed", "failure", "response", "execution_failed")
+	})
+}
+
+func assertNoProviderTextInLogs(t *testing.T, logs *observer.ObservedLogs, secret string) {
+	t.Helper()
+	for _, entry := range logs.All() {
+		if strings.Contains(entry.Message, secret) {
+			t.Fatalf("log message contains provider text: %q", entry.Message)
+		}
+		for _, field := range entry.Context {
+			if strings.Contains(field.String, secret) {
+				t.Fatalf("log field %q contains provider text", field.Key)
+			}
+		}
+	}
 }
 
 // TestExecutePromptRejections covers the rejections that happen before any
@@ -242,6 +318,8 @@ func TestExecutePromptSessionless(t *testing.T) {
 		}
 		f := newUtilityFixture(t, utilityFixtureOptions{host: host})
 		seedExecutableAgent(f)
+		observed, logs := observer.New(zap.DebugLevel)
+		f.handlers.logger, _ = logger.NewFromZap(zap.New(observed))
 
 		status, got := executePrompt(t, f, `{"utility_agent_id":"custom-1","git_diff":"+one line"}`)
 		if status != http.StatusOK {
@@ -267,6 +345,7 @@ func TestExecutePromptSessionless(t *testing.T) {
 		if record := f.repo.call(got.CallID); record == nil || record.Status != "completed" {
 			t.Fatalf("call record = %#v", record)
 		}
+		assertSessionlessOutcomeLog(t, logs, "success", "response", "")
 	})
 
 	t.Run("host failure is 500 and fails the call", func(t *testing.T) {
@@ -279,7 +358,7 @@ func TestExecutePromptSessionless(t *testing.T) {
 		if status != http.StatusInternalServerError {
 			t.Fatalf("status = %d, body = %#v", status, got)
 		}
-		if got.Error != "failed to execute prompt: host agent not installed" {
+		if got.Error != "The utility agent could not complete the request. Check its configuration and try again." {
 			t.Fatalf("error = %q", got.Error)
 		}
 		if record := f.repo.call(got.CallID); record == nil || record.Status != "failed" {
@@ -301,6 +380,32 @@ func TestExecutePromptSessionless(t *testing.T) {
 		record := f.repo.call(got.CallID)
 		if record == nil || record.Status != "failed" || record.ErrorMessage != "host utility not configured" {
 			t.Fatalf("call record = %#v", record)
+		}
+	})
+
+	t.Run("provider failures use a safe code and never log provider text", func(t *testing.T) {
+		const secret = "sentinel-provider-error-with-prompt-content"
+		host := newStatefulHostStub()
+		host.promptErr = errors.New(secret)
+		f := newUtilityFixture(t, utilityFixtureOptions{host: host})
+		seedExecutableAgent(f)
+
+		observed, logs := observer.New(zap.DebugLevel)
+		f.handlers.logger, _ = logger.NewFromZap(zap.New(observed))
+		status, got := executePrompt(t, f, `{"utility_agent_id":"custom-1","user_prompt":"private prompt"}`)
+		if status != http.StatusInternalServerError || got.ErrorCode != "execution_failed" {
+			t.Fatalf("status = %d, response = %#v", status, got)
+		}
+		if got.Error != "The utility agent could not complete the request. Check its configuration and try again." {
+			t.Fatalf("response contains unexpected error: %#v", got)
+		}
+		assertSessionlessOutcomeLog(t, logs, "failure", "prompt_send", "execution_failed")
+		for _, entry := range logs.All() {
+			for _, field := range entry.Context {
+				if field.String == secret || field.String == "private prompt" {
+					t.Fatalf("log contains sensitive value in %q", field.Key)
+				}
+			}
 		}
 	})
 }

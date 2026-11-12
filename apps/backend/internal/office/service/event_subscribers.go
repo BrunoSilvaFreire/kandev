@@ -191,6 +191,14 @@ func (s *Service) resolveLifecycleRun(ctx context.Context, data AgentLifecycleDa
 		if data.TaskID != "" && taskIDFromRunPayload(run.Payload) != data.TaskID {
 			return nil, sql.ErrNoRows
 		}
+		if data.TaskID != "" {
+			if _, officeErr := s.repo.GetAgentInstance(ctx, run.AgentProfileID); errors.Is(officeErr, sql.ErrNoRows) &&
+				(data.SessionID == "" || run.SessionID == "" || data.SessionID != run.SessionID) {
+				return nil, sql.ErrNoRows
+			} else if officeErr != nil && !errors.Is(officeErr, sql.ErrNoRows) {
+				return nil, officeErr
+			}
+		}
 		if data.SessionID != "" && run.SessionID != "" && data.SessionID != run.SessionID {
 			return nil, sql.ErrNoRows
 		}
@@ -330,6 +338,7 @@ func (s *Service) RegisterEventSubscribers(eb bus.EventBus) error {
 type AgentTurnMessageData struct {
 	TaskID         string `json:"task_id"`
 	SessionID      string `json:"session_id"`
+	RunID          string `json:"run_id"`
 	TurnID         string `json:"turn_id"`
 	AgentText      string `json:"agent_text"`
 	AgentID        string `json:"agent_id"`
@@ -345,6 +354,11 @@ func (s *Service) handleAgentTurnMessageSaved(ctx context.Context, event *bus.Ev
 	data, err := decodeEventData[AgentTurnMessageData](event)
 	if err != nil || data.TaskID == "" {
 		return nil
+	}
+	if data.RunID != "" {
+		if err := s.finishPlainTaskTurnRun(ctx, data); err != nil {
+			return err
+		}
 	}
 
 	// Only bridge for office tasks (those with an assignee agent instance).
@@ -434,6 +448,37 @@ func (s *Service) handleAgentTurnMessageSaved(ctx context.Context, event *bus.Ev
 			"chars":      len(agentText),
 		})
 	}
+	return nil
+}
+
+func (s *Service) finishPlainTaskTurnRun(ctx context.Context, data *AgentTurnMessageData) error {
+	lifecycleData := AgentLifecycleData{
+		TaskID: data.TaskID, RunID: data.RunID, SessionID: data.SessionID,
+		AgentProfileID: data.AgentProfileID,
+	}
+	run, err := s.resolveLifecycleRun(ctx, lifecycleData)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, officeErr := s.repo.GetAgentInstance(ctx, run.AgentProfileID)
+	if officeErr == nil {
+		return nil
+	}
+	if !errors.Is(officeErr, sql.ErrNoRows) {
+		return officeErr
+	}
+	wrote, err := s.FinishRun(ctx, run.ID, RunOutcomeProcessed)
+	if err != nil || !wrote {
+		return err
+	}
+	s.AppendRunEvent(ctx, run.ID, "complete", "info", map[string]interface{}{
+		"task_id": data.TaskID, "session_id": data.SessionID,
+	})
+	s.releaseTaskCheckoutForRun(ctx, run)
+	s.stampRunFinished(ctx, run)
 	return nil
 }
 

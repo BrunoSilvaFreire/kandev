@@ -420,6 +420,21 @@ stays selected in the task and utility binding, while each launch uses one
 concrete candidate behind the scenes. Candidates must be enabled, launchable
 profiles. Dynamic profiles and rich Office profiles cannot be candidates.
 
+In the profile editor, choose a selection strategy. Existing profiles without
+an explicit strategy keep **Legacy ranked**, which uses preference tags,
+remaining quota, and provider health. **Configured order** tries eligible
+candidates in the order shown. **Round robin** rotates the starting candidate
+after each committed route and keeps its cursor across restarts. **Weighted**
+chooses among eligible candidates using each candidate's base weight (1 to 100)
+and recent committed selections; recent use reduces effective weight for 24
+hours. A route that fails before it is committed does not advance rotation or
+add weighted usage. Eligibility, circuit health, sticky healthy routes, and
+the configured provider-error policies still apply to every strategy.
+
+Preference tags remain visible in all modes. They affect candidate ranking in
+Legacy ranked. Configured order, Round robin, and Weighted do not reorder
+candidates by those tags.
+
 Use the **Dynamic agents** card at the top of **Settings > Agents** to create
 and list dynamic profiles. The card is hidden, and dynamic profiles cannot be
 selected for new work, when dynamic routing is disabled. A new profile starts

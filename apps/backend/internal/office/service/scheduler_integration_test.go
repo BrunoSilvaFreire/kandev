@@ -7,9 +7,84 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kandev/kandev/internal/common/logger"
+	"github.com/kandev/kandev/internal/events"
+	"github.com/kandev/kandev/internal/events/bus"
 	"github.com/kandev/kandev/internal/office/models"
 	"github.com/kandev/kandev/internal/office/service"
+	runsmodels "github.com/kandev/kandev/internal/runs/models"
 )
+
+type plainRunLauncherStub struct {
+	run       *runsmodels.Run
+	taskID    string
+	sessionID string
+}
+
+func (s *plainRunLauncherStub) LaunchPlainTaskRun(_ context.Context, run *runsmodels.Run, taskID string) (string, error) {
+	s.run, s.taskID = run, taskID
+	return s.sessionID, nil
+}
+
+func TestProcessRun_PlainTaskRunPersistsSessionID(t *testing.T) {
+	svc := newTestService(t)
+	ctx := context.Background()
+	svc.SetSyncHandlers(true)
+	eventBus := bus.NewMemoryEventBus(logger.Default())
+	if err := svc.RegisterEventSubscribers(eventBus); err != nil {
+		t.Fatalf("register lifecycle subscribers: %v", err)
+	}
+	launcher := &plainRunLauncherStub{sessionID: "task-session-1"}
+	svc.SetPlainTaskRunLauncher(launcher)
+	svc.ExecSQL(t, `INSERT INTO tasks
+		(id, workspace_id, workflow_step_id, title, created_at, updated_at)
+		VALUES ('plain-task-1', 'ws-1', 'step-1', 'Plain task', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	svc.ExecSQL(t, `INSERT INTO agent_profiles (id, agent_id, name, agent_display_name, workspace_id, created_at, updated_at)
+		VALUES ('plain-profile-1', 'dynamic', 'Plain profile', 'Dynamic', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`)
+	svc.ExecSQL(t, `INSERT INTO runs (id, workspace_id, agent_profile_id, reason, payload, status, requested_at)
+		VALUES ('plain-run-1', 'ws-1', 'plain-profile-1', ?, '{"task_id":"plain-task-1"}', 'queued', CURRENT_TIMESTAMP)`, service.RunReasonTaskAssigned)
+	service.RunSchedulerTick(svc, ctx)
+	run, err := svc.RepoForTest().GetRun(ctx, "plain-run-1")
+	if err != nil {
+		t.Fatalf("get run: %v", err)
+	}
+	if launcher.run == nil || launcher.run.ID != "plain-run-1" || launcher.taskID != "plain-task-1" {
+		t.Fatalf("plain launch was not called with exact run/task: %#v", launcher)
+	}
+	if run.SessionID != "task-session-1" {
+		t.Fatalf("run session_id = %q, want task-session-1", run.SessionID)
+	}
+	if run.Status != service.RunStatusClaimed {
+		t.Fatalf("run status = %q, want claimed until lifecycle completion", run.Status)
+	}
+	stale := bus.NewEvent(events.AgentCompleted, "test", map[string]string{
+		"task_id": "plain-task-1", "run_id": "plain-run-1", "session_id": "stale-session",
+		"agent_profile_id": "plain-profile-1",
+	})
+	if err := eventBus.Publish(ctx, events.AgentCompleted, stale); err != nil {
+		t.Fatalf("publish stale lifecycle event: %v", err)
+	}
+	run, err = svc.RepoForTest().GetRun(ctx, "plain-run-1")
+	if err != nil {
+		t.Fatalf("read run after stale lifecycle event: %v", err)
+	}
+	if run.Status != service.RunStatusClaimed {
+		t.Fatalf("stale session changed run status to %q", run.Status)
+	}
+	completed := bus.NewEvent(events.AgentTurnMessageSaved, "test", map[string]string{
+		"task_id": "plain-task-1", "run_id": "plain-run-1", "session_id": "task-session-1",
+	})
+	if err := eventBus.Publish(ctx, events.AgentTurnMessageSaved, completed); err != nil {
+		t.Fatalf("publish matching successful turn: %v", err)
+	}
+	run, err = svc.RepoForTest().GetRun(ctx, "plain-run-1")
+	if err != nil {
+		t.Fatalf("read run after lifecycle completion: %v", err)
+	}
+	if run.Status != service.RunStatusFinished {
+		t.Fatalf("run status = %q, want finished", run.Status)
+	}
+}
 
 func TestSchedulerIntegration_TickProcessesRun(t *testing.T) {
 	svc := newTestService(t)

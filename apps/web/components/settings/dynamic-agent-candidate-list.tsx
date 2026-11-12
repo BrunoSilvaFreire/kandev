@@ -5,6 +5,7 @@ import { IconArrowDown, IconArrowUp, IconTrash } from "@tabler/icons-react";
 import { Badge } from "@kandev/ui/badge";
 import { Button } from "@kandev/ui/button";
 import { Switch } from "@kandev/ui/switch";
+import { Input } from "@kandev/ui/input";
 import { AgentProfilePicker } from "@/components/settings/agent-profile-picker";
 import { DynamicPolicyEditor } from "@/components/settings/dynamic-agent-policy-editor";
 import { useAgentProfileUtilization } from "@/hooks/domains/settings/use-agent-profile-utilization";
@@ -14,11 +15,13 @@ import type {
   DynamicAgentCandidate,
   DynamicErrorClass,
   DynamicErrorPolicy,
+  DynamicSelectionStrategy,
 } from "@/lib/types/agent-profile";
 import { settingsActionClassName, settingsControlClassName } from "./settings-control";
 
 type DynamicAgentCandidateListProps = {
   candidates: DynamicAgentCandidate[];
+  selectionStrategy: DynamicSelectionStrategy;
   concreteProfiles: AgentProfile[];
   availableProfileOptions: AgentProfileOption[];
   enabledLabel: string;
@@ -83,9 +86,178 @@ function quotaLabel(
   return t("agents:dynamicCandidateQuotaUnknown");
 }
 
-// eslint-disable-next-line max-lines-per-function -- keeps the candidate list row actions and policies together.
+function CandidateHeader({
+  candidate,
+  index,
+  count,
+  enabledLabel,
+  profiles,
+  onMove,
+  onRemove,
+  onUpdate,
+}: {
+  candidate: DynamicAgentCandidate;
+  index: number;
+  count: number;
+  enabledLabel: string;
+  profiles: AgentProfile[];
+  onMove: (index: number, direction: -1 | 1) => void;
+  onRemove: (index: number) => void;
+  onUpdate: (index: number, patch: Partial<DynamicAgentCandidate>) => void;
+}) {
+  const { t } = useTranslation();
+  const label = candidateLabel(candidate, profiles);
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-3">
+      <div className="flex min-w-0 basis-full items-center gap-3 sm:basis-auto sm:flex-1">
+        <Badge variant="outline">{index + 1}</Badge>
+        <span className="min-w-0 truncate text-sm font-medium">{label}</span>
+      </div>
+      <div className="flex min-h-11 items-center gap-2 rounded-md border px-2">
+        <span className="text-xs text-muted-foreground">{enabledLabel}</span>
+        <Switch
+          checked={candidate.enabled}
+          onCheckedChange={(checked) => onUpdate(index, { enabled: checked })}
+          aria-label={`${enabledLabel}: ${label}`}
+        />
+      </div>
+      <div className="flex items-center gap-1">
+        <Button
+          variant="ghost"
+          size="icon"
+          className={settingsActionClassName("shrink-0 cursor-pointer")}
+          onClick={() => onMove(index, -1)}
+          disabled={index === 0}
+          aria-label={t("agents:moveDynamicCandidateUp")}
+        >
+          <IconArrowUp className="h-4 w-4" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className={settingsActionClassName("shrink-0 cursor-pointer")}
+          onClick={() => onMove(index, 1)}
+          disabled={index === count - 1}
+          aria-label={t("agents:moveDynamicCandidateDown")}
+        >
+          <IconArrowDown className="h-4 w-4" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className={settingsActionClassName("shrink-0 cursor-pointer text-destructive")}
+          onClick={() => onRemove(index)}
+          aria-label={t("agents:removeDynamicCandidate")}
+        >
+          <IconTrash className="h-4 w-4" />
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function CandidateStatus({
+  candidateID,
+  tags,
+  quota,
+  preferenceClass,
+  label,
+}: {
+  candidateID: string;
+  tags: string[];
+  quota: string;
+  preferenceClass: CandidatePreferenceClass;
+  label: string | null;
+}) {
+  return (
+    <div
+      className="flex flex-wrap items-center gap-2"
+      data-testid={`dynamic-candidate-status-${candidateID}`}
+    >
+      {tags.length > 0 && (
+        <span className="flex flex-wrap gap-1">
+          {tags.map((tag) => (
+            <Badge key={tag} variant="secondary">
+              {tag}
+            </Badge>
+          ))}
+        </span>
+      )}
+      <Badge variant="outline">{quota}</Badge>
+      {label && (
+        <Badge variant={preferenceClass === "avoided" ? "destructive" : "default"}>{label}</Badge>
+      )}
+    </div>
+  );
+}
+
+function CandidateWeight({
+  candidate,
+  index,
+  profiles,
+  onChange,
+}: {
+  candidate: DynamicAgentCandidate;
+  index: number;
+  profiles: AgentProfile[];
+  onChange: (index: number, patch: Partial<DynamicAgentCandidate>) => void;
+}) {
+  const { t } = useTranslation();
+  const label = t("agents:dynamicCandidateBaseWeight");
+  return (
+    <div className="grid min-w-0 gap-1 sm:max-w-xs">
+      <label className="text-sm font-medium" htmlFor={`dynamic-candidate-weight-${index}`}>
+        {label}
+      </label>
+      <Input
+        id={`dynamic-candidate-weight-${index}`}
+        aria-label={`${label}: ${candidateLabel(candidate, profiles)}`}
+        type="number"
+        inputMode="numeric"
+        min={1}
+        max={100}
+        step={1}
+        value={candidate.baseWeight ?? 1}
+        onChange={(event) => {
+          const parsed = Number(event.target.value);
+          onChange(index, { baseWeight: Number.isNaN(parsed) ? 0 : parsed });
+        }}
+        className="min-h-11 w-full"
+        data-testid={`dynamic-candidate-weight-${candidate.executionProfileId}`}
+      />
+      <p className="text-xs text-muted-foreground">{t("agents:dynamicCandidateBaseWeightHelp")}</p>
+    </div>
+  );
+}
+
+function CandidatePicker({
+  profiles,
+  onAdd,
+}: {
+  profiles: AgentProfileOption[];
+  onAdd: (executionProfileId: string) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <AgentProfilePicker
+      profiles={profiles}
+      value=""
+      onValueChange={(value) => {
+        if (value) onAdd(value);
+      }}
+      testId="add-dynamic-candidate"
+      placeholder={t("agents:addDynamicCandidate")}
+      searchPlaceholder={t("agents:searchDynamicCandidates")}
+      emptyMessage={t("agents:noDynamicCandidatesFound")}
+      ariaLabel={t("agents:addDynamicCandidate")}
+      triggerClassName={settingsControlClassName("w-full sm:w-auto")}
+    />
+  );
+}
+
 export function DynamicAgentCandidateList({
   candidates,
+  selectionStrategy,
   concreteProfiles,
   availableProfileOptions,
   enabledLabel,
@@ -113,19 +285,7 @@ export function DynamicAgentCandidateList({
             {t("agents:dynamicCandidatesDescription")}
           </p>
         </div>
-        <AgentProfilePicker
-          profiles={availableProfileOptions}
-          value=""
-          onValueChange={(value) => {
-            if (value) addCandidate(value);
-          }}
-          testId="add-dynamic-candidate"
-          placeholder={t("agents:addDynamicCandidate")}
-          searchPlaceholder={t("agents:searchDynamicCandidates")}
-          emptyMessage={t("agents:noDynamicCandidatesFound")}
-          ariaLabel={t("agents:addDynamicCandidate")}
-          triggerClassName={settingsControlClassName("w-full sm:w-auto")}
-        />
+        <CandidatePicker profiles={availableProfileOptions} onAdd={addCandidate} />
       </div>
 
       {candidates.length === 0 ? (
@@ -144,75 +304,31 @@ export function DynamicAgentCandidateList({
                 key={candidate.executionProfileId}
                 className="min-w-0 space-y-4 rounded-md border p-3"
               >
-                <div className="flex min-w-0 flex-wrap items-center gap-3">
-                  <div className="flex min-w-0 basis-full items-center gap-3 sm:basis-auto sm:flex-1">
-                    <Badge variant="outline">{index + 1}</Badge>
-                    <span className="min-w-0 truncate text-sm font-medium">
-                      {candidateLabel(candidate, concreteProfiles)}
-                    </span>
-                  </div>
-                  <div className="flex min-h-11 items-center gap-2 rounded-md border px-2">
-                    <span className="text-xs text-muted-foreground">{enabledLabel}</span>
-                    <Switch
-                      checked={candidate.enabled}
-                      onCheckedChange={(checked) => updateCandidate(index, { enabled: checked })}
-                      aria-label={`${enabledLabel}: ${candidateLabel(candidate, concreteProfiles)}`}
-                    />
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className={settingsActionClassName("shrink-0 cursor-pointer")}
-                      onClick={() => moveCandidate(index, -1)}
-                      disabled={index === 0}
-                      aria-label={t("agents:moveDynamicCandidateUp")}
-                    >
-                      <IconArrowUp className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className={settingsActionClassName("shrink-0 cursor-pointer")}
-                      onClick={() => moveCandidate(index, 1)}
-                      disabled={index === candidates.length - 1}
-                      aria-label={t("agents:moveDynamicCandidateDown")}
-                    >
-                      <IconArrowDown className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className={settingsActionClassName(
-                        "shrink-0 cursor-pointer text-destructive",
-                      )}
-                      onClick={() => removeCandidate(index)}
-                      aria-label={t("agents:removeDynamicCandidate")}
-                    >
-                      <IconTrash className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
-                <div
-                  className="flex flex-wrap items-center gap-2"
-                  data-testid={`dynamic-candidate-status-${candidate.executionProfileId}`}
-                >
-                  {tags.length > 0 ? (
-                    <span className="flex flex-wrap gap-1">
-                      {tags.map((tag) => (
-                        <Badge key={tag} variant="secondary">
-                          {tag}
-                        </Badge>
-                      ))}
-                    </span>
-                  ) : null}
-                  <Badge variant="outline">{quota}</Badge>
-                  {label ? (
-                    <Badge variant={preferenceClass === "avoided" ? "destructive" : "default"}>
-                      {label}
-                    </Badge>
-                  ) : null}
-                </div>
+                <CandidateHeader
+                  candidate={candidate}
+                  index={index}
+                  count={candidates.length}
+                  enabledLabel={enabledLabel}
+                  profiles={concreteProfiles}
+                  onMove={moveCandidate}
+                  onRemove={removeCandidate}
+                  onUpdate={updateCandidate}
+                />
+                <CandidateStatus
+                  candidateID={candidate.executionProfileId}
+                  tags={tags}
+                  quota={quota}
+                  preferenceClass={preferenceClass}
+                  label={label}
+                />
+                {selectionStrategy === "weighted" ? (
+                  <CandidateWeight
+                    candidate={candidate}
+                    index={index}
+                    profiles={concreteProfiles}
+                    onChange={updateCandidate}
+                  />
+                ) : null}
                 <div className="grid min-w-0 gap-4 md:grid-cols-2">
                   <DynamicPolicyEditor
                     errorClass="transient"

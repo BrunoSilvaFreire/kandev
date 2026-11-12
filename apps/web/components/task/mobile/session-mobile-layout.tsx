@@ -46,6 +46,7 @@ import { UsagePanelHost } from "../usage-panel/usage-panel-host";
 import { DocumentsPanel } from "../documents-panel";
 import { TaskDocumentReviewContent } from "../task-document-review-content";
 import { TaskHistoryPanel } from "../task-history-panel";
+import { CompletionRequirementsPanelContent } from "../completion-requirements-panel";
 import { useActivateTaskSession } from "../use-activate-task-session";
 import { PLAN_DOCUMENT_KEY } from "@/lib/types/task-document";
 import { parsePluginPanelId } from "@/lib/state/layout-manager/plugin-panels";
@@ -295,6 +296,11 @@ export function MobilePanelArea({
       {currentMobilePanel === "usage" && (
         <MobileStaticPanel testId="mobile-usage-panel">
           <UsagePanelHost />
+        </MobileStaticPanel>
+      )}
+      {currentMobilePanel === "completion-requirements" && (
+        <MobileStaticPanel testId="mobile-completion-requirements-panel">
+          <CompletionRequirementsPanelContent />
         </MobileStaticPanel>
       )}
       <MobilePlanOrDocs panel={currentMobilePanel} taskId={activeTaskId} nav={bottomNavHeight} />
@@ -690,6 +696,7 @@ type SessionMobileFooterProps = {
   showUsage: boolean;
   showDocuments: boolean;
   showTaskHistory: boolean;
+  showCompletionRequirements: boolean;
   planBadge: boolean;
   changesBadge: number;
   hasReview: boolean;
@@ -709,6 +716,7 @@ function SessionMobileFooter({
   showUsage,
   showDocuments,
   showTaskHistory,
+  showCompletionRequirements,
   planBadge,
   changesBadge,
   hasReview,
@@ -731,6 +739,7 @@ function SessionMobileFooter({
         showUsage={showUsage}
         showDocuments={showDocuments}
         showTaskHistory={showTaskHistory}
+        showCompletionRequirements={showCompletionRequirements}
         planBadge={planBadge}
         changesBadge={changesBadge}
         hasReview={hasReview}
@@ -901,6 +910,7 @@ export const SessionMobileLayout = memo(function SessionMobileLayout(
         showUsage={!isPassthroughMode && activeTaskId !== null}
         showDocuments={!isPassthroughMode && activeTaskId !== null}
         showTaskHistory={!isPassthroughMode && activeTaskId !== null}
+        showCompletionRequirements={!isPassthroughMode && activeTaskId !== null}
         taskCanvases={props.taskCanvases}
         onOpenCanvas={props.onOpenCanvas}
       />

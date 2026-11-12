@@ -3,6 +3,7 @@ package mcp
 import (
 	"testing"
 
+	ws "github.com/kandev/kandev/pkg/websocket"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -26,4 +27,26 @@ func TestSpawnSessionToolDescribesEffectiveAgentProfile(t *testing.T) {
 	profileProperty, ok := toolInputProperties(t, s, "spawn_session_kandev")["agent_profile_id"].(map[string]interface{})
 	require.True(t, ok, "agent_profile_id input must be described")
 	assert.Contains(t, profileProperty["description"], "workflow launch profile may override it")
+}
+
+func TestCancelStepWorkerToolIsTaskModeOnly(t *testing.T) {
+	backend := &testBackend{response: map[string]interface{}{"status": "stopped"}}
+	taskServer := newTaskModeServer(t, backend, "task-current")
+	tool, ok := taskServer.mcpServer.ListTools()["cancel_step_worker_kandev"]
+	require.True(t, ok, "worker cancellation must be registered in task mode")
+	assert.Contains(t, tool.Tool.Description, "current step visit")
+	assert.Contains(t, toolInputProperties(t, taskServer, "cancel_step_worker_kandev"), "worker_session_id")
+	callTool(t, taskServer, "cancel_step_worker_kandev", map[string]interface{}{
+		"task_id": "task-current", "worker_session_id": "worker-1",
+	})
+	assert.Equal(t, ws.ActionMCPCancelStepWorker, backend.lastAction)
+	payload, ok := backend.lastPayload.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "task-current", payload["sender_task_id"])
+	assert.Equal(t, "test-session", payload["sender_session_id"])
+
+	configBackend := NewChannelBackendClient(newTestLogger(t))
+	defer configBackend.Close()
+	configServer := New(configBackend, "test-session", "test-task", 10005, newTestLogger(t), "", false, ModeConfig)
+	assert.NotContains(t, configServer.mcpServer.ListTools(), "cancel_step_worker_kandev")
 }

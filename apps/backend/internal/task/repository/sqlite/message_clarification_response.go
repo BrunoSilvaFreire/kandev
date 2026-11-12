@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"maps"
 	"sort"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jmoiron/sqlx"
 
+	"github.com/kandev/kandev/internal/auth/authn"
+	clarificationprotocol "github.com/kandev/kandev/internal/clarification/protocol"
 	"github.com/kandev/kandev/internal/db/dialect"
 	"github.com/kandev/kandev/internal/task/models"
+	"github.com/kandev/kandev/internal/task/repository/repoerrors"
 )
 
 const (
@@ -114,6 +118,7 @@ func (r *Repository) ExpireActiveClarificationBundle(
 	}
 	updatedAt := r.nowUTC()
 	predicate, orderBy := currentTurnAuthority(drv, "turn_row")
+	sessionResumeExpr := dialect.JSONExtract(drv, "task_session_messages.metadata", "session_resume")
 	query := fmt.Sprintf(`
 		UPDATE task_session_messages
 		SET metadata = %s, updated_at = ?
@@ -121,20 +126,20 @@ func (r *Repository) ExpireActiveClarificationBundle(
 		  AND type = 'clarification_request'
 		  AND COALESCE(%s, '') IN ('', 'pending')
 		  AND %s = ?
-		  AND turn_id = (
+		  AND (turn_id = (
 			SELECT turn_row.id
 			FROM task_session_turns turn_row
 			WHERE turn_row.task_session_id = task_session_messages.task_session_id
 			  AND %s
 			ORDER BY %s
 			LIMIT 1
-		  )
+		  ) OR %s IS NOT NULL)
 		RETURNING id, task_session_id, task_id, turn_id, author_type, author_id,
 		          content, requests_input, type, metadata, created_at, updated_at
 	`, clarificationExpiredMetadataExpr(drv),
 		dialect.JSONExtract(drv, "task_session_messages.metadata", "status"),
 		dialect.JSONExtract(drv, "task_session_messages.metadata", "pending_id"),
-		predicate, orderBy)
+		predicate, orderBy, sessionResumeExpr)
 	rows, err := tx.QueryxContext(ctx, r.db.Rebind(query), updatedAt, sessionID, pendingID)
 	if err != nil {
 		return nil, fmt.Errorf("expire active clarification messages: %w", err)
@@ -221,6 +226,9 @@ func (r *Repository) CompleteActiveClarificationBundle(
 		return nil, false, err
 	}
 	if err := r.persistPlanApprovalReceiptsInTx(ctx, tx, drv, messages, status, responses); err != nil {
+		return nil, false, err
+	}
+	if err := r.persistCriterionApprovalInTx(ctx, tx, messages, status, responses); err != nil {
 		return nil, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -351,6 +359,7 @@ func (r *Repository) loadRestorableClarificationBundle(
 ) ([]*models.Message, error) {
 	pendingIDExpr := dialect.JSONExtract(drv, "m.metadata", "pending_id")
 	bundlePendingIDExpr := dialect.JSONExtract(drv, "bundle.metadata", "pending_id")
+	sessionResumeExpr := dialect.JSONExtract(drv, "m.metadata", "session_resume")
 	predicate, orderBy := currentTurnAuthority(drv, "turn_row")
 	// A pending ID spanning message types, sessions, or turns is malformed. The
 	// NOT EXISTS guard intentionally makes the whole bundle ineligible to restore.
@@ -362,14 +371,14 @@ func (r *Repository) loadRestorableClarificationBundle(
 		  AND m.type = 'clarification_request'
 		  AND %s
 		  AND %s
-		  AND m.turn_id = (
+		  AND (m.turn_id = (
 			SELECT turn_row.id
 			FROM task_session_turns turn_row
 			WHERE turn_row.task_session_id = m.task_session_id
 			  AND %s
 			ORDER BY %s
 			LIMIT 1
-		  )
+		  ) OR %s IS NOT NULL)
 		  AND NOT EXISTS (
 			SELECT 1
 			FROM task_session_messages bundle
@@ -384,7 +393,7 @@ func (r *Repository) loadRestorableClarificationBundle(
 	`, pendingIDExpr,
 		nonTerminalSessionPredicate("m"),
 		clarificationResponseDeliveryPendingPredicate(drv, "m"),
-		predicate, orderBy,
+		predicate, orderBy, sessionResumeExpr,
 		bundlePendingIDExpr,
 	)
 	rows, err := tx.QueryxContext(
@@ -413,6 +422,7 @@ func (r *Repository) restoreClarificationMessages(
 ) error {
 	updatedAt := r.nowUTC()
 	statusExpr := dialect.JSONExtract(drv, "metadata", "status")
+	sessionResumeExpr := dialect.JSONExtract(drv, "metadata", "session_resume")
 	predicate, orderBy := currentTurnAuthority(drv, "turn_row")
 	updateQuery := r.db.Rebind(fmt.Sprintf(`
 		UPDATE task_session_messages
@@ -420,19 +430,19 @@ func (r *Repository) restoreClarificationMessages(
 		WHERE id = ? AND %s = ?
 		  AND %s
 		  AND %s
-		  AND turn_id = (
+		  AND (turn_id = (
 			SELECT turn_row.id
 			FROM task_session_turns turn_row
 			WHERE turn_row.task_session_id = task_session_messages.task_session_id
 			  AND %s
 			ORDER BY %s
 			LIMIT 1
-		  )
+		  ) OR %s IS NOT NULL)
 	`,
 		statusExpr,
 		clarificationResponseDeliveryPendingPredicate(drv, "task_session_messages"),
 		nonTerminalSessionPredicate("task_session_messages"),
-		predicate, orderBy,
+		predicate, orderBy, sessionResumeExpr,
 	))
 	restoredMetadataByMessage := make([]map[string]interface{}, len(messages))
 	for i, message := range messages {
@@ -504,6 +514,7 @@ func clarificationClaimQuery(driverName string) string {
 	pendingIDExpr := dialect.JSONExtract(driverName, "task_session_messages.metadata", "pending_id")
 	statusExpr := dialect.JSONExtract(driverName, "task_session_messages.metadata", "status")
 	bundlePendingIDExpr := dialect.JSONExtract(driverName, "bundle.metadata", "pending_id")
+	sessionResumeExpr := dialect.JSONExtract(driverName, "task_session_messages.metadata", "session_resume")
 	predicate, orderBy := currentTurnAuthority(driverName, "turn_row")
 	return fmt.Sprintf(`
 		UPDATE task_session_messages
@@ -512,14 +523,14 @@ func clarificationClaimQuery(driverName string) string {
 		  AND type = 'clarification_request'
 		  AND COALESCE(%s, '') IN ('', 'pending')
 		  AND %s
-		  AND turn_id = (
+		  AND (turn_id = (
 			SELECT turn_row.id
 			FROM task_session_turns turn_row
 			WHERE turn_row.task_session_id = task_session_messages.task_session_id
 			  AND %s
 			ORDER BY %s
 			LIMIT 1
-		  )
+		  ) OR %s IS NOT NULL)
 		  AND NOT EXISTS (
 			SELECT 1
 			FROM task_session_messages bundle
@@ -532,7 +543,7 @@ func clarificationClaimQuery(driverName string) string {
 		  )
 	`, dialect.JSONSet(driverName, "metadata", "status", clarificationStatusResponding), pendingIDExpr, statusExpr,
 		nonTerminalSessionPredicate("task_session_messages"),
-		predicate, orderBy, bundlePendingIDExpr)
+		predicate, orderBy, sessionResumeExpr, bundlePendingIDExpr)
 }
 
 func (r *Repository) loadClaimedClarificationBundle(
@@ -541,23 +552,24 @@ func (r *Repository) loadClaimedClarificationBundle(
 	drv, pendingID string,
 ) ([]*models.Message, error) {
 	claimedStatusExpr := dialect.JSONExtract(drv, "m.metadata", "status")
+	sessionResumeExpr := dialect.JSONExtract(drv, "m.metadata", "session_resume")
 	predicate, orderBy := currentTurnAuthority(drv, "turn_row")
 	rows, err := tx.QueryxContext(ctx, r.db.Rebind(fmt.Sprintf(`
 		SELECT m.id, m.task_session_id, m.task_id, m.turn_id, m.author_type, m.author_id,
 		       m.content, m.requests_input, m.type, m.metadata, m.created_at, m.updated_at
 		FROM task_session_messages m
 		WHERE %s = ? AND %s = ?
-		  AND m.turn_id = (
+		  AND (m.turn_id = (
 			SELECT turn_row.id
 			FROM task_session_turns turn_row
 			WHERE turn_row.task_session_id = m.task_session_id
 			  AND %s
 			ORDER BY %s
 			LIMIT 1
-		  )
+		  ) OR %s IS NOT NULL)
 		ORDER BY m.created_at ASC, m.id ASC
 	`, dialect.JSONExtract(drv, "m.metadata", "pending_id"), claimedStatusExpr,
-		predicate, orderBy)), pendingID, clarificationStatusResponding)
+		predicate, orderBy, sessionResumeExpr)), pendingID, clarificationStatusResponding)
 	if err != nil {
 		return nil, fmt.Errorf("load claimed clarification bundle: %w", err)
 	}
@@ -626,6 +638,203 @@ func (r *Repository) completeClaimedClarificationMessages(
 		message.UpdatedAt = updatedAt
 	}
 	return nil
+}
+
+// persistCriterionApprovalInTx auto-applies an approved
+// task_completion_criterion request by marking the named criterion met as a
+// human attestation, inside the same transaction that claims the bundle.
+// revise/reject leave no criteria change; the answering human is the verifier.
+func (r *Repository) persistCriterionApprovalInTx(
+	ctx context.Context,
+	tx *sqlx.Tx,
+	messages []*models.Message,
+	status string,
+	responses map[string]interface{},
+) error {
+	if status != clarificationStatusAnswered || len(messages) == 0 {
+		return nil
+	}
+	actorID := r.clarificationHumanActor(ctx)
+	for _, message := range messages {
+		if message == nil || message.Type != "clarification_request" || message.Metadata == nil {
+			continue
+		}
+		rawApproval, ok := message.Metadata["approval"]
+		if !ok || rawApproval == nil {
+			continue
+		}
+		subject, criterionID := approvalSubjectAndCriterion(rawApproval)
+		if (subject != clarificationprotocol.ApprovalSubjectTaskCompletionCriterion && subject != clarificationprotocol.ApprovalSubjectTaskCompletionCriteriaChange) ||
+			(subject == clarificationprotocol.ApprovalSubjectTaskCompletionCriterion && criterionID == "") {
+			continue
+		}
+		questionID, _ := message.Metadata["question_id"].(string)
+		resp, hasResp := responses[questionID]
+		if !hasResp {
+			continue
+		}
+		decision, _ := extractApprovalResponse(resp)
+		if subject == clarificationprotocol.ApprovalSubjectTaskCompletionCriteriaChange {
+			if err := r.persistCriteriaChangeApprovalTx(ctx, tx, message.TaskID, rawApproval, resp, decision); err != nil {
+				return fmt.Errorf("apply completion criteria change approval: %w", err)
+			}
+			continue
+		}
+		if decision != "approve" {
+			continue
+		}
+		if err := r.applyHumanAttestationTx(ctx, tx.Tx, message.TaskID, criterionID, actorID, ""); err != nil {
+			return fmt.Errorf("auto-apply criterion approval: %w", err)
+		}
+	}
+	return nil
+}
+
+func (r *Repository) persistCriteriaChangeApprovalTx(ctx context.Context, tx *sqlx.Tx, taskID string, rawApproval, rawResponse interface{}, decision string) error {
+	identity, ok := authn.IdentityFromContext(ctx)
+	if !ok || identity.Synthetic || strings.TrimSpace(identity.UserID) == "" {
+		return fmt.Errorf("authenticated human identity is required")
+	}
+	data, err := json.Marshal(rawApproval)
+	if err != nil {
+		return err
+	}
+	var meta clarificationprotocol.ApprovalMeta
+	if err := json.Unmarshal(data, &meta); err != nil || meta.CriteriaChange == nil {
+		return fmt.Errorf("criteria change approval metadata is invalid")
+	}
+	change := meta.CriteriaChange
+	current, err := r.readTaskCompletionGateTx(ctx, tx.Tx, taskID, false)
+	if err != nil {
+		return err
+	}
+	if decision != clarificationprotocol.ApprovalDecisionApprove {
+		feedback := approvalFeedback(rawResponse)
+		if feedback == "" {
+			return fmt.Errorf("human reason is required")
+		}
+		if decision == clarificationprotocol.ApprovalDecisionReject {
+			details, _ := json.Marshal(map[string]interface{}{
+				"old_criteria": change.OldCriteria, "new_criteria": change.ProposedCriteria,
+				"expected_revision": change.ExpectedRevision, "current_revision": current.Revision,
+				"plan_revision_id": change.PlanRevisionID, "plan_write_version": change.PlanWriteVersion,
+				"decision": decision,
+			})
+			if err := insertCompletionHistoryTx(ctx, tx.Tx, r.db.Rebind, models.TaskCompletionGateHistory{
+				ID: uuid.NewString(), TaskID: taskID, WorkspaceID: current.WorkspaceID, Revision: current.Revision,
+				Action: "criteria_change_rejected", ActorKind: "human", ActorID: identity.UserID,
+				Reason: feedback, Details: string(details), CreatedAt: r.nowUTC(),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if current.Revision != change.ExpectedRevision || current.CurrentPlanWriteVersion != change.PlanWriteVersion {
+		return repoerrors.ErrTaskCompletionCriteriaConflict
+	}
+	approvedCurrentPlan, err := r.hasApprovedTaskPlanRevisionTx(ctx, tx.Tx, taskID, change.PlanRevisionID, change.PlanWriteVersion)
+	if err != nil {
+		return err
+	}
+	if !approvedCurrentPlan {
+		return repoerrors.ErrTaskCompletionGateBlocked
+	}
+	// TODO: extract one protocol/model -> scope-only criterion helper; the three conversion loops below are identical.
+	proposedOld := make([]models.TaskCompletionCriterion, len(change.OldCriteria))
+	for i, item := range change.OldCriteria {
+		proposedOld[i] = models.TaskCompletionCriterion{ID: item.ID, Description: item.Description,
+			EvidenceSubject: models.TaskCompletionEvidenceSubject{Kind: item.EvidenceSubject.Kind, ID: item.EvidenceSubject.ID}}
+	}
+	oldSnapshot := make([]models.TaskCompletionCriterion, len(current.Criteria))
+	for i, item := range current.Criteria {
+		oldSnapshot[i] = models.TaskCompletionCriterion{ID: item.ID, Description: item.Description,
+			EvidenceSubject: models.TaskCompletionEvidenceSubject{Kind: item.EvidenceSubject.Kind, ID: item.EvidenceSubject.ID}}
+	}
+	oldScope, _ := json.Marshal(oldSnapshot)
+	expectedOld, _ := json.Marshal(proposedOld)
+	if string(oldScope) != string(expectedOld) {
+		return repoerrors.ErrTaskCompletionCriteriaConflict
+	}
+	proposed := make([]models.TaskCompletionCriterion, len(change.ProposedCriteria))
+	for i, item := range change.ProposedCriteria {
+		proposed[i] = models.TaskCompletionCriterion{ID: item.ID, Description: item.Description,
+			EvidenceSubject: models.TaskCompletionEvidenceSubject{Kind: item.EvidenceSubject.Kind, ID: item.EvidenceSubject.ID}}
+	}
+	feedback := approvalFeedback(rawResponse)
+	if strings.TrimSpace(feedback) == "" {
+		return fmt.Errorf("human reason is required")
+	}
+	details, _ := json.Marshal(map[string]interface{}{
+		"old_criteria": proposedOld, "new_criteria": proposed,
+		"expected_revision": change.ExpectedRevision, "current_revision": current.Revision,
+		"plan_revision_id": change.PlanRevisionID, "plan_write_version": change.PlanWriteVersion,
+		"decision": decision,
+	})
+	gateChange := models.TaskCompletionCriteriaChange{
+		TaskID: taskID, WorkspaceID: current.WorkspaceID, ExpectedRevision: change.ExpectedRevision,
+		ReplacementIntent: true, PlanRevisionID: change.PlanRevisionID, PlanWriteVersion: change.PlanWriteVersion,
+		Criteria: proposed, ActorKind: "human", ActorID: identity.UserID,
+		HumanConfirmationRevision: change.ExpectedRevision, HumanConfirmationReason: feedback, HistoryDetails: string(details),
+	}
+	if _, _, err := r.setTaskCompletionCriteriaTx(ctx, tx.Tx, gateChange, false); err != nil {
+		return err
+	}
+	return nil
+}
+
+func approvalFeedback(response interface{}) string {
+	data, err := json.Marshal(response)
+	if err != nil {
+		return ""
+	}
+	var payload map[string]interface{}
+	if json.Unmarshal(data, &payload) != nil {
+		return ""
+	}
+	if value, ok := payload["custom_text"].(string); ok {
+		return strings.TrimSpace(value)
+	}
+	if answer, ok := payload["answer"].(map[string]interface{}); ok {
+		if value, ok := answer["custom_text"].(string); ok {
+			return strings.TrimSpace(value)
+		}
+	}
+	if approval, ok := payload["approval"].(map[string]interface{}); ok {
+		if value, ok := approval["feedback"].(string); ok {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// clarificationHumanActor resolves the answering human identity from the
+// request context, falling back to a synthetic human id when none is present.
+func (r *Repository) clarificationHumanActor(ctx context.Context) string {
+	if identity, ok := authn.IdentityFromContext(ctx); ok && identity.UserID != "" {
+		return identity.UserID
+	}
+	return "human"
+}
+
+// approvalSubjectAndCriterion reads subject and criterion_id from a serialized
+// approval metadata value.
+func approvalSubjectAndCriterion(raw interface{}) (subject, criterionID string) {
+	switch a := raw.(type) {
+	case map[string]interface{}:
+		subject, _ = a["subject"].(string)
+		criterionID, _ = a["criterion_id"].(string)
+	default:
+		data, err := json.Marshal(raw)
+		if err == nil {
+			var m map[string]interface{}
+			if err := json.Unmarshal(data, &m); err == nil {
+				subject, _ = m["subject"].(string)
+				criterionID, _ = m["criterion_id"].(string)
+			}
+		}
+	}
+	return subject, criterionID
 }
 
 //nolint:cyclop,funlen,gocognit // The transaction persists one receipt per winning approval answer in a single pass.

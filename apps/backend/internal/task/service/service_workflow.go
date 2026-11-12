@@ -424,6 +424,12 @@ type MoveTaskOptions struct {
 	ExactOperation            *ExactTaskMoveOperation
 	AlreadyApplied            *bool
 	AllowActivePrimarySession bool
+	// ForceCoordinatorOverride is set only by an authenticated human HTTP/WS
+	// move that explicitly confirmed taking over the current step. It relaxes
+	// the coordinator and non-primary active-session guards for this move only;
+	// completion gates, destination validation, and workflow effects are still
+	// enforced. Agent and MCP callers must never set it.
+	ForceCoordinatorOverride bool
 	// AllowFailedToCompletedRecovery permits the trusted launch-recovery
 	// action to complete a failed task when it moves into a validated terminal
 	// workflow step. Ordinary task moves preserve failed and cancelled states.
@@ -638,6 +644,9 @@ func (s *Service) MoveTaskWithOptions(
 	if err := workflowmove.ValidateEntryOptions(entryOptions, change); err != nil {
 		return nil, err
 	}
+	if err := s.validateEntryOptionsForTask(ctx, task, entryOptions); err != nil {
+		return nil, err
+	}
 	// Only a new optioned move conflicts with a marker already in flight. A
 	// plain move falls through and clears a stranded marker below (moveID == "")
 	// so a stale marker can never permanently block ordinary moves.
@@ -647,12 +656,18 @@ func (s *Service) MoveTaskWithOptions(
 		}
 	}
 	// Entry options need a recipient. A step without auto-start can still
-	// receive a one-shot hand-off through an active task session, but a
-	// session-less move would otherwise accept and permanently drop the
-	// instructions/profile after the task update is committed.
+	// receive a one-shot hand-off through an active task session or an explicit
+	// recipient session, but a session-less move would otherwise accept and
+	// permanently drop the instructions/profile after the task update is
+	// committed. A forced new session needs the step to auto-start it.
 	if entryOptions != nil && targetStep != nil &&
 		!targetStep.HasOnEnterAction(wfmodels.OnEnterAutoStartAgent) &&
+		entryOptions.SessionID == "" &&
 		s.resolvePrimaryOrActiveSession(ctx, id) == nil {
+		return nil, workflowmove.ErrEntryTargetUnavailable
+	}
+	if entryOptions != nil && entryOptions.NewSession && targetStep != nil &&
+		!targetStep.HasOnEnterAction(wfmodels.OnEnterAutoStartAgent) {
 		return nil, workflowmove.ErrEntryTargetUnavailable
 	}
 	moveID, optionsJSON, err := prepareWorkflowMoveMarker(entryOptions)
@@ -1598,13 +1613,21 @@ func (s *Service) validateMoveSessions(ctx context.Context, taskID string, opts 
 		return fmt.Errorf("failed to list task sessions: %w", err)
 	}
 	for _, session := range sessions {
-		if isSessionMoveBlocked(session.State) {
-			if opts.AllowActivePrimarySession && session.IsPrimary {
-				continue
-			}
-			return transitionfailure.RuleObserved(transitionfailure.RuleActiveSession,
-				fmt.Sprintf("task has an active session (%s)", session.State), "session "+string(session.State))
+		if !isSessionMoveBlocked(session.State) {
+			continue
 		}
+		// A human who explicitly confirmed the takeover may move the task even
+		// while a primary or sibling session is starting/running. The session is
+		// left alone; the move's normal turn-end and step-entry handling still
+		// applies. Every non-forced caller keeps the existing guard.
+		if opts.ForceCoordinatorOverride {
+			continue
+		}
+		if opts.AllowActivePrimarySession && session.IsPrimary {
+			continue
+		}
+		return transitionfailure.RuleObserved(transitionfailure.RuleActiveSession,
+			fmt.Sprintf("task has an active session (%s)", session.State), "session "+string(session.State))
 	}
 	return nil
 }
@@ -1612,6 +1635,54 @@ func (s *Service) validateMoveSessions(ctx context.Context, taskID string, opts 
 func isSessionMoveBlocked(state models.TaskSessionState) bool {
 	return state == models.TaskSessionStateStarting ||
 		state == models.TaskSessionStateRunning
+}
+
+// validateEntryOptionsForTask applies the task-scope rules that
+// move.ValidateEntryOptions cannot: Office tasks own their session routing, an
+// explicit recipient must be a non-terminal, non-follow-up session of the moved
+// task, and every attached handoff session must belong to the moved task and
+// must not be the pre-move source session.
+func (s *Service) validateEntryOptionsForTask(ctx context.Context, task *models.Task, options *workflowmove.EntryOptions) error {
+	if options == nil || task == nil {
+		return nil
+	}
+	usesRouting := options.SessionID != "" || options.NewSession || options.Handoff != nil
+	if task.IsFromOffice && usesRouting {
+		return workflowmove.ErrEntryOptionsUnsupported
+	}
+	if options.SessionID != "" {
+		recipient, err := s.sessions.GetTaskSession(ctx, options.SessionID)
+		if err != nil || recipient == nil || recipient.TaskID != task.ID ||
+			isTerminalMoveRecipientState(recipient.State) || models.IsCompletionFollowUpSession(recipient.Metadata) {
+			return workflowmove.ErrRecipientSessionUnavailable
+		}
+	}
+	if options.Handoff != nil {
+		// Attachments are always "≠ source": the source is the session active
+		// before the move, which step entry records as the handoff origin. The
+		// recipient (options.SessionID) is deliberately not the source, so a
+		// recipient's own conversation may be attached.
+		sourceSessionID := ""
+		if source := s.resolvePrimaryOrActiveSession(ctx, task.ID); source != nil {
+			sourceSessionID = source.ID
+		}
+		for _, id := range options.Handoff.AttachedSessionIDs {
+			if sourceSessionID != "" && id == sourceSessionID {
+				return workflowmove.ErrInvalidHandoffRequest
+			}
+			attached, err := s.sessions.GetTaskSession(ctx, id)
+			if err != nil || attached == nil || attached.TaskID != task.ID {
+				return workflowmove.ErrInvalidHandoffRequest
+			}
+		}
+	}
+	return nil
+}
+
+func isTerminalMoveRecipientState(state models.TaskSessionState) bool {
+	return state == models.TaskSessionStateCompleted ||
+		state == models.TaskSessionStateFailed ||
+		state == models.TaskSessionStateCancelled
 }
 
 // resolvePrimaryOrActiveSession returns the primary session if it is in an active
@@ -1722,12 +1793,25 @@ type BulkMoveTasksResult struct {
 	MovedCount int
 }
 
+// BulkMoveOptions carries caller authority shared by every task in a bulk
+// move. ForceCoordinatorOverride is the human-confirmed takeover flag; it is
+// applied per task and does not make the batch atomic.
+type BulkMoveOptions struct {
+	ForceCoordinatorOverride bool
+}
+
 // BulkMoveSelectedTasks moves an explicit task list to a target workflow step.
 // The list order is treated as the visible UI order; tasks already in the
 // target step are skipped. Validation reads tasks one at a time because the UI
 // sends small selected batches; the move is not transactional if task state
 // changes between pre-validation and an individual MoveTask call.
 func (s *Service) BulkMoveSelectedTasks(ctx context.Context, taskIDs []string, targetWorkflowID, targetStepID string) (*BulkMoveTasksResult, error) {
+	return s.BulkMoveSelectedTasksWithOptions(ctx, taskIDs, targetWorkflowID, targetStepID, BulkMoveOptions{})
+}
+
+// BulkMoveSelectedTasksWithOptions is BulkMoveSelectedTasks with caller
+// authority for every task in the batch.
+func (s *Service) BulkMoveSelectedTasksWithOptions(ctx context.Context, taskIDs []string, targetWorkflowID, targetStepID string, opts BulkMoveOptions) (*BulkMoveTasksResult, error) {
 	ids := uniqueTaskIDs(taskIDs)
 	if len(ids) == 0 {
 		return &BulkMoveTasksResult{MovedCount: 0}, nil
@@ -1792,7 +1876,9 @@ func (s *Service) BulkMoveSelectedTasks(ctx context.Context, taskIDs []string, t
 		if task.WorkflowID == targetWorkflowID && task.WorkflowStepID == targetStepID {
 			continue
 		}
-		if _, err := s.MoveTask(ctx, task.ID, targetWorkflowID, targetStepID, 0); err != nil {
+		if _, err := s.MoveTaskWithOptions(ctx, task.ID, targetWorkflowID, targetStepID, 0, MoveTaskOptions{
+			ForceCoordinatorOverride: opts.ForceCoordinatorOverride,
+		}); err != nil {
 			return nil, fmt.Errorf("failed to move task %s: %w", task.ID, err)
 		}
 		movedCount++
@@ -2024,6 +2110,12 @@ func (s *Service) validateSelectedMoveBatch(ctx context.Context, taskIDs []strin
 // BulkMoveTasks moves all tasks from a source workflow/step to a target workflow/step.
 // If sourceStepID is empty, all tasks in the source workflow are moved.
 func (s *Service) BulkMoveTasks(ctx context.Context, sourceWorkflowID, sourceStepID, targetWorkflowID, targetStepID string) (*BulkMoveTasksResult, error) {
+	return s.BulkMoveTasksWithOptions(ctx, sourceWorkflowID, sourceStepID, targetWorkflowID, targetStepID, BulkMoveOptions{})
+}
+
+// BulkMoveTasksWithOptions is BulkMoveTasks with caller authority for every
+// task in the batch.
+func (s *Service) BulkMoveTasksWithOptions(ctx context.Context, sourceWorkflowID, sourceStepID, targetWorkflowID, targetStepID string, opts BulkMoveOptions) (*BulkMoveTasksResult, error) {
 	bulkActorKind, bulkActorID := steptelemetry.HumanOrSystemActor(ctx)
 	ctx = steptelemetry.WithAttribution(ctx, steptelemetry.Attribution{
 		Trigger: steptelemetry.TriggerBulkMove, ActorKind: bulkActorKind, ActorID: bulkActorID,
@@ -2076,7 +2168,9 @@ func (s *Service) BulkMoveTasks(ctx context.Context, sourceWorkflowID, sourceSte
 	}
 
 	for _, task := range orderedTasks {
-		if _, err := s.MoveTask(ctx, task.ID, targetWorkflowID, targetStepID, 0); err != nil {
+		if _, err := s.MoveTaskWithOptions(ctx, task.ID, targetWorkflowID, targetStepID, 0, MoveTaskOptions{
+			ForceCoordinatorOverride: opts.ForceCoordinatorOverride,
+		}); err != nil {
 			return nil, fmt.Errorf("failed to move task %s: %w", task.ID, err)
 		}
 		if s.bulkMoveAfterTaskForTest != nil {

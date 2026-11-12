@@ -42,13 +42,20 @@ func (h *Handlers) handleSpawnSession(ctx context.Context, msg *ws.Message) (*ws
 
 	spawner := h.resolveSpawnerSession(ctx, &req)
 	profileID := h.resolveSpawnAgentProfile(ctx, &req, spawner)
+	spawnOrigin := spawnOriginFromSession(spawner)
+	if spawner != nil && spawner.TaskID != req.TaskID {
+		// A spawn origin is only valid for a same-task sibling. Cross-task
+		// spawns are allowed in one workspace, but they carry no launch
+		// attribution because the origin cannot satisfy the same-task contract.
+		spawnOrigin = nil
+	}
 
 	resp, err := h.sessionLauncher.LaunchSession(ctx, &orchestrator.LaunchSessionRequest{
 		TaskID:         req.TaskID,
 		Intent:         orchestrator.IntentStart,
 		AgentProfileID: profileID,
 		Prompt:         req.Prompt,
-		SpawnOrigin:    spawnOriginFromSession(spawner),
+		SpawnOrigin:    spawnOrigin,
 	})
 	if err != nil {
 		if errors.Is(err, models.ErrWorkspacePreparing) {

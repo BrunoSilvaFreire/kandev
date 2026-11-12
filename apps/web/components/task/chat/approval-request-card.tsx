@@ -9,6 +9,7 @@ import { IconEdit, IconFileText } from "@tabler/icons-react";
 import type { ClarificationAnswer, ClarificationApprovalMeta } from "@/lib/types/http";
 import { buildApprovalAnswer, canSubmitRevise, type ApprovalDecision } from "@/lib/approval";
 import { useApprovalRequest } from "@/hooks/domains/comments/use-approval-request";
+import { ApprovalCriteriaChange } from "./approval-criteria-change";
 import { ClarificationMarkdown } from "./clarification-markdown";
 
 type ApprovalRequestCardProps = {
@@ -42,6 +43,9 @@ export function ApprovalRequestCard({
 }: ApprovalRequestCardProps) {
   const { t } = useTranslation();
   const reviseEnabled = canSubmitRevise({ feedback, commentCount, subjectEdited });
+  const change = approval.criteria_change;
+  const reasonRequired = approval.subject === "task_completion_criteria_change";
+  const reasonReady = feedback.trim().length > 0;
 
   return (
     <div className="space-y-3" data-testid="approval-request-card">
@@ -84,47 +88,78 @@ export function ApprovalRequestCard({
         </ClarificationMarkdown>
       ) : null}
 
+      {change ? <ApprovalCriteriaChange change={change} /> : null}
+
       <Textarea
         value={feedback}
         onChange={(event) => onFeedbackChange(event.target.value)}
-        placeholder={t("task:approvalFeedbackPlaceholder")}
+        placeholder={
+          reasonRequired ? t("task:approvalReasonRequired") : t("task:approvalFeedbackPlaceholder")
+        }
         className="min-h-[64px] resize-y text-xs"
         disabled={isSubmitting}
-        aria-label={t("task:approvalFeedbackPlaceholder")}
+        aria-label={
+          reasonRequired ? t("task:approvalReasonRequired") : t("task:approvalFeedbackPlaceholder")
+        }
       />
 
-      <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="cursor-pointer [@media(pointer:coarse)]:min-h-11"
-          onClick={() => onDecision("reject")}
-          disabled={isSubmitting}
-        >
-          {t("task:approvalReject")}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="cursor-pointer [@media(pointer:coarse)]:min-h-11"
-          onClick={() => onDecision("revise")}
-          disabled={isSubmitting || !reviseEnabled}
-          title={reviseEnabled ? undefined : t("task:approvalReviseHint")}
-        >
-          {t("task:approvalRevise")}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          className="cursor-pointer [@media(pointer:coarse)]:min-h-11"
-          onClick={() => onDecision("approve")}
-          disabled={isSubmitting}
-        >
-          {t("task:approvalApprove")}
-        </Button>
-      </div>
+      <ApprovalDecisionActions
+        reasonRequired={reasonRequired}
+        reasonReady={reasonReady}
+        reviseEnabled={reviseEnabled}
+        isSubmitting={isSubmitting}
+        onDecision={onDecision}
+      />
+    </div>
+  );
+}
+
+function ApprovalDecisionActions({
+  reasonRequired,
+  reasonReady,
+  reviseEnabled,
+  isSubmitting,
+  onDecision,
+}: {
+  reasonRequired: boolean;
+  reasonReady: boolean;
+  reviseEnabled: boolean;
+  isSubmitting: boolean;
+  onDecision: (decision: ApprovalDecision) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="cursor-pointer [@media(pointer:coarse)]:min-h-11"
+        onClick={() => onDecision("reject")}
+        disabled={isSubmitting || (reasonRequired && !reasonReady)}
+      >
+        {t("task:approvalReject")}
+      </Button>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="cursor-pointer [@media(pointer:coarse)]:min-h-11"
+        onClick={() => onDecision("revise")}
+        disabled={isSubmitting || !reviseEnabled}
+        title={reviseEnabled ? undefined : t("task:approvalReviseHint")}
+      >
+        {t("task:approvalRevise")}
+      </Button>
+      <Button
+        type="button"
+        size="sm"
+        className="cursor-pointer [@media(pointer:coarse)]:min-h-11"
+        onClick={() => onDecision("approve")}
+        disabled={isSubmitting || (reasonRequired && !reasonReady)}
+      >
+        {t("task:approvalApprove")}
+      </Button>
     </div>
   );
 }

@@ -73,6 +73,9 @@ export type TaskActivityEvent = {
     | "session_completed"
     | "route"
     | "document_revision"
+    | "document_created"
+    | "step_visit"
+    | "completion_gate"
     | "review_run";
   id: string;
   occurred_at: string;
@@ -81,6 +84,14 @@ export type TaskActivityEvent = {
   route?: TaskActivityRoute;
   document_revision?: TaskActivityDocumentRevision;
   review_run?: TaskActivityReviewRun;
+  step_visit?: {
+    id: string;
+    step_id: string;
+    ordinal: number;
+    provenance: string;
+    entered_at: string;
+  };
+  gate_history?: { action: string; actor_kind: string; revision: number; reason?: string };
 };
 
 export type TaskActivityPage = {

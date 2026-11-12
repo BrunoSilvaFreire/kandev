@@ -338,6 +338,7 @@ func (h *TaskHandlers) registerWS(dispatcher *ws.Dispatcher) {
 	dispatcher.RegisterFunc(ws.ActionTaskPlanCommentUpdate, h.wsUpdateTaskPlanComment)
 	dispatcher.RegisterFunc(ws.ActionTaskPlanCommentDelete, h.wsDeleteTaskPlanComment)
 	dispatcher.RegisterFunc(ws.ActionTaskDocumentsCatalog, h.wsListTaskDocumentsCatalog)
+	dispatcher.RegisterFunc(ws.ActionTaskDocumentReference, h.wsResolveTaskDocumentReference)
 	dispatcher.RegisterFunc(ws.ActionTaskDocumentGet, h.wsGetTaskDocument)
 	dispatcher.RegisterFunc(ws.ActionTaskDocumentRevisionsList, h.wsListTaskDocumentRevisions)
 	dispatcher.RegisterFunc(ws.ActionTaskActivityList, h.wsListTaskActivity)

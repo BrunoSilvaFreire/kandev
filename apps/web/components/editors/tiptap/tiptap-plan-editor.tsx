@@ -5,7 +5,6 @@ import { useTheme } from "@/components/theme/app-theme";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import Placeholder from "@tiptap/extension-placeholder";
-import Link from "@tiptap/extension-link";
 import Highlight from "@tiptap/extension-highlight";
 import Underline from "@tiptap/extension-underline";
 import TaskList from "@tiptap/extension-task-list";
@@ -36,6 +35,8 @@ import { useTranslation } from "react-i18next";
 import { useResponsiveBreakpoint } from "@/hooks/use-responsive-breakpoint";
 import { MIN_MARKDOWN_COLUMN_WIDTH } from "@/lib/markdown/table-resize";
 import { cn } from "@/lib/utils";
+import { useKandevReferenceClick } from "@/lib/kandev-links/use-kandev-reference-click";
+import { KandevReferenceLink } from "./kandev-reference-link";
 
 export type { CommentForEditor };
 
@@ -140,7 +141,10 @@ function buildEditorExtensions(
     createCodeBlockWithMermaid(lowlight, taskId),
     Markdown.configure({ html: true, transformPastedText: true, transformCopiedText: true }),
     Placeholder.configure({ placeholder }),
-    Link.configure({ openOnClick: false }),
+    KandevReferenceLink.configure({
+      openOnClick: false,
+      protocols: [{ scheme: "kandev", optionalSlashes: true }],
+    }),
     Highlight,
     Underline,
     TaskList,
@@ -453,6 +457,7 @@ export function TipTapPlanEditor(props: TipTapPlanEditorProps) {
   const { t } = useTranslation();
   const { resolvedTheme } = useTheme();
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const handleReferenceClick = useKandevReferenceClick();
   const { editor, editorRef, onSelectionChangeRef, onCommentClickRef, isReady, slash } =
     usePlanEditor(props);
 
@@ -495,6 +500,7 @@ export function TipTapPlanEditor(props: TipTapPlanEditorProps) {
   return (
     <div
       ref={wrapperRef}
+      onClick={handleReferenceClick}
       className={`tiptap-plan-wrapper markdown-body h-full relative ${resolvedTheme === "dark" ? "dark" : ""}`}
     >
       <EditorContent

@@ -6,6 +6,9 @@ import {
   fillMoveOverrides,
   MOVE_INSTRUCTIONS,
   seedMoveOverrideFixture,
+  selectMoveRecipient,
+  setMoveAutoStart,
+  setMoveHandoff,
   TARGET_STEP_MESSAGE,
   waitForMoveRequest,
 } from "./workflow-step-move-overrides-helpers";
@@ -60,7 +63,7 @@ async function openStepperMoveOptions(testPage: Parameters<typeof waitForMoveReq
   await testPage.getByTestId("workflow-step-Verify").hover();
   await expect(testPage.getByTestId("workflow-step-popover")).toBeVisible();
   await testPage.getByTestId("workflow-step-move-options-trigger").click();
-  await expect(testPage.getByTestId("workflow-move-instructions")).toBeVisible();
+  await expect(testPage.getByTestId("handoff-instructions")).toBeVisible();
 }
 
 test("moves with Ctrl+Enter and one-shot options from the desktop stepper", async ({
@@ -82,7 +85,7 @@ test("moves with Ctrl+Enter and one-shot options from the desktop stepper", asyn
   await openStepperMoveOptions(testPage);
   await fillMoveOverrides(testPage);
   const moveRequest = waitForMoveRequest(testPage, fixture.taskId);
-  await testPage.getByTestId("workflow-move-instructions").press("Control+Enter");
+  await testPage.getByTestId("handoff-instructions").press("Control+Enter");
 
   expect((await moveRequest).postDataJSON()).toEqual({
     workflow_id: expect.any(String),
@@ -137,7 +140,7 @@ test("uses the desktop next-step anchored form for the same one-shot move contra
   );
   await fillMoveOverrides(testPage);
   const moveRequest = waitForMoveRequest(testPage, fixture.taskId);
-  await testPage.getByTestId("workflow-move-submit").click();
+  await testPage.getByTestId("handoff-instructions").press("Control+Enter");
 
   expect((await moveRequest).postDataJSON()).toMatchObject({
     workflow_step_id: fixture.targetStepId,
@@ -173,10 +176,10 @@ test("keeps the desktop next-step form open when clicking a checkbox label", asy
   await expect(form).toBeVisible();
 
   await form.hover();
-  await form.getByText("Skip the step prompt", { exact: true }).click();
+  await form.getByText("Start agent automatically", { exact: true }).click();
 
   await expect(form).toBeVisible();
-  await expect(form.getByTestId("workflow-move-skip-step-prompt")).toBeChecked();
+  await expect(form.getByTestId("workflow-move-auto-start")).not.toBeChecked();
 });
 
 test("skip step prompt with instructions delivers only the instructions", async ({
@@ -269,4 +272,92 @@ test("skip step prompt without instructions starts no turn and parks for input",
   expect(await sessionState(apiClient, fixture.taskId, fixture.primarySessionId)).toBe(
     "WAITING_FOR_INPUT",
   );
+});
+
+test("moves to a chosen prior session via session_id", async ({
+  testPage,
+  apiClient,
+  seedData,
+}) => {
+  const fixture = await seedMoveOverrideFixture(
+    testPage,
+    apiClient,
+    seedData,
+    "Desktop Recipient Move",
+  );
+  await openStepperMoveOptions(testPage);
+  await selectMoveRecipient(testPage, "Agent");
+  const moveRequest = waitForMoveRequest(testPage, fixture.taskId);
+  await testPage.getByTestId("handoff-instructions").press("Control+Enter");
+
+  expect((await moveRequest).postDataJSON()).toMatchObject({
+    workflow_step_id: fixture.targetStepId,
+    entry_options: { session_id: fixture.primarySessionId },
+  });
+  await waitForStepCommitted(apiClient, fixture.taskId, fixture.targetStepId);
+});
+
+test("forces a fresh session via new_session", async ({ testPage, apiClient, seedData }) => {
+  const fixture = await seedMoveOverrideFixture(
+    testPage,
+    apiClient,
+    seedData,
+    "Desktop New Session Move",
+  );
+  await openStepperMoveOptions(testPage);
+  await selectMoveRecipient(testPage, "New session");
+  const moveRequest = waitForMoveRequest(testPage, fixture.taskId);
+  await testPage.getByTestId("handoff-instructions").press("Control+Enter");
+
+  expect((await moveRequest).postDataJSON()).toMatchObject({
+    workflow_step_id: fixture.targetStepId,
+    entry_options: { new_session: true },
+  });
+  await waitForStepCommitted(apiClient, fixture.taskId, fixture.targetStepId);
+});
+
+test("enters without starting the agent when auto-start is off", async ({
+  testPage,
+  apiClient,
+  seedData,
+}) => {
+  const fixture = await seedMoveOverrideFixture(
+    testPage,
+    apiClient,
+    seedData,
+    "Desktop Auto Start Off",
+  );
+  await openStepperMoveOptions(testPage);
+  await setMoveAutoStart(testPage, false);
+  const moveRequest = waitForMoveRequest(testPage, fixture.taskId);
+  // Auto-start off disables the instructions field, so Ctrl+Enter has no
+  // focused field to bubble from; submit with the form's Move Here button.
+  await testPage.getByTestId("workflow-step-move-here").click();
+
+  expect((await moveRequest).postDataJSON()).toMatchObject({
+    workflow_step_id: fixture.targetStepId,
+    entry_options: { skip_step_prompt: true },
+  });
+});
+
+test("moves with a handoff summary", async ({ testPage, apiClient, seedData }) => {
+  const fixture = await seedMoveOverrideFixture(
+    testPage,
+    apiClient,
+    seedData,
+    "Desktop Handoff Move",
+  );
+  await openStepperMoveOptions(testPage);
+  await setMoveHandoff(testPage, true);
+  const moveRequest = waitForMoveRequest(testPage, fixture.taskId);
+  await testPage.getByTestId("handoff-instructions").press("Control+Enter");
+
+  const body = (await moveRequest).postDataJSON() as {
+    entry_options?: { handoff?: { attached_session_ids?: string[]; discovery?: string } };
+  };
+  expect(body.entry_options?.handoff).toEqual({
+    attached_session_ids: [],
+    discovery: "none",
+  });
+  await waitForStepCommitted(apiClient, fixture.taskId, fixture.targetStepId);
 });

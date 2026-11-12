@@ -47,7 +47,7 @@ func TestNormalizeProfileUtilizationIDs(t *testing.T) {
 	if _, err := normalizeProfileUtilizationIDs([]string{"a", " "}); err == nil {
 		t.Fatal("blank id should be rejected")
 	}
-	tooMany := make([]string, maxProfileUtilizationIDs+1)
+	tooMany := make([]string, agentusage.MaxUtilizationProfileIDs+1)
 	for i := range tooMany {
 		tooMany[i] = string(rune('a'+i%26)) + string(rune('0'+i/26))
 	}

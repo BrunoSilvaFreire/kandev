@@ -207,6 +207,8 @@ func TestHandleSpawnSession_CrossTask_DefaultsToTargetPrimaryProfile(t *testing.
 
 	require.Len(t, orch.launchCalls, 1)
 	assert.Equal(t, "agent-profile-1", orch.launchCalls[0].AgentProfileID)
+	// A cross-task sender cannot satisfy the same-task spawn-origin contract.
+	assert.Nil(t, orch.launchCalls[0].SpawnOrigin)
 }
 
 // A LaunchSession failure surfaces as an internal error to the caller instead

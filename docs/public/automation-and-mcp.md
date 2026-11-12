@@ -816,6 +816,114 @@ When `create_task_kandev.repositories[].repository_url` is a canonical GitHub pu
 
 The task server runs inside agentctl's local runtime boundary. Its MCP routes do not use a separate bearer token. Do not expose agentctl ports; rely on the executor's process/network isolation and Kandev's session scoping.
 
+### Inspect and preview board operations
+
+`list_repositories_kandev` is available to a task agent, so it can resolve a
+`repository_id` and `default_branch` from its own session. `list_tasks_kandev`
+accepts optional `state`, `workflow_step_id`, and `query` filters, applied after
+the workspace read. `query` is a case-insensitive match against the task title,
+description, identifier, or ID; use it to find prior work without listing every
+workflow.
+
+Use `list_task_transitions_kandev` to read one task's current step, each named
+transition with its direction and destination step, and the current
+completion-gate snapshot before choosing a move:
+
+```json
+{ "task_id": "…" }
+```
+
+Use `move_task_kandev` with `dry_run: true` to preview a move. It runs the same
+authorization, archived-state, target-resolution, entry-option, same-step, and
+source-session checks as a real move, then reports `would_apply`, `would_defer`,
+or `no_op` without applying or deferring the move. A request a real move would
+reject (an unknown or foreign target step, an archived or unwritable task,
+invalid entry options) returns the same error. A current-step request reports
+`no_op`. The completion-gate verdict in a dry run is advisory
+(`gate_advisory`): the authoritative guard runs inside the move transaction and
+cannot be evaluated without applying a move. A real move that the gate refuses
+returns the structured blockers, unverified criteria, available transitions, and
+remediation unchanged.
+
+### Bulk moves and archives
+
+`bulk_task_operation_kandev` moves or archives up to 50 tasks in one call. It
+applies the operation to each task in order and returns one result per task; a
+task's failure does not stop the others, and the call is not atomic. Each task
+passes the same authorization, completion gate, deferral, and attribution as a
+single `move_task_kandev` or `archive_task_kandev` call. For `operation: "move"`,
+supply the same target fields as `move_task_kandev`; `dry_run` previews each
+move:
+
+```json
+{
+  "operation": "move",
+  "task_ids": ["…", "…"],
+  "workflow_id": "…",
+  "workflow_step_id": "…"
+}
+```
+
+`bulk_task_operation_kandev` is not part of the automation surface.
+
+### Resume, health, and quota
+
+`resume_session_with_handoff_kandev` (task surface only) resumes an eligible
+session of the caller's task or a direct child task. The utility agent extracts a
+context-dense handoff from the transcript, the live context is reset, and the
+handoff plus optional `instructions` (maximum 32 KiB) is dispatched as the next
+prompt. Eligibility and error codes match the human resume action:
+
+```json
+{ "session_id": "…", "instructions": "Focus on the failing migration test." }
+```
+
+`get_task_health_kandev` returns one task's state, current step, sessions with
+last activity and an estimated prompt-cache status, completion-gate blockers and
+unverified criteria, pending questions, and the last transition failure. The
+cache status is an estimate, not a provider value.
+`get_agent_profile_utilization_kandev` reads remaining quota for up to 50 agent
+profiles, so an agent can pick a profile before it starts work.
+
+### Inbox access for agents
+
+A task agent gets `list_pending_questions_kandev` read-only: it can see the
+questions blocking tasks it may see, but it cannot answer, dismiss, or snooze
+them, including its own. Answering stays on the external surface
+(`answer_question_kandev`). External and automation callers can also dismiss,
+snooze, or restore one inbox item with `manage_inbox_item_kandev`:
+
+```json
+{ "pending_id": "…", "action": "snooze", "snooze_duration": "4h" }
+```
+
+`action` is `dismiss`, `snooze`, or `restore`; `snooze_duration` is `1h`, `4h`,
+or `24h` (default `4h`). Restore is idempotent. The tool uses the same
+authorization, per-user sidecar, and durations as the web Inbox.
+
+### Human completion override stays in the UI
+
+No MCP tool lets an agent override a completion gate on its own authority. The
+human override remains available only through the task UI and the `MoveTask` HTTP
+path, where the authenticated operator supplies the gate revision and reason and
+the override record names that operator. Kandev does not expose an
+agent-initiated override request in MCP: a clarification answer cannot prove that
+the authenticated human who answered is the approver, and an in-session MCP call
+carries the task owner's identity rather than a recorded human approval.
+
+### Tool catalog
+
+[`mcp-tool-catalog.json`](mcp-tool-catalog.json) is a generated, checked-in
+catalog of every tool on every MCP surface with its description and input schema.
+A backend test in `internal/mcp/server` (`TestMCPToolCatalog`) compares the file
+against the live registrations and fails when they differ; regenerate it with
+`go test ./internal/mcp/server -run TestMCPToolCatalog -update`.
+
+`set_task_title_kandev` is capability-gated: it is registered only for a profile
+that carries the task-title capability, which is the one-shot title step. A task
+agent without that capability still sets a title with `update_task_kandev`, whose
+`title` field is bounded to 60 characters.
+
 <details>
 <summary>Office MCP and runtime CLI</summary>
 

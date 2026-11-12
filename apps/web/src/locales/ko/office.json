@@ -1018,5 +1018,6 @@
   "failedToLoadRouteAttempts": "경로 시도를 불러오지 못했습니다",
   "failedToLoadRoutingConfig": "라우팅 구성을 불러오지 못했습니다",
   "failedToLoadRoutingPreview": "라우팅 미리 보기를 불러오지 못했습니다",
-  "failedToLoadTaskQuorum": "작업 정족수를 불러오지 못했습니다"
+  "failedToLoadTaskQuorum": "작업 정족수를 불러오지 못했습니다",
+  "viewUsage": "사용량 보기"
 }

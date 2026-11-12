@@ -157,9 +157,10 @@ type workflowMovePreviewInput struct {
 }
 
 type reuseHint struct {
-	DestinationStepID  string
-	StepOwnerSessionID string
-	Exhausted          func(*models.TaskSession) bool
+	DestinationStepID       string
+	StepOwnerSessionID      string
+	AllowCompletionFollowUp bool
+	Exhausted               func(*models.TaskSession) bool
 	// DesignatedSessionID is the user-designated step primary (D7). It outranks
 	// profile matching, the exit author and freshness when selecting a reuse
 	// candidate.
@@ -245,21 +246,24 @@ func (s *Service) resolveWorkflowMovePreviewInput(
 	if destination != nil {
 		destStepID = destination.ID
 	}
-
+	// Preview requests represent explicit manual moves, even without options.
+	// Carry that identity on a transient copy so reuse eligibility matches live
+	// routing while the durable step remains available for draft resolution.
+	overlaidDestination := workflowmove.OverlayStep(destination, request.EntryOptions)
 	input := workflowMovePreviewInput{
 		TaskID:                   request.TaskID,
 		WorkflowStepID:           request.WorkflowStepID,
 		NoStepChange:             task.WorkflowID == request.WorkflowID && task.WorkflowStepID == request.WorkflowStepID,
 		SourceSession:            current,
 		Sessions:                 sessions,
-		Destination:              destination,
+		Destination:              overlaidDestination,
 		Source:                   source,
 		StartPolicy:              models.NormalizeWorkflowProfileSessionStartPolicy(string(destination.ProfileSessionStartPolicy)),
 		SourceEndPolicy:          models.WorkflowProfileSessionEndPolicyPark,
 		SessionlessLaunchAllowed: workflowmove.ShouldAutoStartAgent(destination, request.EntryOptions),
 		AgentResolver:            s.agentFamilyResolver,
 		EntryOptions:             request.EntryOptions,
-		ReuseHint:                s.buildReuseHint(ctx, request.TaskID, destStepID),
+		ReuseHint:                moveReuseHint(s.buildReuseHint(ctx, request.TaskID, destStepID), overlaidDestination),
 	}
 	if source != nil {
 		input.SourceEndPolicy = s.resolveStepProfileSessionEndPolicy(source)
@@ -276,7 +280,11 @@ func (s *Service) resolveWorkflowMovePreviewInput(
 		candidate.WorkflowAgentOverrides = request.CandidateWorkflowOverrides
 		profileTask = &candidate
 	}
-	s.resolveWorkflowMovePreviewRecipient(ctx, request.TaskID, profileTask, destination, &input)
+	// Resolve the candidate workflow's profile against the durable step first;
+	// only then overlay one-shot move options and identity onto the step copy.
+	// Overlaying before profile resolution can hide draft-bound profile data.
+	input.StartPolicy = models.NormalizeWorkflowProfileSessionStartPolicy(string(overlaidDestination.ProfileSessionStartPolicy))
+	s.resolveWorkflowMovePreviewRecipient(ctx, request.TaskID, profileTask, overlaidDestination, &input)
 	return input, nil
 }
 
@@ -287,6 +295,9 @@ func (s *Service) resolveWorkflowMovePreviewRecipient(
 	destination *wfmodels.WorkflowStep,
 	input *workflowMovePreviewInput,
 ) {
+	if s.previewEntryOverrideRecipient(taskID, destination, input) {
+		return
+	}
 	if destination.SessionTarget != nil {
 		input.ExplicitTarget = true
 		target, profileID, err := s.resolvePreviewWorkflowSessionTarget(ctx, taskID, profileTask, destination)
@@ -331,6 +342,38 @@ func (s *Service) resolveWorkflowMovePreviewRecipient(
 	input.TargetPassthrough = profile.CLIPassthrough
 	input.DynamicProfile = profile.AgentID == agents.DynamicAgentID ||
 		strings.EqualFold(profile.AgentName, agents.DynamicAgentID)
+}
+
+// previewEntryOverrideRecipient honors a one-shot recipient session chosen on a
+// move entry. It sets the same fields the explicit-target route uses so the
+// previewed recipient is the pinned session. Terminal, completion-follow-up, or
+// missing recipients fall through to normal preview routing (the committed move
+// would reject them).
+func (s *Service) previewEntryOverrideRecipient(
+	taskID string, destination *wfmodels.WorkflowStep, input *workflowMovePreviewInput,
+) bool {
+	if destination == nil || destination.EntryRouting == nil || destination.EntryRouting.SessionID == "" {
+		return false
+	}
+	recipient := previewSessionByID(input.Sessions, destination.EntryRouting.SessionID)
+	if recipient == nil || recipient.TaskID != taskID ||
+		isTerminalSessionState(recipient.State) || models.IsCompletionFollowUpSession(recipient.Metadata) {
+		return false
+	}
+	input.ExplicitTarget = true
+	input.TargetSession = recipient
+	input.TargetProfileID = recipient.AgentProfileID
+	input.StartPolicy = models.WorkflowProfileSessionStartPolicyReuse
+	return true
+}
+
+func previewSessionByID(sessions []*models.TaskSession, id string) *models.TaskSession {
+	for _, session := range sessions {
+		if session != nil && session.ID == id {
+			return session
+		}
+	}
+	return nil
 }
 
 func (s *Service) previewStepAgentProfile(ctx context.Context, step *wfmodels.WorkflowStep, task *models.Task, sessionless bool) (string, error) {
@@ -652,13 +695,20 @@ func isReusableCandidate(session *models.TaskSession, profileID, excludeID strin
 			return false
 		}
 	}
-	if models.IsCompletionFollowUpSession(session.Metadata) || isTerminalSessionState(session.State) {
+	markedFollowUp := models.IsCompletionFollowUpSession(session.Metadata)
+	designatedFollowUp := markedFollowUp && session.ID == hint.DesignatedSessionID
+	if (markedFollowUp && (!hint.AllowCompletionFollowUp || designatedFollowUp)) || isTerminalSessionState(session.State) {
 		return false
 	}
 	if hint.Exhausted != nil && hint.Exhausted(session) {
 		return false
 	}
 	return true
+}
+
+func moveReuseHint(hint reuseHint, step *wfmodels.WorkflowStep) reuseHint {
+	hint.AllowCompletionFollowUp = step != nil && step.EntryRouting != nil && step.EntryRouting.ExplicitMove
+	return hint
 }
 
 func isBetterReusableSession(candidate, currentBest *models.TaskSession, hint reuseHint) bool {

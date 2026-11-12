@@ -77,7 +77,8 @@ type resumeAndPromptOrchestrator interface {
 }
 
 type resumeHandoffOrchestrator interface {
-	ResumeWithHandoff(ctx context.Context, sessionID, instructions string) (orchestrator.ResumeHandoffResult, error)
+	ResumeWithHandoff(ctx context.Context, sessionID string, req orchestrator.HandoffRequest) (orchestrator.ResumeHandoffResult, error)
+	DraftHandoff(ctx context.Context, sessionID string, req orchestrator.HandoffRequest) (orchestrator.HandoffDraftResult, error)
 }
 
 // AtomicQueuedPromptCoordinator exposes admission limits and committed prompt delivery.
@@ -283,6 +284,7 @@ func (h *MessageHandlers) registerHTTP(router *gin.Engine) {
 	api.GET("/task-sessions/:id/messages", h.httpListMessages) // Alias for SSR compatibility
 	api.GET("/task-sessions/:id/messages/:message_id/shell-output", h.httpGetShellOutput)
 	api.POST("/task-sessions/:id/resume-with-handoff", h.httpResumeWithHandoff)
+	api.POST("/task-sessions/:id/handoff-draft", h.httpHandoffDraft)
 }
 
 func (h *MessageHandlers) httpGetShellOutput(c *gin.Context) {
@@ -350,7 +352,7 @@ func (h *MessageHandlers) httpResumeWithHandoff(c *gin.Context) {
 		return
 	}
 
-	instructions, ok := bindResumeHandoffBody(c)
+	req, ok := bindResumeHandoffBody(c)
 	if !ok {
 		return
 	}
@@ -362,7 +364,7 @@ func (h *MessageHandlers) httpResumeWithHandoff(c *gin.Context) {
 		return
 	}
 
-	result, err := runner.ResumeWithHandoff(c.Request.Context(), sessionID, instructions)
+	result, err := runner.ResumeWithHandoff(c.Request.Context(), sessionID, req)
 	if err != nil {
 		h.writeResumeHandoffError(c, sessionID, err)
 		return
@@ -371,28 +373,54 @@ func (h *MessageHandlers) httpResumeWithHandoff(c *gin.Context) {
 	c.JSON(http.StatusOK, result)
 }
 
-func bindResumeHandoffBody(c *gin.Context) (string, bool) {
+func (h *MessageHandlers) httpHandoffDraft(c *gin.Context) {
+	sessionID := strings.TrimSpace(c.Param("id"))
+	if sessionID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid payload"})
+		return
+	}
+
+	req, ok := bindResumeHandoffBody(c)
+	if !ok {
+		return
+	}
+
+	runner, ok := h.orchestrator.(resumeHandoffOrchestrator)
+	if !ok || runner == nil {
+		h.logger.Error("handoff draft orchestrator not available")
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "orchestrator unavailable"})
+		return
+	}
+
+	result, err := runner.DraftHandoff(c.Request.Context(), sessionID, req)
+	if err != nil {
+		h.writeHandoffDraftError(c, sessionID, err)
+		return
+	}
+
+	c.JSON(http.StatusOK, result)
+}
+
+func bindResumeHandoffBody(c *gin.Context) (orchestrator.HandoffRequest, bool) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxResumeHandoffBodyBytes)
 
-	var req struct {
-		Instructions string `json:"instructions"`
-	}
+	var req orchestrator.HandoffRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		if c.Request.ContentLength > maxResumeHandoffBodyBytes {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "payload too large"})
-			return "", false
+			return orchestrator.HandoffRequest{}, false
 		}
 		var maxBytesErr *http.MaxBytesError
 		if errors.As(err, &maxBytesErr) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "payload too large"})
-			return "", false
+			return orchestrator.HandoffRequest{}, false
 		}
 		if !errors.Is(err, io.EOF) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid payload"})
-			return "", false
+			return orchestrator.HandoffRequest{}, false
 		}
 	}
-	return req.Instructions, true
+	return req, true
 }
 
 func (h *MessageHandlers) writeResumeHandoffError(c *gin.Context, sessionID string, err error) {
@@ -401,15 +429,37 @@ func (h *MessageHandlers) writeResumeHandoffError(c *gin.Context, sessionID stri
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 	case errors.Is(err, repoerrors.ErrTaskNotFound), errors.Is(err, sql.ErrNoRows), strings.Contains(err.Error(), "session not found"):
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+	case errors.Is(err, orchestrator.ErrInvalidHandoffRequest):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request", "error_code": "invalid_request"})
 	case errors.Is(err, orchestrator.ErrSessionNotEligible):
 		c.JSON(http.StatusBadRequest, gin.H{"error": "not_eligible", "error_code": "not_eligible"})
 	case errors.Is(err, orchestrator.ErrProviderUnavailable):
 		c.JSON(http.StatusBadRequest, gin.H{"error": "provider_unavailable", "error_code": "provider_unavailable"})
 	case errors.Is(err, orchestrator.ErrExtractionFailed), errors.Is(err, orchestrator.ErrResumeHandoffEmpty):
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "extraction_failed", "error_code": "extraction_failed"})
+	case errors.Is(err, orchestrator.ErrContextResetFailed):
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "context_reset_failed", "error_code": "context_reset_failed"})
 	default:
 		h.logger.Error("resume with handoff failed", zap.String("session_id", sessionID), zap.Error(err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to resume with handoff"})
+	}
+}
+
+// writeHandoffDraftError maps a draft failure to the resume error codes minus
+// not_eligible and provider_unavailable, which a draft never produces.
+func (h *MessageHandlers) writeHandoffDraftError(c *gin.Context, sessionID string, err error) {
+	switch {
+	case service.IsForbidden(err):
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+	case errors.Is(err, repoerrors.ErrTaskNotFound), errors.Is(err, sql.ErrNoRows), strings.Contains(err.Error(), "session not found"):
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
+	case errors.Is(err, orchestrator.ErrInvalidHandoffRequest):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request", "error_code": "invalid_request"})
+	case errors.Is(err, orchestrator.ErrExtractionFailed), errors.Is(err, orchestrator.ErrResumeHandoffEmpty):
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "extraction_failed", "error_code": "extraction_failed"})
+	default:
+		h.logger.Error("handoff draft failed", zap.String("session_id", sessionID), zap.Error(err))
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to draft handoff"})
 	}
 }
 

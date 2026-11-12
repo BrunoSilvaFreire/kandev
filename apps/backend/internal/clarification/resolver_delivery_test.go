@@ -12,6 +12,7 @@ import (
 	"github.com/kandev/kandev/internal/events"
 	"github.com/kandev/kandev/internal/events/bus"
 	taskmodels "github.com/kandev/kandev/internal/task/models"
+	"github.com/kandev/kandev/internal/task/repository/repoerrors"
 )
 
 type resolverDeliveryMessageCreator struct {
@@ -24,6 +25,7 @@ type resolverDeliveryMessageCreator struct {
 	claimHasDeadline bool
 	claimContextErr  error
 	claimDeadlineIn  time.Duration
+	claimErr         error
 	restoreCalls     int
 	published        [][]*taskmodels.Message
 }
@@ -45,6 +47,9 @@ func (s *resolverDeliveryMessageCreator) CompleteActiveClarificationBundle(
 	pendingID, status string,
 	responses map[string]interface{},
 ) ([]*taskmodels.Message, bool, error) {
+	if s.claimErr != nil {
+		return nil, false, s.claimErr
+	}
 	deadline, hasDeadline := ctx.Deadline()
 	s.claimHasDeadline = hasDeadline
 	if hasDeadline {
@@ -75,6 +80,27 @@ func (s *resolverDeliveryMessageCreator) CompleteActiveClarificationBundle(
 		claimed = append(claimed, cloneResolverMessage(message))
 	}
 	return claimed, len(claimed) > 0, nil
+}
+
+func TestCriteriaChangeStaleClaimReturnsVisibleRefreshError(t *testing.T) {
+	const pendingID = "pending-criteria-change-stale"
+	message := resolverDeliveryMessage(pendingID, "message-criteria-change-stale", "turn-1")
+	resolver, _, repo, creator, _ := newResolverDeliveryFixture(t, pendingID, []*taskmodels.Message{message})
+	creator.claimErr = repoerrors.ErrTaskCompletionCriteriaConflict
+	questions := []Question{ApprovalQuestion("Replace completion criteria")}
+	outcome := Outcome{Answers: []Answer{{
+		QuestionID: ApprovalQuestionID, SelectedOptions: []string{ApprovalDecisionApprove},
+		CustomText: "Reviewed the proposed change.",
+	}}}
+	approval := &ApprovalOutcome{Subject: ApprovalSubjectTaskCompletionCriteriaChange, Decision: ApprovalDecisionApprove}
+
+	_, claimed, err := resolver.claimAndDeliver(context.Background(), pendingID, "session-1", "task-1", questions, outcome, approval)
+	if !errors.Is(err, ErrCriteriaChangeApprovalStale) || claimed {
+		t.Fatalf("stale criteria approval = claimed %v, err %v; want visible stale error without a claim", claimed, err)
+	}
+	if got := stringFromMetadata(repo.messages[pendingID][0].Metadata, metaStatusKey); got != string(StatusPending) {
+		t.Fatalf("stale criteria approval status = %q, want pending", got)
+	}
 }
 
 func (s *resolverDeliveryMessageCreator) FinalizeClarificationResponseDelivery(

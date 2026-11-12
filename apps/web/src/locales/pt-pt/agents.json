@@ -420,5 +420,18 @@
   "watcherKindGithubIssue": "Issues do GitHub",
   "watcherKindGithubReview": "Revisões de PR do GitHub",
   "watcherKindJira": "Jira",
-  "watcherKindLinear": "Linear"
+  "watcherKindLinear": "Linear",
+  "dynamicCandidateBaseWeight": "Peso base",
+  "dynamicCandidateBaseWeightHelp": "Pesos mais elevados aumentam a proporção deste candidato entre os perfis elegíveis. Os valores vão de 1 a 100.",
+  "dynamicCandidateBaseWeightInvalid": "O peso base tem de ser um número inteiro entre 1 e 100.",
+  "dynamicSelectionLegacy": "Classificação anterior",
+  "dynamicSelectionLegacyHelp": "Usa a classificação existente com base nas etiquetas de preferência, quota restante e estado do fornecedor.",
+  "dynamicSelectionOrdered": "Ordem configurada",
+  "dynamicSelectionOrderedHelp": "Tenta os candidatos elegíveis pela ordem apresentada acima.",
+  "dynamicSelectionPreferencesIgnored": "As etiquetas de preferência não alteram a ordem dos candidatos nesta estratégia.",
+  "dynamicSelectionRoundRobin": "Rotação",
+  "dynamicSelectionRoundRobinHelp": "Roda o candidato inicial após cada encaminhamento confirmado.",
+  "dynamicSelectionStrategy": "Estratégia de seleção",
+  "dynamicSelectionWeighted": "Com pesos",
+  "dynamicSelectionWeightedHelp": "Escolhe candidatos elegíveis com base nos respetivos pesos, ajustados pela utilização recente."
 }

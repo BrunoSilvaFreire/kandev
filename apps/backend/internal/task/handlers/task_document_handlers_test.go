@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/kandev/kandev/internal/auth/authn"
 	"github.com/kandev/kandev/internal/task/dto"
+	"github.com/kandev/kandev/internal/task/models"
 	"github.com/kandev/kandev/internal/task/service"
 	ws "github.com/kandev/kandev/pkg/websocket"
 )
@@ -13,6 +15,7 @@ import (
 func newDocumentTestHandlers(t *testing.T) *TaskHandlers {
 	t.Helper()
 	h, repo := newPlanTestHandlersWithRepo(t)
+	h.service = service.NewService(service.Repos{Tasks: repo, Workspaces: repo}, nil, h.logger, service.RepositoryDiscoveryConfig{})
 	h.documentService = service.NewDocumentService(repo, h.logger)
 	h.documentCatalog = service.NewDocumentCatalogService(h.documentService, h.planService, h.logger)
 	return h
@@ -52,6 +55,72 @@ func TestTaskDocumentsCatalog_MergesPlanAndDocuments(t *testing.T) {
 	}
 	if len(keys) != 2 || keys[0] != "plan" || keys[1] != "architecture" {
 		t.Fatalf("catalog keys = %v, want [plan architecture]", keys)
+	}
+}
+
+func TestTaskDocumentReferenceResolvesOnlyRecordedSessionRevision(t *testing.T) {
+	service.SetTenancyEnforced(true)
+	t.Cleanup(func() { service.SetTenancyEnforced(false) })
+	h, repo := newPlanTestHandlersWithRepo(t)
+	h.service = service.NewService(service.Repos{Tasks: repo, Workspaces: repo}, nil, h.logger, service.RepositoryDiscoveryConfig{})
+	h.documentService = service.NewDocumentService(repo, h.logger)
+	h.documentCatalog = service.NewDocumentCatalogService(h.documentService, h.planService, h.logger)
+	ctx := context.Background()
+	if err := repo.CreateTaskSession(ctx, &models.TaskSession{ID: "source-session", TaskID: planTaskID}); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := h.documentService.CreateOrUpdateDocumentWithProvenance(
+		ctx, planTaskID, "architecture", "spec", "Architecture", "body", "agent", "Agent",
+		service.DocumentWriteProvenance{SourceTaskID: planTaskID, SourceSessionID: "source-session"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := func(sessionID string) *ws.Message {
+		return planMsg(t, ws.ActionTaskDocumentReference, `{"task_id":"`+planTaskID+`","session_id":"`+sessionID+`","document_id":"`+doc.ID+`"}`)
+	}
+	out, err := h.wsResolveTaskDocumentReference(ctx, msg("source-session"))
+	if err != nil || out.Type != ws.MessageTypeResponse {
+		t.Fatalf("resolve response = %+v, err %v", out, err)
+	}
+	var result struct {
+		Key   string `json:"key"`
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal(out.Payload, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Key != "architecture" || result.Title != "Architecture" {
+		t.Fatalf("reference metadata = %+v", result)
+	}
+	missing, err := h.wsResolveTaskDocumentReference(ctx, msg("other-session"))
+	if err != nil || missing.Type != ws.MessageTypeError {
+		t.Fatalf("mismatched source session response = %+v, err %v; want unavailable error", missing, err)
+	}
+	var unavailable ws.ErrorPayload
+	if err := json.Unmarshal(missing.Payload, &unavailable); err != nil {
+		t.Fatal(err)
+	}
+
+	workspace, err := repo.GetWorkspace(ctx, planTestWS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace.OwnerID = "workspace-owner"
+	if err := repo.UpdateWorkspace(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	deniedCtx := authn.WithIdentity(ctx, authn.Identity{UserID: "unauthorized-caller", Role: authn.RoleMember})
+	denied, err := h.wsResolveTaskDocumentReference(deniedCtx, msg("source-session"))
+	if err != nil || denied.Type != ws.MessageTypeError {
+		t.Fatalf("unauthorized reference response = %+v, err %v; want unavailable error", denied, err)
+	}
+	var deniedError ws.ErrorPayload
+	if err := json.Unmarshal(denied.Payload, &deniedError); err != nil {
+		t.Fatal(err)
+	}
+	if deniedError.Code != unavailable.Code || deniedError.Message != unavailable.Message {
+		t.Fatalf("denied error = %+v, missing-reference error = %+v", deniedError, unavailable)
 	}
 }
 

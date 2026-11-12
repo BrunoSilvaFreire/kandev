@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/kandev/kandev/internal/agent/agents"
@@ -47,6 +48,33 @@ func TestValidateDynamicAgentProfilePreferences(t *testing.T) {
 			t.Fatalf("error = %v, want %v", err, ErrInvalidDynamicPreferences)
 		}
 	})
+
+	t.Run("defaults omitted weights and accepts a configured strategy", func(t *testing.T) {
+		profile := base()
+		strategy := models.DynamicSelectionWeighted
+		profile.SelectionStrategy = &strategy
+		if err := validateDynamicAgentProfile(profile); err != nil {
+			t.Fatalf("validate: %v", err)
+		}
+		if profile.Candidates[0].BaseWeight == nil || *profile.Candidates[0].BaseWeight != 1 {
+			t.Fatalf("base weight = %v, want 1", profile.Candidates[0].BaseWeight)
+		}
+	})
+
+	t.Run("rejects unknown strategy and invalid weight with field paths", func(t *testing.T) {
+		badStrategy := base()
+		strategy := "random"
+		badStrategy.SelectionStrategy = &strategy
+		if err := validateDynamicAgentProfile(badStrategy); !errors.Is(err, ErrInvalidDynamicSelectionStrategy) || !strings.Contains(err.Error(), "selection_strategy") {
+			t.Fatalf("strategy error = %v", err)
+		}
+		badWeight := base()
+		zero := 0
+		badWeight.Candidates[0].BaseWeight = &zero
+		if err := validateDynamicAgentProfile(badWeight); !errors.Is(err, ErrInvalidDynamicCandidateWeight) || !strings.Contains(err.Error(), "candidates[0].base_weight") {
+			t.Fatalf("weight error = %v", err)
+		}
+	})
 }
 
 func TestDynamicProfilePreferencesRoundTripThroughController(t *testing.T) {
@@ -74,10 +102,11 @@ func TestDynamicProfilePreferencesRoundTripThroughController(t *testing.T) {
 		AgentID: agents.DynamicAgentID,
 		Name:    "Review",
 		Dynamic: &dto.DynamicAgentProfileDTO{
-			PreferredTags: []string{"Claude", "subscription"},
-			AvoidedTags:   []string{"gemini"},
+			SelectionStrategy: dynamicSelectionStringPointer(models.DynamicSelectionWeighted),
+			PreferredTags:     []string{"Claude", "subscription"},
+			AvoidedTags:       []string{"gemini"},
 			Candidates: []dto.DynamicAgentCandidateDTO{{
-				Position: 0, ExecutionProfileID: candidate.ID, Enabled: true,
+				Position: 0, ExecutionProfileID: candidate.ID, Enabled: true, BaseWeight: intPointer(6),
 				Rules: map[string]string{"on_provider_error": "try_next"},
 			}},
 		},
@@ -90,17 +119,41 @@ func TestDynamicProfilePreferencesRoundTripThroughController(t *testing.T) {
 	}
 	assertTagList(t, "created preferred", created.Dynamic.PreferredTags, []string{"claude", "subscription"})
 	assertTagList(t, "created avoided", created.Dynamic.AvoidedTags, []string{"gemini"})
+	if created.Dynamic.SelectionStrategy == nil || *created.Dynamic.SelectionStrategy != models.DynamicSelectionWeighted || created.Dynamic.Candidates[0].BaseWeight == nil || *created.Dynamic.Candidates[0].BaseWeight != 6 {
+		t.Fatalf("created selection settings = %#v", created.Dynamic)
+	}
 
 	dynamicRepo, ok := repo.(store.DynamicProfileRepository)
 	if !ok {
 		t.Fatalf("repo does not implement DynamicProfileRepository")
 	}
-	reloaded, _, err := dynamicRepo.GetDynamicAgentProfile(ctx, created.ID)
+	reloaded, reloadedRoutes, err := dynamicRepo.GetDynamicAgentProfile(ctx, created.ID)
 	if err != nil {
 		t.Fatalf("reload dynamic profile: %v", err)
 	}
 	assertTagList(t, "stored preferred", reloaded.PreferredTags, []string{"claude", "subscription"})
 	assertTagList(t, "stored avoided", reloaded.AvoidedTags, []string{"gemini"})
+	if reloaded.SelectionStrategy == nil || *reloaded.SelectionStrategy != models.DynamicSelectionWeighted || len(reloadedRoutes) != 1 || reloadedRoutes[0].BaseWeight != 6 {
+		t.Fatalf("stored selection settings = %#v, response = %#v", reloaded, created.Dynamic)
+	}
+	invalid := "not-a-strategy"
+	renamed := "Should not persist"
+	if _, err := ctrl.UpdateProfile(ctx, UpdateProfileRequest{
+		ID: created.ID, Name: &renamed,
+		Dynamic: &dto.DynamicAgentProfileDTO{
+			Version: created.Dynamic.Version, SelectionStrategy: &invalid,
+			Candidates: []dto.DynamicAgentCandidateDTO{{
+				Position: 0, ExecutionProfileID: candidate.ID, Enabled: true,
+				Rules: map[string]string{"on_provider_error": "try_next"},
+			}},
+		},
+	}); !errors.Is(err, ErrInvalidDynamicSelectionStrategy) {
+		t.Fatalf("invalid strategy update error = %v", err)
+	}
+	afterRejected, err := repo.GetAgentProfile(ctx, created.ID)
+	if err != nil || afterRejected.Name != "Review" || reloaded.Version != created.Dynamic.Version {
+		t.Fatalf("invalid update partially changed profile: profile=%#v config=%#v err=%v", afterRejected, reloaded, err)
+	}
 
 	if _, err := ctrl.CreateProfile(ctx, CreateProfileRequest{
 		AgentID: agents.DynamicAgentID,
@@ -117,6 +170,10 @@ func TestDynamicProfilePreferencesRoundTripThroughController(t *testing.T) {
 		t.Fatalf("overlap create error = %v, want %v", err, ErrInvalidDynamicPreferences)
 	}
 }
+
+func dynamicSelectionStringPointer(value string) *string { return &value }
+
+func intPointer(value int) *int { return &value }
 
 func assertTagList(t *testing.T, label string, got, want []string) {
 	t.Helper()

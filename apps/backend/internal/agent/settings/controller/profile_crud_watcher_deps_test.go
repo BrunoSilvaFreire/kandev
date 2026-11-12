@@ -14,7 +14,9 @@ import (
 // fakeSessionChecker stubs the active-session lookup so the watcher-deps
 // path is exercised independently of the existing active-session guard.
 type fakeSessionChecker struct {
-	activeTasks []agentdto.ActiveTaskInfo
+	activeTasks         []agentdto.ActiveTaskInfo
+	selectionCleanupIDs []string
+	selectionCleanupErr error
 }
 
 func (f *fakeSessionChecker) HasActiveTaskSessionsByAgentProfile(context.Context, string) (bool, error) {
@@ -29,11 +31,17 @@ func (f *fakeSessionChecker) GetActiveTaskInfoByAgentProfile(context.Context, st
 	return f.activeTasks, nil
 }
 
+func (f *fakeSessionChecker) DeleteDynamicProfileSelectionState(_ context.Context, profileID string) error {
+	f.selectionCleanupIDs = append(f.selectionCleanupIDs, profileID)
+	return f.selectionCleanupErr
+}
+
 // fakeAutomationDependencyChecker returns a canned list of enabled automations
 // bound to the profile.
 type fakeAutomationDependencyChecker struct {
 	refs         []AutomationReference
 	err          error
+	disableErr   error
 	disableCalls int
 }
 
@@ -47,6 +55,9 @@ func (f *fakeAutomationDependencyChecker) DisableAutomationsByAgentProfile(
 	context.Context, string,
 ) ([]AutomationReference, error) {
 	f.disableCalls++
+	if f.disableErr != nil {
+		return nil, f.disableErr
+	}
 	return f.refs, nil
 }
 
@@ -269,5 +280,144 @@ func TestDeleteProfile_NoWatchersStillSucceeds(t *testing.T) {
 
 	if _, err := ctrl.DeleteProfile(context.Background(), "prof-1", false); err != nil {
 		t.Fatalf("no watchers should not block delete, got %v", err)
+	}
+}
+
+func TestDeleteDynamicProfile_CleansSelectionStateAfterSoftDelete(t *testing.T) {
+	ctrl := newTestController(nil)
+	ctrl.SetDynamicAgentRoutingEnabled(true)
+	st := newFakeStore()
+	profile := &models.AgentProfile{ID: "dynamic-profile-1", AgentID: agents.DynamicAgentID, Name: "Dynamic"}
+	st.profiles[agents.DynamicAgentID] = []*models.AgentProfile{profile}
+	ctrl.repo = st
+	checker := &fakeSessionChecker{}
+	ctrl.sessionChecker = checker
+
+	// The row must still own its rotation history at the moment it is retired:
+	// clearing the cursor and usage first is what turns a failed delete into
+	// silent amnesia for a profile that is still routable.
+	cleanupSeenAtDelete := -1
+	st.deleteProfileHook = func() {
+		cleanupSeenAtDelete = len(checker.selectionCleanupIDs)
+		if _, err := st.GetAgentProfile(context.Background(), profile.ID); err != nil {
+			t.Errorf("profile was already gone before soft delete: %v", err)
+		}
+	}
+
+	if _, err := ctrl.DeleteProfile(context.Background(), profile.ID, false); err != nil {
+		t.Fatalf("DeleteProfile: %v", err)
+	}
+	if cleanupSeenAtDelete != 0 {
+		t.Fatalf("selection state was cleared before retirement: %d cleanup call(s)", cleanupSeenAtDelete)
+	}
+	if len(checker.selectionCleanupIDs) != 1 || checker.selectionCleanupIDs[0] != profile.ID {
+		t.Fatalf("selection cleanup calls = %v, want [%s]", checker.selectionCleanupIDs, profile.ID)
+	}
+	if _, err := st.GetAgentProfile(context.Background(), profile.ID); err == nil {
+		t.Fatal("dynamic profile remained available after deletion")
+	}
+}
+
+func TestDeleteDynamicProfile_AutomationDisableFailurePreservesSelectionState(t *testing.T) {
+	ctrl := newTestController(nil)
+	ctrl.SetDynamicAgentRoutingEnabled(true)
+	st := newFakeStore()
+	profile := &models.AgentProfile{ID: "dynamic-profile-3", AgentID: agents.DynamicAgentID, Name: "Dynamic"}
+	st.profiles[agents.DynamicAgentID] = []*models.AgentProfile{profile}
+	ctrl.repo = st
+	checker := &fakeSessionChecker{}
+	ctrl.sessionChecker = checker
+	ctrl.automationDeps = &fakeAutomationDependencyChecker{disableErr: errors.New("automation store down")}
+
+	if _, err := ctrl.DeleteProfile(context.Background(), profile.ID, false); err == nil {
+		t.Fatal("DeleteProfile succeeded despite automation disable failure")
+	}
+	if len(checker.selectionCleanupIDs) != 0 {
+		t.Fatalf("selection state was cleared for a live profile: %v", checker.selectionCleanupIDs)
+	}
+	if _, err := st.GetAgentProfile(context.Background(), profile.ID); err != nil {
+		t.Fatalf("profile was deleted after automation disable failed: %v", err)
+	}
+}
+
+func TestDeleteDynamicProfile_SoftDeleteFailurePreservesSelectionState(t *testing.T) {
+	ctrl := newTestController(nil)
+	ctrl.SetDynamicAgentRoutingEnabled(true)
+	st := newFakeStore()
+	profile := &models.AgentProfile{ID: "dynamic-profile-4", AgentID: agents.DynamicAgentID, Name: "Dynamic"}
+	st.profiles[agents.DynamicAgentID] = []*models.AgentProfile{profile}
+	st.deleteProfileErr = errors.New("settings store down")
+	ctrl.repo = st
+	checker := &fakeSessionChecker{}
+	ctrl.sessionChecker = checker
+
+	if _, err := ctrl.DeleteProfile(context.Background(), profile.ID, false); err == nil {
+		t.Fatal("DeleteProfile succeeded despite soft delete failure")
+	}
+	if len(checker.selectionCleanupIDs) != 0 {
+		t.Fatalf("selection state was cleared for a live profile: %v", checker.selectionCleanupIDs)
+	}
+	if _, err := st.GetAgentProfile(context.Background(), profile.ID); err != nil {
+		t.Fatalf("profile was deleted after the soft delete failed: %v", err)
+	}
+}
+
+func TestDeleteDynamicProfile_SelectionCleanupFailureKeepsRetirement(t *testing.T) {
+	ctrl := newTestController(nil)
+	ctrl.SetDynamicAgentRoutingEnabled(true)
+	st := newFakeStore()
+	profile := &models.AgentProfile{ID: "dynamic-profile-2", AgentID: agents.DynamicAgentID, Name: "Dynamic"}
+	st.profiles[agents.DynamicAgentID] = []*models.AgentProfile{profile}
+	ctrl.repo = st
+	checker := &fakeSessionChecker{selectionCleanupErr: errors.New("task store unavailable")}
+	ctrl.sessionChecker = checker
+
+	// Retirement already succeeded, so reporting an error would claim a delete
+	// that did not happen and strand the caller on a row that is gone. The
+	// leftover state is inert: profile IDs are never reused.
+	if _, err := ctrl.DeleteProfile(context.Background(), profile.ID, false); err != nil {
+		t.Fatalf("DeleteProfile failed after a successful retirement: %v", err)
+	}
+	if len(checker.selectionCleanupIDs) != 1 || checker.selectionCleanupIDs[0] != profile.ID {
+		t.Fatalf("selection cleanup calls = %v, want [%s]", checker.selectionCleanupIDs, profile.ID)
+	}
+	if _, err := st.GetAgentProfile(context.Background(), profile.ID); err == nil {
+		t.Fatal("dynamic profile remained available after deletion")
+	}
+}
+
+// legacySessionChecker implements SessionChecker without the dynamic selection
+// cleaner, standing in for a partially wired runtime.
+type legacySessionChecker struct{}
+
+func (legacySessionChecker) HasActiveTaskSessionsByAgentProfile(context.Context, string) (bool, error) {
+	return false, nil
+}
+
+func (legacySessionChecker) DeleteEphemeralTasksByAgentProfile(context.Context, string) (int64, error) {
+	return 0, nil
+}
+
+func (legacySessionChecker) GetActiveTaskInfoByAgentProfile(context.Context, string) ([]agentdto.ActiveTaskInfo, error) {
+	return nil, nil
+}
+
+func TestDeleteDynamicProfile_MissingCleanerFailsBeforeMutation(t *testing.T) {
+	ctrl := newTestController(nil)
+	ctrl.SetDynamicAgentRoutingEnabled(true)
+	st := newFakeStore()
+	profile := &models.AgentProfile{ID: "dynamic-profile-5", AgentID: agents.DynamicAgentID, Name: "Dynamic"}
+	st.profiles[agents.DynamicAgentID] = []*models.AgentProfile{profile}
+	ctrl.repo = st
+	ctrl.sessionChecker = legacySessionChecker{}
+
+	if _, err := ctrl.DeleteProfile(context.Background(), profile.ID, false); err == nil {
+		t.Fatal("DeleteProfile succeeded without a selection state cleaner")
+	}
+	if _, err := st.GetAgentProfile(context.Background(), profile.ID); err != nil {
+		t.Fatalf("profile was deleted despite a missing cleaner: %v", err)
+	}
+	if len(st.softDeleted) != 0 {
+		t.Fatalf("a missing cleaner must fail before mutation, soft deletes = %v", st.softDeleted)
 	}
 }

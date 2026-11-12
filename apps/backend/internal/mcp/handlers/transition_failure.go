@@ -7,6 +7,21 @@ import (
 
 // stepChangedFailure is the shared envelope for a completion signal sent from a
 // turn that started in an earlier step.
+// coordinatorConflictFailure projects a coordinator-authority refusal as a
+// stable, user-actionable failure instead of an internal incident. The agent
+// cannot override the coordinator; the remediation names the human action.
+func coordinatorConflictFailure(err error) transitionfailure.Failure {
+	failure := transitionfailure.Classify(
+		transitionfailure.RuleObserved(transitionfailure.RuleCoordinatorConflict, err.Error(), err.Error()),
+		transitionfailure.Input{},
+	)
+	if len(failure.Reasons) > 0 {
+		failure.Reasons[0].Action = "A human can force the move or take over the current workflow step, then retry."
+		failure.Remediation = failure.Reasons[0].Action
+	}
+	return failure
+}
+
 func stepChangedFailure(launchStepID, currentStepID string) transitionfailure.Failure {
 	failure := transitionfailure.Classify(repoerrors.ErrStepChanged, transitionfailure.Input{})
 	failure.Message = "The workflow step changed before the completion signal was recorded."

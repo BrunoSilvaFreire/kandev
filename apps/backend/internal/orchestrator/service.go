@@ -783,6 +783,11 @@ type Service struct {
 
 	// Message creator for saving agent responses
 	messageCreator MessageCreator
+	// sessionResumeExecutor/sessionResumeEligibility are test seams for the
+	// cross-task resume approval path. Production leaves both nil and uses
+	// ResumeWithHandoff and validateResumeHandoffEligibility directly.
+	sessionResumeExecutor    func(context.Context, string, HandoffRequest) (ResumeHandoffResult, error)
+	sessionResumeEligibility func(context.Context, *models.TaskSession) error
 
 	// transientRetryMessages owns durable cleanup of persisted retry notices.
 	// It is optional for focused tests and pre-composition callers.
@@ -1571,6 +1576,11 @@ type Service struct {
 	// whether the provider's prompt cache is cold. Nil means "unknown", which is
 	// never treated as cold.
 	sessionUsageTotals func(ctx context.Context, sessionID string) (*models.TaskUsageTotals, error)
+
+	// handoffDiscovery supplies the bounded discovery corpus for handoff
+	// requests with a task or related discovery scope. Nil keeps discovery
+	// scoped to the task's own sessions.
+	handoffDiscovery HandoffDiscoveryProvider
 }
 
 func (s *Service) officeStallDependencies() (

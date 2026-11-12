@@ -29,6 +29,7 @@ type SessionMobileBottomNavProps = {
   showUsage?: boolean;
   showDocuments?: boolean;
   showTaskHistory?: boolean;
+  showCompletionRequirements?: boolean;
   planBadge?: boolean;
   changesBadge?: number;
   hasReview?: boolean;
@@ -73,7 +74,8 @@ function isMorePanelActive(activePanel: MobileSessionPanel): boolean {
     parsePluginPanelId(activePanel) !== undefined ||
     activePanel === "usage" ||
     activePanel === "documents" ||
-    activePanel === "task-history"
+    activePanel === "task-history" ||
+    activePanel === "completion-requirements"
   );
 }
 
@@ -101,6 +103,7 @@ function buildMobileNavItems({
   showUsage,
   showDocuments,
   showTaskHistory,
+  showCompletionRequirements,
   hasTaskCanvases,
   mobilePluginPanelsAvailable,
   connectionIssueSeverity,
@@ -116,6 +119,7 @@ function buildMobileNavItems({
   showUsage: boolean;
   showDocuments: boolean;
   showTaskHistory: boolean;
+  showCompletionRequirements: boolean;
   hasTaskCanvases: boolean;
   connectionIssueSeverity: ConnectionIssueSeverity;
   t: (key: string) => string;
@@ -171,6 +175,7 @@ function buildMobileNavItems({
     ...(showUsage ||
     showDocuments ||
     showTaskHistory ||
+    showCompletionRequirements ||
     hasTaskCanvases ||
     mobilePluginPanelsAvailable
       ? [panelsNavItem(activePanel, onOpenPluginPicker, t)]
@@ -194,6 +199,7 @@ export function SessionMobileBottomNav({
   showUsage = false,
   showDocuments = false,
   showTaskHistory = false,
+  showCompletionRequirements = false,
   planBadge = false,
   changesBadge = 0,
   hasReview = false,
@@ -224,6 +230,7 @@ export function SessionMobileBottomNav({
         showUsage,
         showDocuments,
         showTaskHistory,
+        showCompletionRequirements,
         hasTaskCanvases: taskCanvases.length > 0,
         mobilePluginPanelsAvailable,
         connectionIssueSeverity,
@@ -241,6 +248,7 @@ export function SessionMobileBottomNav({
       showUsage,
       showDocuments,
       showTaskHistory,
+      showCompletionRequirements,
       taskCanvases.length,
       mobilePluginPanelsAvailable,
       t,
@@ -268,6 +276,7 @@ export function SessionMobileBottomNav({
         showUsage={showUsage}
         showDocuments={showDocuments}
         showTaskHistory={showTaskHistory}
+        showCompletionRequirements={showCompletionRequirements}
         taskCanvases={taskCanvases}
         onOpenCanvas={onOpenCanvas}
         taskId={taskId}

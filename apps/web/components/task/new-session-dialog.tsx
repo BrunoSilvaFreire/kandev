@@ -12,7 +12,6 @@ import { addSessionPanel } from "@/lib/state/dockview-panel-actions";
 import { AgentSelector, TaskFormInputs } from "@/components/task-create-dialog-selectors";
 import type { TaskFormInputsHandle } from "@/components/task-create-dialog-types";
 import { useAgentProfileOptions } from "@/components/task-create-dialog-options";
-import { useSummarizeSession } from "@/hooks/use-summarize-session";
 import { useTaskSessions } from "@/hooks/use-task-sessions";
 import { useTaskExecutorProfile } from "@/hooks/domains/session/use-task-executor-profile";
 import { useCompatibleAgentProfiles } from "@/hooks/domains/session/use-compatible-agent-profiles";
@@ -24,11 +23,20 @@ import { useIsUtilityConfigured } from "@/hooks/use-is-utility-configured";
 import { useUtilityAgentGenerator } from "@/hooks/use-utility-agent-generator";
 import { PromptResultRecovery } from "@/components/prompt-result-recovery";
 import { EnvironmentBadges, ContextSelect } from "./session-dialog-shared";
-import { useSessionContextChange, useSessionLaunchSubmit } from "./new-session-form-actions";
+import {
+  sessionHandoffSourceId,
+  useSessionContextChange,
+  useSessionHandoffDraft,
+  useSessionLaunchSubmit,
+} from "./new-session-form-actions";
+import { NewSessionHandoffPromptOptions } from "./new-session-handoff-prompt-options";
 import { HandoffStepSelect, HANDOFF_STAY_IN_STEP } from "./handoff-step-select";
 import { useHandoffStepMove } from "./use-handoff-step-move";
 import { resolveNewSessionProfileSelection } from "./new-session-profile-selection";
 import { resolveComposerWorkspaceId } from "./chat/composer-workspace";
+import { presentTaskSessions } from "./handoff-session-presentation";
+import { NewSessionNoAgentBanner } from "./new-session-no-agent-banner";
+import { agentProfileDisplayLabel, handoffProfileLabel } from "./new-session-dialog-labels";
 import { Trans, useTranslation } from "react-i18next";
 
 export type { HandoffPreset } from "./handoff-types";
@@ -52,11 +60,6 @@ type NewSessionDialogProps = {
   groupId?: string;
   handoff?: HandoffPreset;
 };
-
-function agentProfileDisplayLabel(profile: AgentProfileOption): string {
-  const parts = profile.label.split(" \u2022 ");
-  return parts.length > 1 ? parts.slice(1).join(" \u2022 ") : (parts[0] ?? profile.label);
-}
 
 function useNewSessionDialogState(taskId: string) {
   const { t } = useTranslation();
@@ -133,7 +136,6 @@ function activateNewSession(
 }
 
 function useSessionOptions(taskId: string) {
-  const { t } = useTranslation();
   const { sessions, loadSessions } = useTaskSessions(taskId);
   const agentProfiles = useAppStore((s) => s.agentProfiles.items);
   useEffect(() => {
@@ -141,15 +143,17 @@ function useSessionOptions(taskId: string) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   return useMemo(() => {
-    const sorted = [...sessions].sort(
-      (a, b) => new Date(a.started_at).getTime() - new Date(b.started_at).getTime(),
-    );
-    return sorted.map((s, idx) => {
-      const profile = agentProfiles.find((p: { id: string }) => p.id === s.agent_profile_id);
-      const name = profile ? agentProfileDisplayLabel(profile) : t("task:panelAgent");
-      return { id: s.id, label: name, index: idx + 1, agentName: profile?.agent_name };
+    return presentTaskSessions(sessions).map(({ session, ordinal, label }) => {
+      const profile = agentProfiles.find((p: { id: string }) => p.id === session.agent_profile_id);
+      const profileLabel = profile ? agentProfileDisplayLabel(profile) : null;
+      return {
+        id: session.id,
+        label: session.name?.trim() || profileLabel || label,
+        index: ordinal,
+        agentName: profile?.agent_name,
+      };
     });
-  }, [sessions, agentProfiles, t]);
+  }, [sessions, agentProfiles]);
 }
 
 function isMissingCompatibleProfile(
@@ -315,7 +319,7 @@ function SessionFormHeader({
   return (
     <>
       <EnvironmentBadges executorLabel={executorLabel} worktreeBranch={worktreeBranch} />
-      <NoAgentBanner
+      <NewSessionNoAgentBanner
         noCompatibleProfiles={noCompatibleProfiles}
         hasProfiles={hasProfiles}
         executorProfileName={executorProfileName}
@@ -372,7 +376,6 @@ function NewSessionForm({
   const { toast } = useToast();
   const setActiveSession = useAppStore((state) => state.setActiveSession);
   const workflowId = useAppStore((state) => state.kanban.workflowId);
-  const { summarize, isSummarizing } = useSummarizeSession();
   const [contextValue, setContextValue] = useState(handoffInitial?.contextValue ?? "blank");
   const [handoffStepId, setHandoffStepId] = useState(
     handoffInitial?.targetStepId ?? HANDOFF_STAY_IN_STEP,
@@ -383,9 +386,24 @@ function NewSessionForm({
   const [hasPendingAttachmentUploads, setHasPendingAttachmentUploads] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const promptRef = useRef<TaskFormInputsHandle | null>(null);
-  const busySignal = Number(isCreating) + Number(isSummarizing);
+  const applyHandoffPrompt = useCallback(
+    (value: string) => {
+      if (!promptRef.current) return false;
+      promptRef.current.setValue(value);
+      return true;
+    },
+    [promptRef],
+  );
+  const sessionHandoff = useSessionHandoffDraft({
+    applyPrompt: applyHandoffPrompt,
+    toast,
+    setContextValue,
+    setHasPrompt,
+  });
+  const busySignal = Number(isCreating) + Number(sessionHandoff.isDrafting);
   const isBusyState = busySignal > 0;
   const sessionOptions = useSessionOptions(taskId);
+  const handoffSourceId = sessionHandoffSourceId(contextValue);
   const isUtilityConfigured = useIsUtilityConfigured();
   const profileSelection = useSessionProfileSelection({
     agentProfiles,
@@ -404,8 +422,7 @@ function NewSessionForm({
   const handleContextChange = useSessionContextChange({
     promptRef,
     initialPrompt,
-    summarize,
-    toast,
+    selectHandoffSource: sessionHandoff.selectSource,
     setContextValue,
     setHasPrompt,
   });
@@ -453,8 +470,24 @@ function NewSessionForm({
         onValueChange={handleContextChange}
         hasInitialPrompt={!!initialPrompt}
         sessionOptions={sessionOptions}
-        isSummarizing={isSummarizing}
+        isDrafting={sessionHandoff.isDrafting}
       />
+      {handoffSourceId ? (
+        <NewSessionHandoffPromptOptions
+          taskId={taskId}
+          sourceSessionId={handoffSourceId}
+          value={sessionHandoff.handoffOptions}
+          isDrafting={sessionHandoff.isDrafting}
+          needsRedraft={sessionHandoff.needsRedraft}
+          hasDraft={sessionHandoff.hasDraft}
+          onChange={sessionHandoff.updateHandoffOptions}
+          onDraft={() =>
+            void (sessionHandoff.needsRedraft
+              ? sessionHandoff.redraft()
+              : sessionHandoff.draftHandoff(handoffSourceId))
+          }
+        />
+      ) : null}
       {handoff && (
         <HandoffStepSelect taskId={taskId} value={handoffStepId} onChange={setHandoffStepId} />
       )}
@@ -514,47 +547,6 @@ function NewSessionForm({
       </DialogFooter>
     </form>
   );
-}
-
-function NoAgentBanner({
-  noCompatibleProfiles,
-  hasProfiles,
-  executorProfileName,
-}: {
-  noCompatibleProfiles: boolean;
-  hasProfiles: boolean;
-  executorProfileName: string | null;
-}) {
-  const { t } = useTranslation();
-  if (noCompatibleProfiles) {
-    return (
-      <p className="text-xs text-center text-muted-foreground">
-        <Trans i18nKey="task:noAgentProfileConfiguredFor" values={{ name: executorProfileName }}>
-          No agent profile is configured for{" "}
-          <span className="text-foreground">“{executorProfileName}”</span>. Configure credentials in
-          Settings → Executors.
-        </Trans>
-      </p>
-    );
-  }
-  if (!hasProfiles) {
-    return (
-      <p className="text-xs text-center text-muted-foreground">
-        {t("task:noAgentProfilesConfiguredAddOne")}
-      </p>
-    );
-  }
-  return null;
-}
-
-function handoffProfileLabel(
-  agentProfiles: AgentProfileOption[],
-  handoff: HandoffPreset | undefined,
-): string | null {
-  if (!handoff) return null;
-  const profile = agentProfiles.find((p) => p.id === handoff.targetProfileId);
-  if (!profile) return null;
-  return agentProfileDisplayLabel(profile);
 }
 
 export function NewSessionDialog({

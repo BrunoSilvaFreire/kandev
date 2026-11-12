@@ -5,21 +5,17 @@ import { SessionPage } from "../../pages/session-page";
 const DONE_STATES = ["COMPLETED", "WAITING_FOR_INPUT"];
 const HANDOFF_SUMMARY = "Mobile handoff summary: completed the prior session work.";
 
-async function mockSummarizeUtility(testPage: import("@playwright/test").Page) {
-  let summarizeRequestCount = 0;
-  await testPage.route("**/api/v1/utility/execute", async (route) => {
-    const request = route.request().postDataJSON() as { utility_agent_id?: string };
-    if (request.utility_agent_id === "builtin-summarize-session") summarizeRequestCount += 1;
+async function mockHandoffDraft(testPage: import("@playwright/test").Page) {
+  let draftRequestCount = 0;
+  await testPage.route("**/api/v1/task-sessions/*/handoff-draft", async (route) => {
+    draftRequestCount += 1;
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({
-        success: true,
-        response: HANDOFF_SUMMARY,
-      }),
+      body: JSON.stringify({ handoff: HANDOFF_SUMMARY, prompt: HANDOFF_SUMMARY, attached: [] }),
     });
   });
-  return () => summarizeRequestCount;
+  return () => draftRequestCount;
 }
 
 async function createProfiles(
@@ -46,7 +42,7 @@ test.describe("Session handoff on mobile", () => {
     test.setTimeout(120_000);
 
     const { profileA, profileB, agentName } = await createProfiles(apiClient);
-    const getSummarizeRequestCount = await mockSummarizeUtility(testPage);
+    const getDraftRequestCount = await mockHandoffDraft(testPage);
 
     const task = await apiClient.createTaskWithAgent(
       seedData.workspaceId,
@@ -108,14 +104,14 @@ test.describe("Session handoff on mobile", () => {
       "negative-assertion",
       "prove opening a mobile handoff does not invoke the summary utility",
     );
-    expect(getSummarizeRequestCount()).toBe(0);
+    expect(getDraftRequestCount()).toBe(0);
 
     await contextTrigger.tap();
     const summaryOption = testPage.getByRole("option", { name: /Mobile Handoff A/ });
     await expect(summaryOption).toBeVisible();
     await summaryOption.tap();
     await expect(prompt).toHaveValue(HANDOFF_SUMMARY, { timeout: 15_000 });
-    await expect.poll(getSummarizeRequestCount).toBe(1);
+    await expect.poll(getDraftRequestCount).toBe(1);
 
     await handoffDialog.getByRole("button", { name: "Cancel" }).tap();
     await expect(handoffDialog).not.toBeVisible({ timeout: 5_000 });
@@ -128,7 +124,7 @@ test.describe("Session handoff on mobile", () => {
     await expect(
       session.handoffDialog().locator("button").filter({ hasText: "Blank" }),
     ).toBeVisible();
-    expect(getSummarizeRequestCount()).toBe(1);
+    expect(getDraftRequestCount()).toBe(1);
 
     await session.newSessionPromptInput().fill("/e2e:simple-message");
     await session.newSessionStartButton().tap();
@@ -154,6 +150,185 @@ test.describe("Session handoff on mobile", () => {
     const handoffSession = updated.find(({ id }) => id !== session1Id);
     expect(handoffSession?.id).toBe(handoffSessionId);
     expect(handoffSession?.agent_profile_id).toBe(profileB.id);
-    expect(getSummarizeRequestCount()).toBe(1);
+    expect(getDraftRequestCount()).toBe(1);
   });
+});
+
+test.describe("Resume with handoff on mobile", () => {
+  test("shows the resume control and opens the handoff drawer", async ({
+    testPage,
+    apiClient,
+    seedData,
+  }) => {
+    test.setTimeout(120_000);
+    const { profileA } = await createProfiles(apiClient);
+    await apiClient.saveUserSettings({ default_utility_agent_profile_id: profileA.id });
+
+    const task = await apiClient.createTaskWithAgent(
+      seedData.workspaceId,
+      "Mobile Resume Control Task",
+      profileA.id,
+      {
+        description: "/e2e:simple-message",
+        workflow_id: seedData.workflowId,
+        workflow_step_id: seedData.startStepId,
+        repository_ids: [seedData.repositoryId],
+      },
+    );
+    await expect
+      .poll(
+        async () => {
+          const { sessions } = await apiClient.listTaskSessions(task.id);
+          return DONE_STATES.includes(sessions[0]?.state ?? "");
+        },
+        { timeout: 30_000, message: "Waiting for the mobile session to settle" },
+      )
+      .toBe(true);
+
+    await testPage.goto(`/t/${task.id}`);
+    const session = new SessionPage(testPage);
+    await session.waitForLoad();
+
+    const control = testPage.getByTestId("resume-handoff-control");
+    await expect(control).toBeVisible({ timeout: 20_000 });
+    await control.tap();
+
+    const drawer = testPage.getByTestId("resume-handoff-drawer");
+    await expect(drawer).toBeVisible({ timeout: 5_000 });
+    await expect(drawer.getByTestId("resume-handoff-action")).toBeVisible();
+    await expect(drawer.getByTestId("handoff-instructions")).toBeVisible();
+  });
+});
+
+test.describe("Resume with handoff options on mobile", () => {
+  test("resumes with instructions and an attached session", async ({
+    testPage,
+    apiClient,
+    seedData,
+  }) => {
+    test.setTimeout(120_000);
+    const { profileA } = await createProfiles(apiClient);
+    await apiClient.saveUserSettings({ default_utility_agent_profile_id: profileA.id });
+
+    const task = await apiClient.createTaskWithAgent(
+      seedData.workspaceId,
+      "Mobile Resume Options Task",
+      profileA.id,
+      {
+        description: "/e2e:simple-message",
+        workflow_id: seedData.workflowId,
+        workflow_step_id: seedData.startStepId,
+        repository_ids: [seedData.repositoryId],
+      },
+    );
+    await expect
+      .poll(
+        async () => {
+          const { sessions } = await apiClient.listTaskSessions(task.id);
+          return DONE_STATES.includes(sessions[0]?.state ?? "");
+        },
+        { timeout: 30_000, message: "Waiting for the mobile session to settle" },
+      )
+      .toBe(true);
+
+    const { sessions } = await apiClient.listTaskSessions(task.id);
+    const sourceId = sessions[0].id;
+    const prior = await apiClient.seedTaskSession(task.id, {
+      state: "WAITING_FOR_INPUT",
+      sessionId: "mobile-resume-attach-prior",
+      agentProfileId: profileA.id,
+    });
+
+    await testPage.goto(`/t/${task.id}`);
+    const session = new SessionPage(testPage);
+    await session.waitForLoad();
+
+    const control = testPage.getByTestId("resume-handoff-control");
+    await expect(control).toBeVisible({ timeout: 20_000 });
+    await control.tap();
+
+    const drawer = testPage.getByTestId("resume-handoff-drawer");
+    await expect(drawer).toBeVisible({ timeout: 5_000 });
+    await drawer.getByTestId("handoff-instructions").fill("Include the mobile constraints");
+    await drawer.getByTestId(`handoff-attach-${prior.session_id}`).tap();
+
+    const resumeRequest = testPage.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname === `/api/v1/task-sessions/${sourceId}/resume-with-handoff`,
+    );
+    await drawer.getByTestId("resume-handoff-action").tap();
+
+    expect((await resumeRequest).postDataJSON()).toMatchObject({
+      instructions: "Include the mobile constraints",
+      attached_session_ids: [prior.session_id],
+      discovery: "none",
+    });
+  });
+});
+
+test("highlights the resume control near cache expiry on mobile", async ({
+  testPage,
+  apiClient,
+  seedData,
+}) => {
+  test.setTimeout(120_000);
+  const { profileA } = await createProfiles(apiClient);
+  await apiClient.saveUserSettings({ default_utility_agent_profile_id: profileA.id });
+
+  const task = await apiClient.createTaskWithAgent(
+    seedData.workspaceId,
+    "Mobile Resume Warning Task",
+    profileA.id,
+    {
+      description: "/e2e:simple-message",
+      workflow_id: seedData.workflowId,
+      workflow_step_id: seedData.startStepId,
+      repository_ids: [seedData.repositoryId],
+    },
+  );
+  await expect
+    .poll(
+      async () => {
+        const { sessions } = await apiClient.listTaskSessions(task.id);
+        return DONE_STATES.includes(sessions[0]?.state ?? "");
+      },
+      { timeout: 30_000, message: "Waiting for the mobile session to settle" },
+    )
+    .toBe(true);
+
+  const { sessions } = await apiClient.listTaskSessions(task.id);
+  const sessionId = sessions[0].id;
+  const lastEventAt = new Date(Date.now() - 55 * 60 * 1000).toISOString();
+  await testPage.route(`**/api/v1/tasks/${task.id}/sessions/${sessionId}/usage`, async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        scope: "session",
+        scope_id: sessionId,
+        tokens_in: 120,
+        tokens_cached_read: 0,
+        tokens_cached_write: 0,
+        tokens_out: 20,
+        tokens_thought: 0,
+        tokens_total: 140,
+        cost_subcents: 0,
+        event_count: 1,
+        estimated_event_count: 0,
+        unpriced_event_count: 0,
+        output_tokens_complete: true,
+        first_event_at: lastEventAt,
+        last_event_at: lastEventAt,
+      }),
+    });
+  });
+
+  await testPage.goto(`/t/${task.id}`);
+  const session = new SessionPage(testPage);
+  await session.waitForLoad();
+
+  const control = testPage.getByTestId("resume-handoff-control");
+  await expect(control).toBeVisible({ timeout: 20_000 });
+  await expect(control).toContainText("Resume with handoff", { timeout: 20_000 });
 });

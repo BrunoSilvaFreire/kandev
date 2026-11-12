@@ -7,6 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/kandev/kandev/internal/db"
 	"github.com/kandev/kandev/internal/db/dialect"
 	workflowschema "github.com/kandev/kandev/internal/workflow/schema"
 )
@@ -52,6 +53,7 @@ func (r *Repository) initSchemaContext(ctx context.Context) error {
 		r.ensureDefaultExecutorsAndEnvironments,
 		func() error { return r.runMigrations(ctx) },
 		r.initStepVisitsSchema,
+		r.initTaskActivityIndexes,
 		func() error { return workflowschema.EnsureStepIdentity(r.db, r.migrate) },
 		r.hideBuiltinWorkflows,
 		r.healBuiltinWorkflowStepFlags,
@@ -176,6 +178,9 @@ func (r *Repository) initDynamicRoutingSchema() error {
 			session_id TEXT PRIMARY KEY,
 			logical_profile_id TEXT NOT NULL,
 			execution_profile_id TEXT NOT NULL DEFAULT '',
+			selection_profile_id TEXT NOT NULL DEFAULT '',
+			selection_strategy TEXT NOT NULL DEFAULT 'legacy_ranked',
+			selection_reason TEXT NOT NULL DEFAULT '',
 			route_generation BIGINT NOT NULL DEFAULT 0,
 			profile_version BIGINT NOT NULL DEFAULT 0,
 			state TEXT NOT NULL DEFAULT 'selecting',
@@ -194,10 +199,28 @@ func (r *Repository) initDynamicRoutingSchema() error {
 			route_generation BIGINT NOT NULL,
 			profile_version BIGINT NOT NULL,
 			reason TEXT NOT NULL DEFAULT '',
+			selection_profile_id TEXT NOT NULL DEFAULT '',
+			selection_strategy TEXT NOT NULL DEFAULT 'legacy_ranked',
 			created_at TIMESTAMP NOT NULL,
 			UNIQUE (session_id, route_generation),
 			FOREIGN KEY (session_id) REFERENCES task_sessions(id) ON DELETE CASCADE
 		);
+
+		CREATE TABLE IF NOT EXISTS dynamic_profile_selection_state (
+			profile_id TEXT PRIMARY KEY,
+			revision BIGINT NOT NULL DEFAULT 0,
+			last_candidate_id TEXT NOT NULL DEFAULT '',
+			last_candidate_position INTEGER NOT NULL DEFAULT -1
+		);
+
+		CREATE TABLE IF NOT EXISTS dynamic_profile_selection_usage (
+			id TEXT PRIMARY KEY,
+			profile_id TEXT NOT NULL,
+			candidate_id TEXT NOT NULL,
+			selected_at TIMESTAMP NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_dynamic_selection_usage_profile_time
+			ON dynamic_profile_selection_usage(profile_id, selected_at);
 
 		CREATE INDEX IF NOT EXISTS idx_dynamic_route_attempts_session
 			ON dynamic_route_attempts(session_id, route_generation);
@@ -217,6 +240,77 @@ func (r *Repository) initDynamicRoutingSchema() error {
 			created_at TIMESTAMP NOT NULL
 		);
 	`, dialect.BlobType(r.db.DriverName())))
+	if err != nil {
+		return err
+	}
+	return r.ensureDynamicRouteSelectionProvenance()
+}
+
+func (r *Repository) ensureDynamicRouteSelectionProvenance() error {
+	for _, column := range []struct {
+		name string
+		ddl  string
+	}{
+		{name: "selection_profile_id", ddl: `ALTER TABLE dynamic_route_attempts ADD COLUMN selection_profile_id TEXT NOT NULL DEFAULT ''`},
+		{name: "selection_strategy", ddl: `ALTER TABLE dynamic_route_attempts ADD COLUMN selection_strategy TEXT NOT NULL DEFAULT 'legacy_ranked'`},
+	} {
+		exists, err := db.ColumnExistsContext(r.migrationContext(), r.db, "dynamic_route_attempts", column.name)
+		if err != nil {
+			return fmt.Errorf("inspect dynamic route attempt column %s: %w", column.name, err)
+		}
+		if !exists {
+			if err := r.migrate.Apply("dynamic_route_attempts."+column.name, column.ddl); err != nil {
+				return fmt.Errorf("add dynamic route attempt column %s: %w", column.name, err)
+			}
+		}
+	}
+	for _, column := range []struct {
+		name string
+		ddl  string
+	}{
+		{name: "selection_profile_id", ddl: `ALTER TABLE dynamic_route_states ADD COLUMN selection_profile_id TEXT NOT NULL DEFAULT ''`},
+		{name: "selection_strategy", ddl: `ALTER TABLE dynamic_route_states ADD COLUMN selection_strategy TEXT NOT NULL DEFAULT 'legacy_ranked'`},
+		{name: "selection_reason", ddl: `ALTER TABLE dynamic_route_states ADD COLUMN selection_reason TEXT NOT NULL DEFAULT ''`},
+	} {
+		exists, err := db.ColumnExistsContext(r.migrationContext(), r.db, "dynamic_route_states", column.name)
+		if err != nil {
+			return fmt.Errorf("inspect dynamic route state column %s: %w", column.name, err)
+		}
+		if !exists {
+			if err := r.migrate.Apply("dynamic_route_states."+column.name, column.ddl); err != nil {
+				return fmt.Errorf("add dynamic route state column %s: %w", column.name, err)
+			}
+		}
+	}
+	_, err := r.db.ExecContext(r.migrationContext(), `
+		UPDATE dynamic_route_attempts
+		SET selection_profile_id = logical_profile_id
+		WHERE selection_profile_id = ''
+	`)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.ExecContext(r.migrationContext(), `
+		UPDATE dynamic_route_states
+		SET selection_profile_id = COALESCE((
+			SELECT NULLIF(attempt.selection_profile_id, '')
+			FROM dynamic_route_attempts AS attempt
+			WHERE attempt.session_id = dynamic_route_states.session_id
+				AND attempt.route_generation = dynamic_route_states.route_generation
+		), logical_profile_id),
+		selection_strategy = COALESCE((
+			SELECT attempt.selection_strategy
+			FROM dynamic_route_attempts AS attempt
+			WHERE attempt.session_id = dynamic_route_states.session_id
+				AND attempt.route_generation = dynamic_route_states.route_generation
+		), 'legacy_ranked'),
+		selection_reason = COALESCE((
+			SELECT attempt.reason
+			FROM dynamic_route_attempts AS attempt
+			WHERE attempt.session_id = dynamic_route_states.session_id
+				AND attempt.route_generation = dynamic_route_states.route_generation
+		), '')
+	`)
 	return err
 }
 
@@ -953,6 +1047,8 @@ func (r *Repository) initDocumentsSchema() error {
 	);
 	CREATE INDEX IF NOT EXISTS idx_task_document_revisions_task_key
 		ON task_document_revisions(task_id, document_key, revision_number DESC);
+	CREATE INDEX IF NOT EXISTS idx_task_document_revisions_activity
+		ON task_document_revisions(task_id, created_at DESC, id DESC);
 	`); err != nil {
 		return fmt.Errorf("init documents schema: %w", err)
 	}

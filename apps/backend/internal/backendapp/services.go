@@ -350,6 +350,7 @@ func initDynamicRuntimeResolver(
 		dynamicruntime.WithPersistence(repos.Task),
 		dynamicruntime.WithStateLoader(repos.Task),
 		dynamicruntime.WithCircuitRegistry(dynamicCircuits),
+		dynamicruntime.WithDecisionLogger(log.Zap()),
 	)
 	dynamicBindingResolver, err := dynamicruntime.NewPersistentCredentialBindingResolver(ctx, repos.Task)
 	if err != nil {
@@ -2497,10 +2498,11 @@ func dynamicProfileDescriptor(repos *Repositories, profile *agentsettingsmodels.
 		return nil
 	}
 	descriptor := &wfmodels.DynamicAgentProfilePortable{
-		MigratedFrom:  profile.MigratedFrom,
-		PreferredTags: config.PreferredTags,
-		AvoidedTags:   config.AvoidedTags,
-		Candidates:    make([]wfmodels.DynamicAgentCandidatePortable, 0, len(routes)),
+		MigratedFrom:      profile.MigratedFrom,
+		SelectionStrategy: config.SelectionStrategy,
+		PreferredTags:     config.PreferredTags,
+		AvoidedTags:       config.AvoidedTags,
+		Candidates:        make([]wfmodels.DynamicAgentCandidatePortable, 0, len(routes)),
 	}
 	for _, route := range routes {
 		execution, execErr := repos.AgentSettings.GetAgentProfile(context.Background(), route.ExecutionProfileID)
@@ -2515,10 +2517,13 @@ func dynamicProfileDescriptor(repos *Repositories, profile *agentsettingsmodels.
 			},
 			CandidateProfileID: execution.ID,
 			Enabled:            route.Enabled,
+			BaseWeight:         pointerToInt(route.BaseWeight),
 		})
 	}
 	return descriptor
 }
+
+func pointerToInt(value int) *int { return &value }
 
 // agentProfileStillMatches reports whether the profile with id still has the
 // exact (agent_display_name, model, mode) triple, ignoring Enabled and

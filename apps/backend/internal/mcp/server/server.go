@@ -1123,6 +1123,9 @@ func (s *Server) profileToolGroups() []profileToolGroup {
 		{name: "configuration-automations", enabled: config, register: func(s *Server) { s.registerConfigAutomationTools() }},
 		{name: "automation", enabled: automation, register: func(s *Server) { s.registerAutomationTools() }},
 		{name: "configuration-workflows", enabled: func(ctx mcpprofile.Context) bool { return config(ctx) || external(ctx) }, register: func(s *Server) { s.registerConfigWorkflowTools() }},
+		// Repositories are readable wherever a task can be created: configuration,
+		// external callers, and a task agent resolving a repository_id.
+		{name: "list-repositories", enabled: func(ctx mcpprofile.Context) bool { return config(ctx) || external(ctx) || kanban(ctx) }, register: func(s *Server) { s.registerListRepositoriesTool() }},
 		{name: "configuration-agents", enabled: func(ctx mcpprofile.Context) bool { return config(ctx) || external(ctx) }, register: func(s *Server) { s.registerConfigAgentTools() }},
 		{name: "configuration-mcp", enabled: func(ctx mcpprofile.Context) bool { return config(ctx) || external(ctx) }, register: func(s *Server) { s.registerConfigMcpTools() }},
 		{name: "configuration-prompts", enabled: func(ctx mcpprofile.Context) bool { return config(ctx) || external(ctx) }, register: func(s *Server) { s.registerConfigPromptTools() }},
@@ -1135,6 +1138,13 @@ func (s *Server) profileToolGroups() []profileToolGroup {
 		// Dependency edges are manageable wherever a task can be created.
 		{name: "task-dependencies", enabled: func(ctx mcpprofile.Context) bool { return kanban(ctx) || external(ctx) }, register: func(s *Server) { s.registerTaskDependencyTools() }},
 		{name: "kanban-task", enabled: kanban, register: func(s *Server) { s.registerKanbanTools() }},
+		{name: "task-transitions", enabled: func(ctx mcpprofile.Context) bool { return kanban(ctx) || config(ctx) || external(ctx) }, register: func(s *Server) { s.registerTaskTransitionsTool() }},
+		{name: "bulk-task-operations", enabled: func(ctx mcpprofile.Context) bool { return kanban(ctx) || config(ctx) || external(ctx) }, register: func(s *Server) { s.registerBulkTaskOperationTool() }},
+		{name: "task-health", enabled: func(ctx mcpprofile.Context) bool { return kanban(ctx) || config(ctx) || external(ctx) }, register: func(s *Server) { s.registerTaskHealthTools() }},
+		{name: "session-resume-handoff", enabled: kanban, register: func(s *Server) { s.registerResumeSessionWithHandoffTool() }},
+		{name: "kanban-pending-questions", enabled: kanban, register: func(s *Server) { s.registerListPendingQuestionsTool() }},
+		{name: "inbox-item-management", enabled: external, register: func(s *Server) { s.registerManageInboxItemTool() }},
+		{name: "step-worker-cancel", enabled: kanban, register: func(s *Server) { s.registerCancelStepWorkerTool() }},
 		{name: "task-pr-links", enabled: andProfilePredicates(kanban, func(ctx mcpprofile.Context) bool {
 			return mcpproviders.Contains(ctx.Providers, mcpproviders.GitHub) ||
 				mcpproviders.Contains(ctx.Providers, mcpproviders.GitLab)
@@ -1209,13 +1219,19 @@ func (s *Server) registerTools() {
 // visible in the catalog test instead of silently expanding automation power.
 func (s *Server) registerAutomationTools() {
 	s.registerKanbanTools()
+	s.registerTaskTransitionsTool()
+	s.registerBulkTaskOperationTool()
+	s.registerTaskHealthTools()
+	s.registerManageInboxItemTool()
 	s.registerTaskDependencyTools()
 	s.registerRelatedTasksTool()
 	s.registerQuestionAnsweringTools()
 	s.registerAgentPermissionTools()
 	s.registerConfigWorkflowTools()
+	s.registerListRepositoriesTool()
 	s.registerConfigExecutorTools()
 	s.mcpServer.DeleteTools(
+		"bulk_task_operation_kandev",
 		"delete_task_kandev",
 		"update_task_state_kandev",
 		"create_workflow_kandev",
@@ -1282,8 +1298,11 @@ func (s *Server) registerKanbanTools() {
 	)
 	s.mcpServer.AddTool(
 		mcp.NewTool("list_tasks_kandev",
-			mcp.WithDescription("List all tasks in a workflow. Each task includes its associated GitHub pull requests (number, url, title, state) under the \"prs\" field when any exist — use the PR state (open/closed/merged) to find tasks whose work has landed."),
+			mcp.WithDescription("List all tasks in a workflow. Each task includes its associated GitHub pull requests (number, url, title, state) under the \"prs\" field when any exist — use the PR state (open/closed/merged) to find tasks whose work has landed. Optionally filter by state, workflow_step_id, or a case-insensitive title/description/identifier/id query."),
 			mcp.WithString("workflow_id", mcp.Required(), mcp.Description("The workflow ID")),
+			mcp.WithString("state", mcp.Description("Optional: only return tasks in this state (e.g. not_started, in_progress, done, waiting_for_input, failed, cancelled).")),
+			mcp.WithString("workflow_step_id", mcp.Description("Optional: only return tasks currently in this workflow step.")),
+			mcp.WithString("query", mcp.Description("Optional case-insensitive text match against task title, description, identifier, or ID.")),
 		),
 		s.wrapHandler("list_tasks_kandev", s.listTasksHandler()),
 	)
@@ -1322,6 +1341,7 @@ func (s *Server) registerKanbanTools() {
 			mcp.WithString("transition", mcp.Description("Name of a named transition configured on the task's current step. Resolves the target workflow and step from the step's events.transitions. Exactly one of transition or workflow_step_id must be set.")),
 			mcp.WithNumber("position", mcp.Description("Requested position (0-based); the server determines arrival order, and a current-step request preserves the stored position.")),
 			mcp.WithString("prompt", mcp.Description("Optional hand-off message for the receiving agent at a new step. Only actual step changes are deferred during an active turn; non-empty prompts are invalid for a current-step request.")),
+			mcp.WithBoolean("dry_run", mcp.Description("Preview only. Runs the same request validation, transition resolution, same-step detection, and source-session check as a real move, then reports disposition would_apply, would_defer, or no_op without applying or deferring the move. A request a real move would reject (unknown or foreign target step, archived or unwritable task, invalid entry options) returns the same error, and a current-step request reports no_op with already_applied set when a named transition already landed there. The completion-gate verdict is advisory under gate_advisory: the authoritative guard runs inside the move transaction and cannot be evaluated read-only.")),
 			moveTaskEntryOptionsToolOption(),
 		),
 		s.wrapHandler("move_task_kandev", s.moveTaskHandler()),
@@ -1592,6 +1612,21 @@ func (s *Server) registerSpawnSessionTool() {
 			mcp.WithString("task_id", mcp.Description("Task to spawn the session on. Omit to use your current task.")),
 		),
 		s.wrapHandler("spawn_session_kandev", s.spawnSessionHandler()),
+	)
+}
+
+func (s *Server) registerCancelStepWorkerTool() {
+	s.mcpServer.AddTool(
+		mcp.NewTool("cancel_step_worker_kandev",
+			mcp.WithDescription("Cancel a worker session spawned by the current workflow-step coordinator. This only applies to a sibling session in the same task and current step visit. The backend verifies coordinator identity and spawn origin, then returns the worker's terminal state."),
+			mcp.WithReadOnlyHintAnnotation(false),
+			mcp.WithDestructiveHintAnnotation(true),
+			mcp.WithIdempotentHintAnnotation(true),
+			mcp.WithOpenWorldHintAnnotation(false),
+			mcp.WithString(mcpKeyTaskID, mcp.Required(), mcp.Description("The current task ID")),
+			mcp.WithString("worker_session_id", mcp.Required(), mcp.Description("The same-task worker session to cancel")),
+		),
+		s.wrapHandler("cancel_step_worker_kandev", s.cancelStepWorkerHandler()),
 	)
 }
 
@@ -1906,18 +1941,26 @@ func (s *Server) registerInteractionTools() {
 				mcp.Description("Optional shared background as separate paragraphs. Preferred for multiline context; when non-empty, overrides context and is joined with blank lines."),
 				mcp.Items(map[string]any{"type": "string"}),
 			),
+			// Agents often pass task_id to every Kandev tool. Accept it so a
+			// consistency habit cannot fail an otherwise valid blocking question;
+			// the handler derives the task from the session and ignores the value.
+			mcp.WithString("task_id", mcp.Description("Optional. Ignored; accepted for consistency with other Kandev task tools.")),
 		),
 		s.wrapHandler("ask_user_question_kandev", s.askUserQuestionHandler()),
 	)
 	s.mcpServer.AddTool(
 		mcp.NewTool("request_approval_kandev",
-			mcp.WithDescription(`Ask the user to approve, revise, or reject the task plan or a task document, then wait. While waiting, the user may edit the subject and add plan comments. Returns decision, feedback, rendered plan_comments, subject_edited and current_version. On revise, re-read the subject before changing it.`),
+			mcp.WithDescription(`Ask the user to approve, revise, or reject a task plan, document, single criterion attestation, or a full proposed completion-criteria set, then wait. Subject task_completion_criterion marks one criterion met as a human attestation. Subject task_completion_criteria_change requests a reasoned change to the full criteria set and never verifies criteria.`),
 			mcp.WithDestructiveHintAnnotation(false),
 			mcp.WithRawOutputSchema(json.RawMessage(requestApprovalOutputSchema)),
-			mcp.WithString(approvalSubjectArg, mcp.Required(), mcp.Enum("task_plan", "document"),
-				mcp.Description("What the user is approving: \"task_plan\" or \"document\".")),
+			mcp.WithString(approvalSubjectArg, mcp.Required(), mcp.Enum("task_plan", "document", "task_completion_criterion", "task_completion_criteria_change"),
+				mcp.Description("What the user is approving.")),
 			mcp.WithString(approvalDocumentKeyArg,
 				mcp.Description("Required when subject is \"document\": the task document key.")),
+			mcp.WithString(approvalCriterionIDArg,
+				mcp.Description("Required when subject is \"task_completion_criterion\": the completion criterion ID to mark as met.")),
+			mcp.WithObject(approvalCriteriaChangeArg,
+				mcp.Description("Required for task_completion_criteria_change. Provide expected_revision, approved plan_revision_id, proposed_criteria, rationale, and full_removal=true for an empty proposed set. The server captures the current old criteria and plan write version.")),
 			mcp.WithString(titleArg, mcp.Required(),
 				mcp.Description("Short approval title (at most 60 characters).")),
 			mcp.WithString(approvalSummaryArg, mcp.Required(),

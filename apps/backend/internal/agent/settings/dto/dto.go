@@ -23,6 +23,7 @@ type AgentProfileDTO struct {
 	// behavior (session-start best-effort, office re-dispatch).
 	AutoFallback      bool               `json:"auto_fallback"`
 	RequireExactModel bool               `json:"require_exact_model"`
+	RequireExactMode  bool               `json:"require_exact_mode"`
 	ConfigOptions     map[string]string  `json:"config_options,omitempty"`
 	AllowIndexing     bool               `json:"allow_indexing"` // Deprecated: use CLIFlags. Retained for legacy clients.
 	AutoApprove       bool               `json:"auto_approve"`
@@ -75,6 +76,8 @@ type AgentProfileDTO struct {
 // wire; the server resolves and validates their safe display data.
 type DynamicAgentProfileDTO struct {
 	Version int64 `json:"version"`
+	// Nil preserves the legacy ranker for profiles created before strategy selection.
+	SelectionStrategy *string `json:"selection_strategy,omitempty"`
 	// PreferredTags and AvoidedTags are soft scheduling preferences matched
 	// against each candidate's concrete profile tags. They never discover
 	// candidates. A tag present in both lists is rejected during normalization.
@@ -123,6 +126,7 @@ type DynamicAgentCandidateDTO struct {
 	Position           int                    `json:"position"`
 	ExecutionProfileID string                 `json:"execution_profile_id"`
 	Enabled            bool                   `json:"enabled"`
+	BaseWeight         *int                   `json:"base_weight,omitempty"`
 	Policies           *DynamicAgentPolicyDTO `json:"policies,omitempty"`
 	Rules              map[string]string      `json:"rules,omitempty"`
 }

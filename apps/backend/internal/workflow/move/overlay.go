@@ -3,6 +3,7 @@ package move
 import (
 	"strings"
 
+	taskmodels "github.com/kandev/kandev/internal/task/models"
 	"github.com/kandev/kandev/internal/workflow/models"
 )
 
@@ -37,6 +38,7 @@ func OverlayStep(step *models.WorkflowStep, opts *EntryOptions) *models.Workflow
 	}
 
 	copy := *step
+	copy.EntryRouting = &models.StepEntryRouting{ExplicitMove: true}
 	copy.Events.OnEnter = append([]models.OnEnterAction(nil), step.Events.OnEnter...)
 	if opts == nil {
 		return &copy
@@ -69,7 +71,23 @@ func OverlayStep(step *models.WorkflowStep, opts *EntryOptions) *models.Workflow
 			Type: models.OnEnterResetAgentContext,
 		})
 	}
+	applyEntryRoutingOverlay(&copy, opts)
 	return &copy
+}
+
+// applyEntryRoutingOverlay maps the recipient/handoff options onto the step
+// copy: NewSession forces the step's session start policy to "new" for this
+// entry, and a chosen session or handoff travels on the transient EntryRouting
+// field (never persisted).
+func applyEntryRoutingOverlay(copy *models.WorkflowStep, opts *EntryOptions) {
+	if opts.NewSession {
+		copy.ProfileSessionStartPolicy = taskmodels.WorkflowProfileSessionStartPolicyNew
+	}
+	if copy.EntryRouting == nil {
+		copy.EntryRouting = &models.StepEntryRouting{}
+	}
+	copy.EntryRouting.SessionID = opts.SessionID
+	copy.EntryRouting.Handoff = opts.Handoff
 }
 
 // withoutOnEnterAction returns actions with every entry of the given type

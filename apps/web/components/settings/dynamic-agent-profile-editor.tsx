@@ -6,6 +6,7 @@ import { Alert, AlertDescription, AlertTitle } from "@kandev/ui/alert";
 import { Button } from "@kandev/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@kandev/ui/card";
 import { Separator } from "@kandev/ui/separator";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@kandev/ui/select";
 import { Switch } from "@kandev/ui/switch";
 import { AgentLogo } from "@/components/agent-logo";
 import { DynamicAgentCandidateList } from "@/components/settings/dynamic-agent-candidate-list";
@@ -14,6 +15,58 @@ import { ProfileEnabledHelp } from "@/components/settings/profile-enabled-help";
 import { ProfileNameField } from "@/components/settings/profile-form-fields";
 import { useDynamicAgentProfileEditorState } from "@/components/settings/dynamic-agent-profile-editor-state";
 import type { Agent, AgentProfile } from "@/lib/types/http";
+import type { DynamicSelectionStrategy } from "@/lib/types/agent-profile";
+
+const SELECTION_STRATEGIES: DynamicSelectionStrategy[] = [
+  "legacy_ranked",
+  "ordered",
+  "round_robin",
+  "weighted",
+];
+
+const STRATEGY_LABEL_KEYS: Record<DynamicSelectionStrategy, string> = {
+  legacy_ranked: "agents:dynamicSelectionLegacy",
+  ordered: "agents:dynamicSelectionOrdered",
+  round_robin: "agents:dynamicSelectionRoundRobin",
+  weighted: "agents:dynamicSelectionWeighted",
+};
+
+function DynamicSelectionStrategyControl({
+  value,
+  onChange,
+}: {
+  value?: DynamicSelectionStrategy;
+  onChange: (strategy: DynamicSelectionStrategy) => void;
+}) {
+  const { t } = useTranslation();
+  const strategy = value ?? "legacy_ranked";
+  const helpKey = `${STRATEGY_LABEL_KEYS[strategy]}Help`;
+  return (
+    <div className="space-y-2" data-testid="dynamic-selection-strategy-control">
+      <label className="text-sm font-medium" htmlFor="dynamic-selection-strategy">
+        {t("agents:dynamicSelectionStrategy")}
+      </label>
+      <Select value={strategy} onValueChange={(next) => onChange(next as DynamicSelectionStrategy)}>
+        <SelectTrigger id="dynamic-selection-strategy" className="min-h-11 w-full sm:w-72">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {SELECTION_STRATEGIES.map((item) => (
+            <SelectItem key={item} value={item}>
+              {t(STRATEGY_LABEL_KEYS[item])}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <p className="text-xs text-muted-foreground">{t(helpKey)}</p>
+      {strategy !== "legacy_ranked" ? (
+        <p className="text-xs text-muted-foreground">
+          {t("agents:dynamicSelectionPreferencesIgnored")}
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 type DynamicAgentProfileEditorProps = {
   agent: Agent;
@@ -113,6 +166,10 @@ export function DynamicAgentProfileEditor({
         value={state.name}
         onChange={state.updateName}
       />
+      <DynamicSelectionStrategyControl
+        value={state.selectionStrategy}
+        onChange={state.updateSelectionStrategy}
+      />
       <DynamicRoutingPolicyHelp />
       <DynamicAgentSchedulingPreferences
         preferredTags={state.preferredTags}
@@ -123,6 +180,7 @@ export function DynamicAgentProfileEditor({
       />
       <DynamicAgentCandidateList
         candidates={state.candidates}
+        selectionStrategy={state.selectionStrategy ?? "legacy_ranked"}
         concreteProfiles={state.concreteProfiles}
         availableProfileOptions={state.availableProfileOptions}
         enabledLabel={state.enabledLabel}

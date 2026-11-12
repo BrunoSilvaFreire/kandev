@@ -25,10 +25,18 @@ import (
 )
 
 const (
-	freshSessionModelStateWait      = 2 * time.Second
-	freshSessionModelStatePoll      = 10 * time.Millisecond
-	resetAgentContextRequestTimeout = 10 * time.Second
+	freshSessionModelStateWait = 2 * time.Second
+	freshSessionModelStatePoll = 10 * time.Millisecond
 )
+
+const resetAgentContextRequestTimeoutDefault = 60 * time.Second
+
+func (m *Manager) resetRequestTimeout() time.Duration {
+	if m.resetAgentContextRequestTimeout != nil {
+		return m.resetAgentContextRequestTimeout()
+	}
+	return resetAgentContextRequestTimeoutDefault
+}
 
 // WasSessionInitialized reports whether the execution completed ACP session setup.
 // Returns false if the execution is not found or init hasn't completed.
@@ -1008,6 +1016,11 @@ func (m *Manager) ResetAgentContext(ctx context.Context, executionID string) err
 		return m.RestartAgentProcess(ctx, executionID)
 	}
 	if err := execution.contextResetAdmissionError(); err != nil {
+		if errors.Is(err, ErrContextResetFenced) {
+			m.logger.Info("agent context reset fenced; recovering via process restart",
+				zap.String("execution_id", executionID))
+			return m.RestartAgentProcess(ctx, executionID)
+		}
 		return err
 	}
 	execution.remoteInstanceLifecycleMu.Lock()
@@ -1073,7 +1086,7 @@ func (m *Manager) ResetAgentContext(ctx context.Context, executionID string) err
 	// Try session-level reset (only ACP adapters support this). The provider
 	// request has its own bound so an unanswered response cannot hold the
 	// execution lifecycle lock indefinitely.
-	resetCtx, cancelReset := context.WithTimeout(ctx, resetAgentContextRequestTimeout)
+	resetCtx, cancelReset := context.WithTimeout(ctx, m.resetRequestTimeout())
 	newSessionID, err := client.ResetSession(resetCtx, execution.WorkspacePath, mcpServers)
 	resetErr := resetCtx.Err()
 	cancelReset()
@@ -1129,7 +1142,7 @@ func (m *Manager) ResetAgentContext(ctx context.Context, executionID string) err
 		m.handleAgentEventAfterContextReset(execution, event)
 	}
 	reconcileCtx, cancelReconcile := context.WithTimeout(
-		context.WithoutCancel(ctx), resetAgentContextRequestTimeout,
+		context.WithoutCancel(ctx), m.resetRequestTimeout(),
 	)
 	defer cancelReconcile()
 

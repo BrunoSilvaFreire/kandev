@@ -15,6 +15,7 @@ const candidate: DynamicAgentCandidate = {
   position: 0,
   executionProfileId: agentProfileId("candidate"),
   enabled: true,
+  baseWeight: 7,
   policies: {
     version: 1,
     transient: policy(),
@@ -39,11 +40,26 @@ describe("dynamicProfilePayload", () => {
       preferredTags: ["claude"],
       avoidedTags: ["gemini"],
       candidates: [candidate],
+      selectionStrategy: "weighted",
     });
     expect(payload.name).toBe("Review");
     expect(payload.dynamic.preferred_tags).toEqual(["claude"]);
     expect(payload.dynamic.avoided_tags).toEqual(["gemini"]);
     expect(payload.dynamic.candidates).toHaveLength(1);
     expect(payload.dynamic.candidates[0].execution_profile_id).toBe("candidate");
+    expect(payload.dynamic.selection_strategy).toBe("weighted");
+    expect(payload.dynamic.candidates[0].base_weight).toBe(7);
+  });
+
+  it("omits a missing strategy so old profiles keep legacy scheduling", () => {
+    const payload = dynamicProfilePayload({
+      name: "Review",
+      enabled: true,
+      version: 1,
+      preferredTags: [],
+      avoidedTags: [],
+      candidates: [candidate],
+    });
+    expect(payload.dynamic).not.toHaveProperty("selection_strategy");
   });
 });

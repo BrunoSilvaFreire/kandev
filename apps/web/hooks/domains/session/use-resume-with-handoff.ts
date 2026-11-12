@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useAppStore } from "@/components/state-provider";
-import { resumeWithHandoff } from "@/lib/api/domains/session-api";
+import { resumeWithHandoff, type HandoffRequestOptions } from "@/lib/api/domains/session-api";
 import { ApiError } from "@/lib/api/client";
 import { CACHE_EXPIRY_MS } from "@/lib/usage/efficiency";
 import type { TaskSessionState } from "@/lib/types/http";
@@ -43,7 +43,7 @@ export type ResumeWithHandoffOptions = {
 };
 
 export type ResumeWithHandoffResult = {
-  run: (instructions?: string) => Promise<boolean>;
+  run: (request?: HandoffRequestOptions) => Promise<boolean>;
   isRunning: boolean;
   error: string | null;
   clearError: () => void;
@@ -73,12 +73,12 @@ export function useResumeWithHandoff(
   const clearError = useCallback(() => setError(null), []);
 
   const run = useCallback(
-    async (instructions?: string): Promise<boolean> => {
+    async (request: HandoffRequestOptions = {}): Promise<boolean> => {
       if (!taskId || !sessionId) return false;
       setIsRunning(true);
       setError(null);
       try {
-        const result = await resumeWithHandoff(sessionId, instructions);
+        const result = await resumeWithHandoff(sessionId, request);
         if (!result.sent) {
           onHandoffNotSent?.(result.prompt);
           setError(t("task:resumeHandoffNotSent"));
@@ -94,6 +94,8 @@ export function useResumeWithHandoff(
         const errorCode = err instanceof ApiError ? err.errorCode : undefined;
         if (errorCode === "extraction_failed") {
           setError(t("task:resumeHandoffCouldNotExtract"));
+        } else if (errorCode === "context_reset_failed") {
+          setError(t("task:resumeHandoffContextResetFailed"));
         } else {
           setError(t("task:resumeHandoffFailed"));
         }

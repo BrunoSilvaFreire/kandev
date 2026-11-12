@@ -21,5 +21,8 @@
   "stepStartsNoAgent": "This task's current step will not start an agent.",
   "truncatedNotice": "More historical questions are available.",
   "loadMore": "Load more history",
-  "loadMoreError": "Could not load more history. Try again."
+  "loadMoreError": "Could not load more history. Try again.",
+  "searchLoadedPlaceholder": "Search loaded history",
+  "loadedPageScope": "Search applies to the history currently loaded.",
+  "noMatches": "No loaded history entries match this search."
 }

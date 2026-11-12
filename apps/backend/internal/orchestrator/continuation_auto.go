@@ -33,14 +33,44 @@ const (
 // usage event is older than resumeHandoffCacheExpiry. Unknown (no provider or no
 // events) is never cold, matching the web cacheStatus heuristic.
 func (s *Service) sessionCacheCold(ctx context.Context, sessionID string) bool {
+	return s.SessionCacheEstimate(ctx, sessionID).Status == SessionCacheStatusCold
+}
+
+// Prompt-cache status values shared with the web cacheStatus heuristic.
+const (
+	SessionCacheStatusWarm    = "warm"
+	SessionCacheStatusCold    = "cold"
+	SessionCacheStatusUnknown = "unknown"
+)
+
+// SessionCacheEstimate is the shared prompt-cache heuristic for one session.
+// Providers do not expose a cache TTL, so the status is derived from the newest
+// usage event and the shared one-hour expiry; Estimate is always true.
+type SessionCacheEstimate struct {
+	Status            string     `json:"status"`
+	EstimatedExpiryAt *time.Time `json:"estimated_expiry_at,omitempty"`
+	Estimate          bool       `json:"estimate"`
+}
+
+// SessionCacheEstimate reports the prompt-cache heuristic for one session. It is
+// the single Go definition of the expiry rule; the web constant stays a mirror.
+func (s *Service) SessionCacheEstimate(ctx context.Context, sessionID string) SessionCacheEstimate {
+	estimate := SessionCacheEstimate{Status: SessionCacheStatusUnknown, Estimate: true}
 	if s.sessionUsageTotals == nil || sessionID == "" {
-		return false
+		return estimate
 	}
 	totals, err := s.sessionUsageTotals(ctx, sessionID)
 	if err != nil || totals == nil || totals.EventCount <= 0 || totals.LastEventAt == nil {
-		return false
+		return estimate
 	}
-	return time.Since(*totals.LastEventAt) >= resumeHandoffCacheExpiry
+	expiry := totals.LastEventAt.Add(resumeHandoffCacheExpiry)
+	estimate.EstimatedExpiryAt = &expiry
+	if time.Since(*totals.LastEventAt) >= resumeHandoffCacheExpiry {
+		estimate.Status = SessionCacheStatusCold
+	} else {
+		estimate.Status = SessionCacheStatusWarm
+	}
+	return estimate
 }
 
 // shouldAutoResumeWithHandoff reports whether step entry should extract a
@@ -84,7 +114,7 @@ func (s *Service) applyAutoResumeHandoff(
 ) (autoResumeOutcome, string) {
 	extractCtx, cancel := context.WithTimeout(ctx, resumeHandoffExtractionTimeout)
 	defer cancel()
-	handoff, err := s.extractResumeHandoff(extractCtx, session.ID)
+	handoff, _, err := s.extractResumeHandoff(extractCtx, session.ID, HandoffRequest{})
 	if err != nil {
 		s.logger.Warn("continuation.auto: extraction failed, pausing step entry",
 			zap.String("outcome", "paused_extraction_failed"),

@@ -99,6 +99,51 @@ func TestGeneratedProvisionerKeepsTagDistinguishedCandidate(t *testing.T) {
 	assert.NotEqual(t, older.ID, routes[0])
 }
 
+func TestGeneratedProvisionerRoundTripsSelectionStrategyAndWeights(t *testing.T) {
+	provisioner, repos := newProvisionerFixture(t)
+	agentID := createMatcherTestAgent(t, repos)
+	candidate := createConcreteTaggedProfile(t, repos, agentID, "Claude", []string{"claude"})
+	descriptor := descriptorFor(candidate.ID, "Claude", []string{"claude"})
+	strategy := agentsettingsmodels.DynamicSelectionWeighted
+	weight := 7
+	descriptor.SelectionStrategy = &strategy
+	descriptor.Candidates[0].BaseWeight = &weight
+	ctx := context.Background()
+	marker := "workflow_allowed_tags:ws:workflow:Weighted:step:0"
+
+	id, err := provisioner.EnsureGeneratedDynamicProfile(ctx, marker, "Weighted", descriptor)
+	require.NoError(t, err)
+	dynamicRepo := repos.AgentSettings.(settingsstore.DynamicProfileRepository)
+	config, routes, err := dynamicRepo.GetDynamicAgentProfile(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, config.SelectionStrategy)
+	assert.Equal(t, strategy, *config.SelectionStrategy)
+	require.Len(t, routes, 1)
+	assert.Equal(t, 7, routes[0].BaseWeight)
+
+	changedWeight := 9
+	descriptor.Candidates[0].BaseWeight = &changedWeight
+	updatedID, err := provisioner.EnsureGeneratedDynamicProfile(ctx, marker, "Weighted", descriptor)
+	require.NoError(t, err)
+	assert.Equal(t, id, updatedID)
+	_, routes, err = dynamicRepo.GetDynamicAgentProfile(ctx, id)
+	require.NoError(t, err)
+	assert.Equal(t, 9, routes[0].BaseWeight)
+}
+
+func TestGeneratedProvisionerRejectsInvalidPortableStrategyBeforeWriting(t *testing.T) {
+	provisioner, repos := newProvisionerFixture(t)
+	descriptor := descriptorFor("missing", "Claude", nil)
+	invalid := "unrecognized"
+	descriptor.SelectionStrategy = &invalid
+	_, err := provisioner.EnsureGeneratedDynamicProfile(context.Background(), "marker", "Invalid", descriptor)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "selection_strategy")
+	profiles, listErr := repos.AgentSettings.ListAgentProfiles(context.Background(), agents.DynamicAgentID)
+	require.NoError(t, listErr)
+	assert.Empty(t, profiles)
+}
+
 // B2.1: identical workflow/step names in different workspaces get distinct
 // generated profiles with their own candidates.
 func TestGeneratedProvisionerScopesIdentityByWorkspace(t *testing.T) {

@@ -59,6 +59,10 @@ func clarificationBundleWhereClause(opts models.ListClarificationBundlesOptions)
 		conditions = append(conditions, "t.workspace_id = ?")
 		args = append(args, opts.WorkspaceID)
 	}
+	if opts.TaskID != "" {
+		conditions = append(conditions, "b.task_id = ?")
+		args = append(args, opts.TaskID)
+	}
 	if opts.CreatedSince != nil {
 		conditions = append(conditions, "b.created_at >= ?")
 		args = append(args, *opts.CreatedSince)
@@ -174,14 +178,18 @@ func clarificationBundleTableExpr(drv, joinExtra, whereExtra string) string {
 	notParentQuestion := dialect.ExcludeTruthyMetadataPredicate(drv, "m.metadata", "parent_question")
 	nonTerminalSession := nonTerminalSessionPredicate("m")
 	predicate, orderBy := currentTurnAuthority(drv, "turn_row")
-	currentTurn := fmt.Sprintf(`m.turn_id = (
+	// System-authored cross-task resume approvals are created on a completed
+	// lifecycle turn. They must stay visible until a human decides, even though
+	// that turn is not the session's current conversational turn.
+	sessionResumeExpr := dialect.JSONExtract(drv, "m.metadata", "session_resume")
+	currentTurn := fmt.Sprintf(`(m.turn_id = (
 			SELECT turn_row.id
 			FROM task_session_turns turn_row
 			WHERE turn_row.task_session_id = m.task_session_id
 			  AND %s
 			ORDER BY %s
 			LIMIT 1
-		  )`, predicate, orderBy)
+		  ) OR %s IS NOT NULL)`, predicate, orderBy, sessionResumeExpr)
 	return fmt.Sprintf(`
 		FROM (
 			SELECT

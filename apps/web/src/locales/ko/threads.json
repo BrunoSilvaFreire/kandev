@@ -148,5 +148,6 @@
   "statusWorking": "작업 중",
   "subagentCount_one": "하위 에이전트 {{count}}개",
   "subagentCount_other": "하위 에이전트 {{count}}개",
-  "title": "스레드"
+  "title": "스레드",
+  "filterRepositoryGroup": "저장소 그룹"
 }

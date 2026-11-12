@@ -3,6 +3,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTheme } from "@/components/theme/app-theme";
 import { getBackendConfig } from "@/lib/config";
+import { DYNAMIC_AGENT_NAME } from "@/lib/settings/agent-display-order";
 
 interface AgentLogoProps {
   agentName: string;
@@ -13,11 +14,15 @@ interface AgentLogoProps {
 const emptySubscribe = () => () => {};
 
 // Module-level cache: logo URL → object URL (blob). Survives re-renders and remounts.
-const logoCache = new Map<string, string>();
+const logoCache = new Map<string, string | null>();
 
 function fetchLogo(url: string): Promise<string> {
-  const cached = logoCache.get(url);
-  if (cached) return Promise.resolve(cached);
+  if (logoCache.has(url)) {
+    const cached = logoCache.get(url);
+    return cached
+      ? Promise.resolve(cached)
+      : Promise.reject(new Error("Logo fetch previously failed"));
+  }
 
   return fetch(url)
     .then((res) => {
@@ -28,6 +33,10 @@ function fetchLogo(url: string): Promise<string> {
       const objectUrl = URL.createObjectURL(blob);
       logoCache.set(url, objectUrl);
       return objectUrl;
+    })
+    .catch((error: unknown) => {
+      logoCache.set(url, null);
+      throw error;
     });
 }
 
@@ -47,9 +56,10 @@ function AgentLogoImage({ agentName, size = 16, className }: AgentLogoProps) {
   const [error, setError] = useState(false);
 
   const variant = resolvedTheme === "dark" ? "dark" : "light";
-  const logoUrl = mounted
-    ? `${getBackendConfig().apiBaseUrl}/api/v1/agents/${encodeURIComponent(agentName)}/logo?variant=${variant}`
-    : null;
+  const logoUrl =
+    mounted && agentName && agentName !== DYNAMIC_AGENT_NAME
+      ? `${getBackendConfig().apiBaseUrl}/api/v1/agents/${encodeURIComponent(agentName)}/logo?variant=${variant}`
+      : null;
 
   // Read from cache during render to avoid setState in effect
   const cachedSrc = logoUrl ? (logoCache.get(logoUrl) ?? null) : null;

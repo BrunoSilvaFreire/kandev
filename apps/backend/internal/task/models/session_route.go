@@ -32,6 +32,7 @@ const (
 	RoutingReasonExactModelIncompatibility RoutingReason = "exact_model_incompatibility"
 	RoutingReasonSelectedCandidateTerminal RoutingReason = "selected_candidate_terminal"
 	RoutingReasonStepPrimary               RoutingReason = "step_primary"
+	RoutingReasonEntryOverride             RoutingReason = "entry_override"
 	RoutingReasonUnavailableHandoff        RoutingReason = "unavailable_handoff"
 )
 

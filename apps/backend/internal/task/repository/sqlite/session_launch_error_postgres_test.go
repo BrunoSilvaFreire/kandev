@@ -185,4 +185,11 @@ func TestPostgresSessionMetadataLaunchErrorCASUsesJSONB(t *testing.T) {
 	if session.Metadata["other_key"] != "keep me" {
 		t.Fatalf("session-level other_key = %#v, want preserved value", session.Metadata["other_key"])
 	}
+	if err := repo.SetSessionMetadataKey(ctx, "session-pg-launch-error", models.SessionMetaKeyCompletionFollowUp, true); err != nil {
+		t.Fatalf("set completion follow-up marker: %v", err)
+	}
+	removed, err := repo.RemoveSessionMetadataKeyIfJSONValue(ctx, "session-pg-launch-error", models.SessionMetaKeyCompletionFollowUp, true)
+	if err != nil || !removed {
+		t.Fatalf("conditional completion marker removal = %t, %v; want true, nil", removed, err)
+	}
 }

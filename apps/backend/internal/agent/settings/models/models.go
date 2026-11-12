@@ -83,6 +83,7 @@ type AgentProfile struct {
 	// RequireExactModel makes the configured model an explicit per-profile
 	// identity requirement. False preserves compatible pre-PR behavior.
 	RequireExactModel bool `json:"require_exact_model" db:"require_exact_model"`
+	RequireExactMode  bool `json:"require_exact_mode" db:"require_exact_mode"`
 
 	// Mode is the optional ACP session mode applied via session/set_mode at
 	// session start. Empty when the agent does not advertise modes.

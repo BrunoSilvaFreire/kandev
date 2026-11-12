@@ -36,6 +36,26 @@ func (r *Repository) SetTaskCompletionCriteriaExact(ctx context.Context, change 
 
 //nolint:cyclop,funlen,gocognit,nestif // The transaction replaces the task-owned criteria set with its revision and audit record.
 func (r *Repository) setTaskCompletionCriteria(ctx context.Context, change models.TaskCompletionCriteriaChange, exact bool) (*models.TaskCompletionGateSnapshot, bool, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	snapshot, replayed, err := r.setTaskCompletionCriteriaTx(ctx, tx, change, exact)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	return snapshot, replayed, nil
+}
+
+// setTaskCompletionCriteriaTx applies the exact same validation and history
+// semantics inside a caller-owned transaction.
+//
+//nolint:cyclop,funlen,gocognit,nestif
+func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx, change models.TaskCompletionCriteriaChange, exact bool) (*models.TaskCompletionGateSnapshot, bool, error) {
 	if err := validateCompletionCriteria(change.Criteria); err != nil {
 		return nil, false, err
 	}
@@ -43,21 +63,12 @@ func (r *Repository) setTaskCompletionCriteria(ctx context.Context, change model
 		!validExactCompletionGateActor(change.TaskID, change.WorkspaceID, change.ActorKind, change.ActorID, change.ClaimFence)) {
 		return nil, false, errors.New("exact completion criteria operation identity is incomplete")
 	}
-	tx, err := r.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
 	if exact {
 		snapshot, found, err := r.replayCompletionGateOperationTx(ctx, tx, change.OperationID, change.WorkspaceID, change.TaskID, "set_criteria", change.PayloadDigest)
 		if err != nil {
 			return nil, false, err
 		}
 		if found {
-			if err := tx.Commit(); err != nil {
-				return nil, false, err
-			}
 			return snapshot, true, nil
 		}
 	}
@@ -73,6 +84,9 @@ func (r *Repository) setTaskCompletionCriteria(ctx context.Context, change model
 		return nil, false, err
 	}
 	if current.Revision != change.ExpectedRevision {
+		return nil, false, repoerrors.ErrTaskCompletionCriteriaConflict
+	}
+	if len(current.Criteria) > 0 && !change.ReplacementIntent {
 		return nil, false, repoerrors.ErrTaskCompletionCriteriaConflict
 	}
 	oldByID := make(map[string]models.TaskCompletionCriterion, len(current.Criteria))
@@ -149,6 +163,29 @@ func (r *Repository) setTaskCompletionCriteria(ctx context.Context, change model
 		`), change.TaskID).Scan(&headWriteVersion); err == nil {
 			planWriteVersion = headWriteVersion
 		}
+		if change.ActorKind == completionGateActorHuman && change.ReplacementIntent &&
+			(change.PlanWriteVersion != "" || change.PlanRevisionID != "") {
+			var receiptWriteVersion string
+			err := tx.QueryRowContext(ctx, r.db.Rebind(`
+				SELECT write_version FROM task_plan_approval_receipts
+				WHERE task_id = ? AND plan_revision_id = ? AND decision = 'approve' AND subject_edited = 0
+				ORDER BY created_at DESC LIMIT 1
+			`), change.TaskID, planRevisionID).Scan(&receiptWriteVersion)
+			expectedVersion := change.PlanWriteVersion
+			if expectedVersion == "" {
+				expectedVersion = headWriteVersion
+			}
+			if err != nil || receiptWriteVersion != expectedVersion || headWriteVersion != expectedVersion {
+				return nil, false, repoerrors.ErrTaskCompletionGateBlocked
+			}
+			var revisionWriteVersion string
+			if err := tx.QueryRowContext(ctx, r.db.Rebind(`
+				SELECT write_version FROM task_plan_revisions WHERE id = ? AND task_id = ?
+			`), planRevisionID, change.TaskID).Scan(&revisionWriteVersion); err != nil || revisionWriteVersion != expectedVersion {
+				return nil, false, repoerrors.ErrTaskCompletionGateBlocked
+			}
+			planWriteVersion = expectedVersion
+		}
 	}
 	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
 		INSERT INTO task_completion_sets (task_id, workspace_id, revision, plan_revision_id, plan_write_version, updated_at)
@@ -171,7 +208,14 @@ func (r *Repository) setTaskCompletionCriteria(ctx context.Context, change model
 			criterionRevision = previous.CriterionRevision
 			if !completionCriterionEquivalent(previous, criterion) {
 				criterionRevision++
+				criterion.VerifiedRevision = 0
+				criterion.Evidence = nil
+				criterion.VerifierKind = ""
+				criterion.VerifierID = ""
+				criterion.VerifiedAt = nil
 			} else {
+				// Re-enrolling an unchanged criterion preserves proof even when
+				// the surrounding set receives a new revision.
 				criterion = previous
 			}
 		}
@@ -194,6 +238,9 @@ func (r *Repository) setTaskCompletionCriteria(ctx context.Context, change model
 		}
 	}
 	details, _ := json.Marshal(change.Criteria)
+	if strings.TrimSpace(change.HistoryDetails) != "" {
+		details = []byte(change.HistoryDetails)
+	}
 	reason := strings.TrimSpace(change.HumanConfirmationReason)
 	if !needsHumanConfirmation {
 		reason = ""
@@ -213,9 +260,6 @@ func (r *Repository) setTaskCompletionCriteria(ctx context.Context, change model
 		if err := r.recordCompletionGateOperationTx(ctx, tx, change.OperationID, change.WorkspaceID, change.TaskID, "set_criteria", change.PayloadDigest, snapshot, now); err != nil {
 			return nil, false, err
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, false, err
 	}
 	return snapshot, false, nil
 }
@@ -276,7 +320,18 @@ func (r *Repository) verifyTaskCompletionCriterion(ctx context.Context, change m
 			break
 		}
 	}
-	if criterion.ID == "" || criterion.EvidenceSubject.Kind != change.Evidence.Subject.Kind ||
+	if criterion.ID == "" {
+		return nil, false, repoerrors.ErrTaskCompletionEvidenceChanged
+	}
+	if change.Evidence.Subject.Kind == models.TaskCompletionEvidenceHumanAttestation {
+		// A human attestation marks any criterion met without a matching
+		// revisioned source. It requires a human actor and a reason, and is
+		// otherwise immune to the criterion's declared subject kind.
+		if change.ActorKind != completionGateActorHuman || strings.TrimSpace(change.ActorID) == "" ||
+			strings.TrimSpace(change.Evidence.Summary) == "" {
+			return nil, false, repoerrors.ErrTaskCompletionEvidenceChanged
+		}
+	} else if criterion.EvidenceSubject.Kind != change.Evidence.Subject.Kind ||
 		criterion.EvidenceSubject.ID != change.Evidence.Subject.ID {
 		return nil, false, repoerrors.ErrTaskCompletionEvidenceChanged
 	}
@@ -321,6 +376,56 @@ func (r *Repository) verifyTaskCompletionCriterion(ctx context.Context, change m
 	return result, false, nil
 }
 
+// applyHumanAttestationTx marks one criterion met as a human attestation inside
+// an already-open transaction. It is used by the clarification resolver to
+// auto-apply an approved task_completion_criterion request; the human actor is
+// supplied by the caller.
+func (r *Repository) applyHumanAttestationTx(ctx context.Context, tx *sql.Tx, taskID, criterionID, actorID, reason string) error {
+	snapshot, err := r.readTaskCompletionGateTx(ctx, tx, taskID, false)
+	if err != nil {
+		return err
+	}
+	var criterionRevision int64
+	found := false
+	for _, candidate := range snapshot.Criteria {
+		if candidate.ID == criterionID {
+			criterionRevision = candidate.CriterionRevision
+			found = true
+			break
+		}
+	}
+	if !found {
+		return repoerrors.ErrTaskCompletionEvidenceChanged
+	}
+	summary := strings.TrimSpace(reason)
+	if summary == "" {
+		summary = "Human approved criterion " + criterionID
+	}
+	verifiedAt := r.nowUTC()
+	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
+		UPDATE task_completion_criteria SET verified_revision = ?, evidence_kind = ?, evidence_id = ?,
+			evidence_revision = ?, evidence_summary = ?, evidence_reference = ?, verifier_kind = ?, verifier_id = ?, verified_at = ?
+		WHERE task_id = ? AND criterion_id = ? AND criterion_revision = ?
+	`), criterionRevision, models.TaskCompletionEvidenceHumanAttestation, criterionID,
+		"", summary, "", completionGateActorHuman, actorID,
+		verifiedAt, taskID, criterionID, criterionRevision); err != nil {
+		return err
+	}
+	evidence := models.TaskCompletionEvidence{
+		Subject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidenceHumanAttestation, ID: criterionID},
+		Summary: summary,
+	}
+	details, _ := json.Marshal(evidence)
+	if err := insertCompletionHistoryTx(ctx, tx, r.db.Rebind, models.TaskCompletionGateHistory{
+		ID: uuid.NewString(), TaskID: taskID, WorkspaceID: snapshot.WorkspaceID,
+		Revision: snapshot.Revision, Action: "criterion_verified", ActorKind: completionGateActorHuman,
+		ActorID: actorID, Details: string(details), CreatedAt: verifiedAt,
+	}); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (r *Repository) GetTaskCompletionGate(ctx context.Context, taskID string) (*models.TaskCompletionGateSnapshot, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -335,6 +440,65 @@ func (r *Repository) GetTaskCompletionGate(ctx context.Context, taskID string) (
 		return nil, err
 	}
 	return snapshot, nil
+}
+
+// HasApprovedTaskPlanRevision reports whether the current plan head, revision,
+// and unedited approval receipt all name the same write version.
+func (r *Repository) HasApprovedTaskPlanRevision(ctx context.Context, taskID, revisionID, writeVersion string) (bool, error) {
+	var receiptVersion, revisionVersion, headVersion string
+	err := r.db.QueryRowContext(ctx, r.db.Rebind(`
+		SELECT write_version FROM task_plan_approval_receipts
+		WHERE task_id = ? AND plan_revision_id = ? AND decision = 'approve' AND subject_edited = 0
+		ORDER BY created_at DESC LIMIT 1
+	`), taskID, revisionID).Scan(&receiptVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := r.db.QueryRowContext(ctx, r.db.Rebind(`SELECT write_version FROM task_plan_revisions WHERE id = ? AND task_id = ?`), revisionID, taskID).Scan(&revisionVersion); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if err := r.db.QueryRowContext(ctx, r.db.Rebind(`SELECT write_version FROM task_plans WHERE task_id = ?`), taskID).Scan(&headVersion); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	return writeVersion != "" && receiptVersion == writeVersion && revisionVersion == writeVersion && headVersion == writeVersion, nil
+}
+
+// TODO: merge with HasApprovedTaskPlanRevision via a shared QueryRowContext interface; the two bodies are duplicated.
+func (r *Repository) hasApprovedTaskPlanRevisionTx(ctx context.Context, tx *sql.Tx, taskID, revisionID, writeVersion string) (bool, error) {
+	var receiptVersion, revisionVersion, headVersion string
+	err := tx.QueryRowContext(ctx, r.db.Rebind(`
+		SELECT write_version FROM task_plan_approval_receipts
+		WHERE task_id = ? AND plan_revision_id = ? AND decision = 'approve' AND subject_edited = 0
+		ORDER BY created_at DESC LIMIT 1
+	`), taskID, revisionID).Scan(&receiptVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := tx.QueryRowContext(ctx, r.db.Rebind(`SELECT write_version FROM task_plan_revisions WHERE id = ? AND task_id = ?`), revisionID, taskID).Scan(&revisionVersion); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if err := tx.QueryRowContext(ctx, r.db.Rebind(`SELECT write_version FROM task_plans WHERE task_id = ?`), taskID).Scan(&headVersion); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	return writeVersion != "" && receiptVersion == writeVersion && revisionVersion == writeVersion && headVersion == writeVersion, nil
 }
 
 func (r *Repository) ListTaskCompletionGateHistory(ctx context.Context, taskID string) ([]*models.TaskCompletionGateHistory, error) {
@@ -643,6 +807,10 @@ func (r *Repository) evidenceSubjectCurrentTx(ctx context.Context, tx *sql.Tx, t
 		// artifact query that issued one owns its lifetime; evidence stores that
 		// revision rather than dereferencing a plugin during completion.
 		return subject.Revision != "", nil
+	case models.TaskCompletionEvidenceHumanAttestation:
+		// A human attestation has no external source to dereference; currency is
+		// governed solely by the criterion's own revision. It is always current.
+		return true, nil
 	case models.TaskCompletionEvidencePlanIncrement:
 		var liveRevision int64
 		err := tx.QueryRowContext(ctx, r.db.Rebind(`
@@ -840,7 +1008,7 @@ func validEvidenceSubject(subject models.TaskCompletionEvidenceSubject) bool {
 	switch subject.Kind {
 	case models.TaskCompletionEvidenceTaskRevision, models.TaskCompletionEvidenceExecution,
 		models.TaskCompletionEvidenceArtifact, models.TaskCompletionEvidenceGitHubPRHead,
-		models.TaskCompletionEvidencePlanIncrement:
+		models.TaskCompletionEvidencePlanIncrement, models.TaskCompletionEvidenceHumanAttestation:
 		return true
 	default:
 		return false

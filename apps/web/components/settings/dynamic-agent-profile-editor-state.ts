@@ -15,6 +15,7 @@ import type {
   DynamicAgentCandidate,
   DynamicErrorClass,
   DynamicErrorPolicy,
+  DynamicSelectionStrategy,
 } from "@/lib/types/agent-profile";
 import {
   dynamicDraftRevision,
@@ -29,6 +30,7 @@ type DynamicAgentProfileEditorStateProps = {
 
 export type DynamicAgentProfileEditorState = {
   name: string;
+  selectionStrategy?: DynamicSelectionStrategy;
   profileEnabled: boolean;
   standalone: boolean;
   hasExternalConflict: boolean;
@@ -40,6 +42,7 @@ export type DynamicAgentProfileEditorState = {
   updateProfileEnabled: (enabled: boolean) => void;
   updatePreferredTags: (tags: string[]) => void;
   updateAvoidedTags: (tags: string[]) => void;
+  updateSelectionStrategy: (strategy: DynamicSelectionStrategy) => void;
   preferredTags: string[];
   avoidedTags: string[];
   preferenceConflict: string | null;
@@ -69,6 +72,7 @@ type DraftGateInput = {
   name: string;
   candidateCount: number;
   policiesValid: boolean;
+  weightsValid: boolean;
 };
 
 function canSaveDynamicDraft(input: DraftGateInput): boolean {
@@ -79,7 +83,8 @@ function canSaveDynamicDraft(input: DraftGateInput): boolean {
     !input.preferenceConflict &&
     Boolean(input.name.trim()) &&
     input.candidateCount > 0 &&
-    input.policiesValid
+    input.policiesValid &&
+    input.weightsValid
   );
 }
 
@@ -88,6 +93,7 @@ function resolveDraftInvalidReason(input: {
   candidateCount: number;
   preferenceConflict: string | null;
   hasExternalConflict: boolean;
+  weightsValid: boolean;
   t: (key: string, options?: Record<string, unknown>) => string;
 }): string {
   if (!input.name.trim()) return input.t("agents:profileNameRequired");
@@ -95,6 +101,7 @@ function resolveDraftInvalidReason(input: {
   if (input.preferenceConflict)
     return input.t("agents:dynamicPreferenceConflict", { tag: input.preferenceConflict });
   if (input.hasExternalConflict) return input.t("agents:profileExternalChangeInvalidReason");
+  if (!input.weightsValid) return input.t("agents:dynamicCandidateBaseWeightInvalid");
   return input.t("agents:dynamicPolicyValidation");
 }
 
@@ -105,21 +112,25 @@ type DynamicProfilePayloadInput = {
   preferredTags: string[];
   avoidedTags: string[];
   candidates: DynamicAgentCandidate[];
+  selectionStrategy?: DynamicSelectionStrategy;
 };
 
 export function dynamicProfilePayload(input: DynamicProfilePayloadInput) {
-  const { name, enabled, version, preferredTags, avoidedTags, candidates } = input;
+  const { name, enabled, version, preferredTags, avoidedTags, candidates, selectionStrategy } =
+    input;
   return {
     name: name.trim(),
     enabled,
     dynamic: {
       version,
+      ...(selectionStrategy ? { selection_strategy: selectionStrategy } : {}),
       preferred_tags: preferredTags,
       avoided_tags: avoidedTags,
       candidates: candidates.map((candidate, position) => ({
         position,
         execution_profile_id: candidate.executionProfileId,
         enabled: candidate.enabled,
+        base_weight: candidate.baseWeight ?? 1,
         policies: {
           version: candidate.policies.version,
           transient: {
@@ -205,6 +216,10 @@ export function useDynamicAgentProfileEditorState({
 
   const preferenceConflict = dynamicTagConflict(draft.preferredTags, draft.avoidedTags);
   const save = async () => {
+    const currentWeightsValid = draft.candidates.every((candidate) => {
+      const weight = candidate.baseWeight ?? 1;
+      return Number.isInteger(weight) && weight >= 1 && weight <= 100;
+    });
     if (
       !profile.dynamic ||
       !canSaveDynamicDraft({
@@ -214,7 +229,12 @@ export function useDynamicAgentProfileEditorState({
         preferenceConflict,
         name: draft.name,
         candidateCount: draft.candidates.length,
-        policiesValid: true,
+        policiesValid: draft.candidates.every(
+          (candidate) =>
+            isDynamicErrorPolicyValid(candidate.policies.transient) &&
+            isDynamicErrorPolicyValid(candidate.policies.hard),
+        ),
+        weightsValid: currentWeightsValid,
       })
     ) {
       return;
@@ -235,6 +255,7 @@ export function useDynamicAgentProfileEditorState({
         preferredTags: draft.preferredTags,
         avoidedTags: draft.avoidedTags,
         candidates: draft.candidates,
+        selectionStrategy: draft.selectionStrategy,
       });
       if (onDraftChange) {
         onDraftChange(draftPayload);
@@ -272,30 +293,37 @@ export function useDynamicAgentProfileEditorState({
     }
   };
 
-  const draftRevision = dynamicDraftRevision(
-    draft.name,
-    draft.preferredTags,
-    draft.avoidedTags,
-    draft.candidates,
-    draft.profileEnabled,
-  );
-  const savedRevision = dynamicDraftRevision(
-    draft.savedProfile.name,
-    draft.savedProfile.dynamic?.preferredTags ?? [],
-    draft.savedProfile.dynamic?.avoidedTags ?? [],
-    draft.savedProfile.dynamic?.candidates ?? [],
-    draft.savedProfile.enabled !== false,
-  );
+  const draftRevision = dynamicDraftRevision({
+    name: draft.name,
+    preferredTags: draft.preferredTags,
+    avoidedTags: draft.avoidedTags,
+    candidates: draft.candidates,
+    enabled: draft.profileEnabled,
+    selectionStrategy: draft.selectionStrategy,
+  });
+  const savedRevision = dynamicDraftRevision({
+    name: draft.savedProfile.name,
+    preferredTags: draft.savedProfile.dynamic?.preferredTags ?? [],
+    avoidedTags: draft.savedProfile.dynamic?.avoidedTags ?? [],
+    candidates: draft.savedProfile.dynamic?.candidates ?? [],
+    enabled: draft.savedProfile.enabled !== false,
+    selectionStrategy: draft.savedProfile.dynamic?.selectionStrategy,
+  });
   const policiesValid = draft.candidates.every(
     (candidate) =>
       isDynamicErrorPolicyValid(candidate.policies.transient) &&
       isDynamicErrorPolicyValid(candidate.policies.hard),
   );
+  const weightsValid = draft.candidates.every((candidate) => {
+    const weight = candidate.baseWeight ?? 1;
+    return Number.isInteger(weight) && weight >= 1 && weight <= 100;
+  });
   const invalidReason = resolveDraftInvalidReason({
     name: draft.name,
     candidateCount: draft.candidates.length,
     preferenceConflict,
     hasExternalConflict: draft.hasExternalConflict,
+    weightsValid,
     t,
   });
   useSettingsSaveContributor({
@@ -310,6 +338,7 @@ export function useDynamicAgentProfileEditorState({
       name: draft.name,
       candidateCount: draft.candidates.length,
       policiesValid,
+      weightsValid,
     }),
     invalidReason,
     save,
@@ -321,6 +350,7 @@ export function useDynamicAgentProfileEditorState({
 
   return {
     name: draft.name,
+    selectionStrategy: draft.selectionStrategy,
     profileEnabled: draft.profileEnabled,
     standalone,
     hasExternalConflict: draft.hasExternalConflict,
@@ -332,6 +362,7 @@ export function useDynamicAgentProfileEditorState({
     updateProfileEnabled: draft.updateProfileEnabled,
     updatePreferredTags: draft.updatePreferredTags,
     updateAvoidedTags: draft.updateAvoidedTags,
+    updateSelectionStrategy: draft.updateSelectionStrategy,
     preferredTags: draft.preferredTags,
     avoidedTags: draft.avoidedTags,
     preferenceConflict,

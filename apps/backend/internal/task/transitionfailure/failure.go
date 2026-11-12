@@ -21,6 +21,7 @@ const (
 	CodeCriteriaConflict          = "task_completion_criteria_conflict"
 	CodeHumanConfirmationRequired = "task_completion_human_confirmation_required"
 	CodeActiveSession             = "task_move_active_session"
+	CodeCoordinatorConflict       = "task_move_coordinator_conflict"
 	CodeArchived                  = "task_move_archived"
 	CodeDifferentWorkspace        = "task_move_different_workspace"
 	CodeWorkflowStep              = "task_move_workflow_step"
@@ -49,6 +50,7 @@ const (
 	RuleHumanConfirmation     = "completion_gate.human_confirmation_required"
 	RuleArchived              = "move.archived"
 	RuleActiveSession         = "move.active_session"
+	RuleCoordinatorConflict   = "move.coordinator_conflict"
 	RuleDifferentWorkspace    = "move.different_workspace"
 	RuleStepNotInWorkflow     = "move.step_not_in_workflow"
 	RuleWIPLimit              = "move.wip_limit"
@@ -62,6 +64,7 @@ const (
 	RuleInternal              = "system.internal"
 	ctaOpenPlan               = "open_plan"
 	ctaOpenSession            = "open_session"
+	ctaForceMove              = "force_move"
 	ctaRetry                  = "retry"
 	gateBlockerUnverified     = "unverified"
 	gateBlockerPlanCriterion  = "plan"
@@ -148,6 +151,8 @@ var ruleFailures = map[string]staticFailure{
 		"task is not archived", "Unarchive the task, then move it.", ""},
 	RuleActiveSession: {CodeActiveSession, "The task has a running session.", RuleActiveSession,
 		"no session is starting or running", "Wait for the session to finish or stop it, then move the task.", ctaOpenSession},
+	RuleCoordinatorConflict: {CodeCoordinatorConflict, "The current workflow step has a different coordinator session.", RuleCoordinatorConflict,
+		"the step-visit coordinator or a human takeover", "Force the move from the task UI, or take over the current step, then retry.", ctaForceMove},
 	RuleDifferentWorkspace: {CodeDifferentWorkspace, "The target workflow belongs to a different workspace.", RuleDifferentWorkspace,
 		"target workflow in the task's workspace", "Choose a workflow in the task's workspace.", ""},
 	RuleStepNotInWorkflow: {CodeWorkflowStep, "The target step does not belong to the target workflow.", RuleStepNotInWorkflow,
@@ -245,8 +250,7 @@ func classifySentinel(err error) (Failure, bool) {
 			Rule: RuleEntryTarget, Required: "a session or auto-start on the target step",
 			Action: "Move without entry options, or choose a step that starts or reuses a session.",
 		}), true
-	case errors.Is(err, workflowmove.ErrConflictingInstructions), errors.Is(err, workflowmove.ErrEntryOptionsRequireStepChange),
-		errors.Is(err, workflowmove.ErrEntryOptionsUnsupported), errors.Is(err, workflowmove.ErrPermanentPendingMoveMismatch):
+	case workflowmove.IsEntryOptionValidationError(err), errors.Is(err, workflowmove.ErrPermanentPendingMoveMismatch):
 		return single(CodeInvalid, "The move's entry options are not valid.", Reason{
 			Rule: RuleEntryOptions, Observed: err.Error(), Required: "entry options valid for a step change",
 			Action: "Correct or remove the entry options and move again.",

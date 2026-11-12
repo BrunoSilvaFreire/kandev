@@ -257,3 +257,12 @@ executor, or change physical workspace ownership.
 The [coordination controls design](../system-design/coordination-controls.md)
 specifies task management claims and the optional evidence gate. Tasks without
 completion criteria retain their current behavior.
+# Explicit workflow ownership exception
+
+When a user explicitly moves a task into a workflow step configured to reuse a
+profile session, routing may reclaim a nonterminal session marked
+`completion_follow_up` if it otherwise matches the destination profile and
+eligibility rules. Automatic workflow entries continue to exclude these
+sessions. A successful parked transfer clears the marker with a conditional
+write that matches the selected snapshot; a failed transfer or changed marker
+must not report successful adoption.

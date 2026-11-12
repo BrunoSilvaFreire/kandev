@@ -7,6 +7,19 @@ description: "Use quick chat, utility agents, saved prompts, voice input, editor
 
 Kandev includes short-lived chat, reusable AI helpers, dictation, file and editor integration, language servers, and terminals. Some tools run in a task environment; others run on the Kandev backend host or in the browser. That boundary determines which files, executables, credentials, and network services they can reach.
 
+## Linking to Kandev work from agent Markdown
+
+Agent-authored Markdown can use in-app references to point readers to a task, session, message, or document. Give each link a short, descriptive label and use the exact IDs returned by Kandev:
+
+```md
+[Review the task](kandev://task/{task_id})
+[See the handoff session](kandev://task/{task_id}/session/{session_id})
+[Open the key message](kandev://task/{task_id}/session/{session_id}/message/{message_id})
+[Read the design document](kandev://task/{task_id}/session/{session_id}/document/{document_id})
+```
+
+These references are handled inside Kandev and are not links for opening Kandev from another application. Unknown or unavailable reference types remain inert.
+
 ## Quick path
 
 1. Use **Quick Chat** for disposable questions.

@@ -1,7 +1,11 @@
 // Needs-you Inbox wire types (docs/specs/ui/system-design/needs-you-inbox-01.md
 // #Data-and-contracts). Mirrors apps/backend/internal/clarification/inbox_handlers.go's
 // inboxBundleView / inboxListResponse / inboxHiddenBundleView / inboxHiddenListResponse.
-import type { ClarificationApprovalMeta, Message } from "@/lib/types/http";
+import type {
+  ClarificationApprovalMeta,
+  ClarificationSessionResumeMeta,
+  Message,
+} from "@/lib/types/http";
 
 export type ClarificationInboxBundle = {
   pending_id: string;
@@ -14,6 +18,8 @@ export type ClarificationInboxBundle = {
   messages: Message[];
   /** Present when the bundle is a request_approval_kandev approval. */
   approval?: ClarificationApprovalMeta;
+  /** Present when the bundle is a cross-task session-resume approval. */
+  session_resume?: ClarificationSessionResumeMeta;
 };
 
 export type ClarificationInboxPage = {

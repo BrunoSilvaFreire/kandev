@@ -1291,8 +1291,83 @@ func (w *orchestratorWrapper) StartCreatedSessionWithPromptContextAndCanvasGuida
 }
 
 // ResumeWithHandoff extracts a facts-only handoff and resets context before sending the fresh prompt.
-func (w *orchestratorWrapper) ResumeWithHandoff(ctx context.Context, sessionID, instructions string) (orchestrator.ResumeHandoffResult, error) {
-	return w.svc.ResumeWithHandoff(ctx, sessionID, instructions)
+func (w *orchestratorWrapper) ResumeWithHandoff(ctx context.Context, sessionID string, req orchestrator.HandoffRequest) (orchestrator.ResumeHandoffResult, error) {
+	return w.svc.ResumeWithHandoff(ctx, sessionID, req)
+}
+
+// DraftHandoff extracts a handoff without resetting or prompting any session.
+func (w *orchestratorWrapper) DraftHandoff(ctx context.Context, sessionID string, req orchestrator.HandoffRequest) (orchestrator.HandoffDraftResult, error) {
+	return w.svc.DraftHandoff(ctx, sessionID, req)
+}
+
+// handoffDiscoveryAdapter supplies the bounded discovery corpus used by handoff
+// requests with a task or related discovery scope. It reuses the access-checked
+// HandoffService relation graph and the shared DocumentService, so discovery
+// never reads a task or document the caller could not already reach.
+type handoffDiscoveryAdapter struct {
+	handoff *taskservice.HandoffService
+	docs    *taskservice.DocumentService
+}
+
+// TaskDocuments returns the task's own document keys and titles.
+func (a handoffDiscoveryAdapter) TaskDocuments(ctx context.Context, taskID string) ([]orchestrator.HandoffDocumentRef, error) {
+	return a.documentRefs(ctx, taskID)
+}
+
+// RelatedTasks returns the task's related tasks (parent, children, siblings,
+// blockers, and blocked-by) with their document references.
+func (a handoffDiscoveryAdapter) RelatedTasks(ctx context.Context, callerTaskID, taskID string) ([]orchestrator.HandoffRelatedTaskDiscovery, error) {
+	related, err := a.handoff.ListRelatedForCaller(ctx, callerTaskID, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if related == nil {
+		return nil, nil
+	}
+	refs := make([]orchestrator.HandoffRelatedTaskDiscovery, 0, 4)
+	for _, task := range handoffRelatedTaskRefs(related) {
+		if task == nil {
+			continue
+		}
+		discovery := orchestrator.HandoffRelatedTaskDiscovery{
+			ID:    task.ID,
+			Title: task.Title,
+			State: task.State,
+		}
+		if docs, docErr := a.documentRefs(ctx, task.ID); docErr == nil {
+			discovery.Documents = docs
+		}
+		refs = append(refs, discovery)
+	}
+	return refs, nil
+}
+
+func (a handoffDiscoveryAdapter) documentRefs(ctx context.Context, taskID string) ([]orchestrator.HandoffDocumentRef, error) {
+	docs, err := a.docs.ListDocuments(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]orchestrator.HandoffDocumentRef, 0, len(docs))
+	for _, doc := range docs {
+		if doc == nil {
+			continue
+		}
+		refs = append(refs, orchestrator.HandoffDocumentRef{Key: doc.Key, Title: doc.Title})
+	}
+	return refs, nil
+}
+
+// handoffRelatedTaskRefs flattens the relation graph, excluding the task itself
+// (which discovery already covers).
+func handoffRelatedTaskRefs(related *taskservice.RelatedTasks) []*taskservice.RelatedTask {
+	refs := make([]*taskservice.RelatedTask, 0, 8)
+	if related.Parent != nil {
+		refs = append(refs, related.Parent)
+	}
+	for _, group := range [][]*taskservice.RelatedTask{related.Children, related.Siblings, related.Blockers, related.BlockedBy} {
+		refs = append(refs, group...)
+	}
+	return refs
 }
 
 type githubTaskIssueStoreAdapter struct {

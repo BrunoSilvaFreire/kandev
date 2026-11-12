@@ -24,7 +24,7 @@ func (s *stubWorkspaceInfoProvider) GetWorkspaceInfoForEnvironment(_ context.Con
 func TestApplyExplicitSessionModeReportsUnavailableClient(t *testing.T) {
 	execution := &AgentExecution{ID: "exec-mode", TaskID: "task-mode", SessionID: "session-mode"}
 	manager := &SessionManager{logger: newTestLogger()}
-	err := manager.applyExplicitSessionMode(context.Background(), execution, "acp-session", "plan")
+	err := manager.applyExplicitSessionMode(context.Background(), execution, "acp-session", "plan", true)
 	var failure *BootstrapFailure
 	if !errors.As(err, &failure) {
 		t.Fatalf("error %T does not preserve typed bootstrap evidence: %v", err, err)

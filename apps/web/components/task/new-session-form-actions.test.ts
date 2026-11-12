@@ -11,6 +11,7 @@ const mockToMessageAttachments = vi.fn();
 const mockHasPendingAttachmentUploads = vi.fn();
 const mockApplyAgentProfileRecentUse = vi.fn();
 const mockRecordRecentUse = vi.fn();
+const mockHandoffDraft = vi.fn();
 
 vi.mock("@/components/state-provider", () => ({
   useAppStore: (
@@ -40,7 +41,15 @@ vi.mock("@/lib/agent-profile-recent-use", () => ({
   recordAgentProfileRecentUseBestEffort: (...args: unknown[]) => mockRecordRecentUse(...args),
 }));
 
-import { useSessionContextChange, useSessionLaunchSubmit } from "./new-session-form-actions";
+vi.mock("@/lib/api/domains/session-api", () => ({
+  handoffDraft: (...args: unknown[]) => mockHandoffDraft(...args),
+}));
+
+import {
+  useSessionContextChange,
+  useSessionHandoffDraft,
+  useSessionLaunchSubmit,
+} from "./new-session-form-actions";
 
 const mockToast = vi.fn();
 
@@ -105,8 +114,7 @@ describe("useSessionContextChange", () => {
       useSessionContextChange({
         promptRef,
         initialPrompt: "starter",
-        summarize: vi.fn(),
-        toast: mockToast,
+        selectHandoffSource: vi.fn(),
         setContextValue,
         setHasPrompt,
       }),
@@ -130,8 +138,7 @@ describe("useSessionContextChange", () => {
       useSessionContextChange({
         promptRef,
         initialPrompt: null,
-        summarize: vi.fn(),
-        toast: mockToast,
+        selectHandoffSource: vi.fn(),
         setContextValue,
         setHasPrompt,
       }),
@@ -146,17 +153,16 @@ describe("useSessionContextChange", () => {
     expect(setHasPrompt).toHaveBeenCalledWith(false);
   });
 
-  it("summarizes sessions into prompt text", async () => {
+  it("selects a handoff source without drafting", async () => {
     const promptRef = createPromptRef("stale prompt");
-    const summarize = vi.fn().mockResolvedValue({ summary: "summary text" });
+    const selectHandoffSource = vi.fn();
     const setContextValue = vi.fn();
     const setHasPrompt = vi.fn();
     const { result } = renderHook(() =>
       useSessionContextChange({
         promptRef,
         initialPrompt: null,
-        summarize,
-        toast: mockToast,
+        selectHandoffSource,
         setContextValue,
         setHasPrompt,
       }),
@@ -166,90 +172,8 @@ describe("useSessionContextChange", () => {
       await result.current(SUMMARY_ACTION);
     });
 
-    expect(summarize).toHaveBeenCalledWith(SUMMARY_SESSION_ID);
-    expect(promptRef.current?.getValue()).toBe("summary text");
-    expect(setHasPrompt).toHaveBeenCalledWith(true);
-    expect(mockToast).not.toHaveBeenCalled();
-  });
-
-  it("handles summarize failures by clearing context and showing toast", async () => {
-    const promptRef = createPromptRef("");
-    const summarize = vi.fn().mockResolvedValue({ summary: null, error: "connection refused" });
-    const setContextValue = vi.fn();
-    const setHasPrompt = vi.fn();
-    const { result } = renderHook(() =>
-      useSessionContextChange({
-        promptRef,
-        initialPrompt: null,
-        summarize,
-        toast: mockToast,
-        setContextValue,
-        setHasPrompt,
-      }),
-    );
-
-    await act(async () => {
-      await result.current(SUMMARY_ACTION);
-    });
-
-    expect(setContextValue).toHaveBeenCalledWith("blank");
-    expect(mockToast).toHaveBeenCalledWith({
-      title: "Summarize failed",
-      description: "connection refused",
-      variant: "error",
-    });
-    expect(promptRef.current?.getValue()).toBe("");
-    expect(setHasPrompt).toHaveBeenCalledWith(false);
-  });
-
-  it("does not toast when summarize succeeds after prompt ref unmounts", async () => {
-    const promptRef = { current: null as TaskFormInputsHandle | null };
-    const summarize = vi.fn().mockResolvedValue({ summary: "summary text" });
-    const setContextValue = vi.fn();
-    const setHasPrompt = vi.fn();
-    const { result } = renderHook(() =>
-      useSessionContextChange({
-        promptRef,
-        initialPrompt: null,
-        summarize,
-        toast: mockToast,
-        setContextValue,
-        setHasPrompt,
-      }),
-    );
-
-    await act(async () => {
-      await result.current(SUMMARY_ACTION);
-    });
-
-    expect(summarize).toHaveBeenCalledWith(SUMMARY_SESSION_ID);
+    expect(selectHandoffSource).toHaveBeenCalledWith(SUMMARY_SESSION_ID);
     expect(setContextValue).toHaveBeenCalledWith(SUMMARY_ACTION);
-    expect(setHasPrompt).not.toHaveBeenCalled();
-    expect(mockToast).not.toHaveBeenCalled();
-  });
-
-  it("sanitizes unsafe characters from summarize result before setting prompt", async () => {
-    const promptRef = createPromptRef("");
-    const summarize = vi.fn().mockResolvedValue({ summary: "line1\r\n<unsafe>\nline2" });
-    const setContextValue = vi.fn();
-    const setHasPrompt = vi.fn();
-    const { result } = renderHook(() =>
-      useSessionContextChange({
-        promptRef,
-        initialPrompt: null,
-        summarize,
-        toast: mockToast,
-        setContextValue,
-        setHasPrompt,
-      }),
-    );
-
-    await act(async () => {
-      await result.current(SUMMARY_ACTION);
-    });
-
-    expect(promptRef.current?.getValue()).toBe("line1\n unsafe \nline2");
-    expect(setHasPrompt).toHaveBeenCalledWith(true);
   });
 });
 
@@ -309,6 +233,7 @@ describe("useSessionLaunchSubmit", () => {
       prompt: "hello",
       profileExplicit: true,
       attachments: MESSAGE_ATTACHMENTS,
+      activationSource: "user_action",
     });
     expect(mockLaunchSession).toHaveBeenCalledWith({
       task_id: TASK_ID,
@@ -632,5 +557,108 @@ describe("useSessionLaunchSubmit", () => {
 
     expect(order).toEqual(["promote", "activate", "close"]);
     expect(onLaunched).not.toHaveBeenCalled();
+  });
+});
+
+describe("useSessionHandoffDraft", () => {
+  const DRAFT_TEXT = "draft text";
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function renderDraftHook() {
+    const prompt = { current: "" };
+    const { result } = renderHook(() =>
+      useSessionHandoffDraft({
+        applyPrompt: (value: string) => {
+          prompt.current = value;
+          return true;
+        },
+        toast: mockToast,
+        setContextValue: vi.fn(),
+        setHasPrompt: vi.fn(),
+      }),
+    );
+    return { result, prompt };
+  }
+
+  it("keeps source selection inert and drafts or redrafts explicitly with current options", async () => {
+    mockHandoffDraft.mockResolvedValue({ prompt: DRAFT_TEXT });
+    const { result, prompt } = renderDraftHook();
+
+    act(() => {
+      result.current.selectSource(SUMMARY_SESSION_ID);
+    });
+    expect(mockHandoffDraft).not.toHaveBeenCalled();
+    expect(result.current.needsRedraft).toBe(true);
+
+    await act(async () => result.current.redraft());
+    expect(mockHandoffDraft).toHaveBeenCalledTimes(1);
+    expect(prompt.current).toBe(DRAFT_TEXT);
+    expect(result.current.needsRedraft).toBe(false);
+
+    act(() => {
+      result.current.updateHandoffOptions({ discovery: "task", instructions: "Focus on tests" });
+    });
+    expect(mockHandoffDraft).toHaveBeenCalledTimes(1);
+    expect(result.current.needsRedraft).toBe(true);
+
+    await act(async () => {
+      await result.current.redraft();
+    });
+    expect(mockHandoffDraft).toHaveBeenCalledTimes(2);
+    expect(mockHandoffDraft).toHaveBeenLastCalledWith(
+      SUMMARY_SESSION_ID,
+      expect.objectContaining({ discovery: "task", instructions: "Focus on tests" }),
+    );
+    expect(result.current.needsRedraft).toBe(false);
+  });
+
+  it("ignores a superseded draft response", async () => {
+    let resolveFirst!: (value: { prompt: string }) => void;
+    let resolveSecond!: (value: { prompt: string }) => void;
+    mockHandoffDraft
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveFirst = resolve)))
+      .mockImplementationOnce(() => new Promise((resolve) => (resolveSecond = resolve)));
+    const { result, prompt } = renderDraftHook();
+
+    let first!: Promise<void>;
+    act(() => {
+      first = result.current.draftHandoff(SUMMARY_SESSION_ID);
+    });
+    let second!: Promise<void>;
+    act(() => {
+      second = result.current.redraft();
+    });
+
+    await act(async () => {
+      resolveSecond({ prompt: "second draft" });
+      await second;
+    });
+    expect(prompt.current).toBe("second draft");
+
+    await act(async () => {
+      resolveFirst({ prompt: "stale first draft" });
+      await first;
+    });
+    expect(prompt.current).toBe("second draft");
+  });
+
+  it("preserves user edits until an explicit redraft", async () => {
+    mockHandoffDraft.mockResolvedValue({ prompt: DRAFT_TEXT });
+    const { result, prompt } = renderDraftHook();
+
+    await act(async () => {
+      await result.current.draftHandoff(SUMMARY_SESSION_ID);
+    });
+    expect(prompt.current).toBe(DRAFT_TEXT);
+
+    prompt.current = "user edited the draft";
+    act(() => {
+      result.current.updateHandoffOptions({ attachedSessionIds: ["session-2"] });
+    });
+    expect(prompt.current).toBe("user edited the draft");
+    expect(mockHandoffDraft).toHaveBeenCalledTimes(1);
   });
 });

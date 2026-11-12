@@ -87,6 +87,11 @@ func TestHandleStepComplete_AdvancesFieldReflectsAutoAdvanceRequiresSignal(t *te
 				AutoAdvanceRequiresSignal: tc.autoAdvanceRequiresSignal,
 				Events:                    wfmodels.StepEvents{OnTurnComplete: tc.onTurnComplete},
 			}))
+			if tc.autoAdvanceRequiresSignal {
+				_, claimed, claimErr := taskRepo.ClaimCurrentStepVisitCoordinator(ctx, "task-advances", "step-advances", "session-advances")
+				require.NoError(t, claimErr)
+				require.Equal(t, "session-advances", claimed)
+			}
 
 			h := newStepCompleteHandler(t, taskSvc, taskRepo, &mcpRecordingEventBus{})
 			h.workflowCtrl = ctrl
@@ -169,6 +174,9 @@ func TestHandleStepComplete_SignalGatedStepWithoutMoveActionDoesNotAdvance(t *te
 				AutoAdvanceRequiresSignal: true,
 				Events:                    wfmodels.StepEvents{OnTurnComplete: tc.onTurnComplete},
 			}))
+			_, claimed, claimErr := taskRepo.ClaimCurrentStepVisitCoordinator(ctx, "task-no-move", "step-no-move", "session-no-move")
+			require.NoError(t, claimErr)
+			require.Equal(t, "session-no-move", claimed)
 
 			recorder := &mcpRecordingEventBus{}
 			h := newStepCompleteHandler(t, taskSvc, taskRepo, recorder)

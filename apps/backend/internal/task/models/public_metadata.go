@@ -1,6 +1,9 @@
 package models
 
-import "maps"
+import (
+	"maps"
+	"strings"
+)
 
 // PublicTaskMetadata returns a detached task metadata projection for API
 // responses. Deferred-launch attribution and step-handoff carry are
@@ -26,6 +29,13 @@ func PublicTaskMetadata(metadata map[string]interface{}) map[string]interface{} 
 	// (and, across a reset failure, the extracted handoff): server-owned
 	// lifecycle state that must never reach a public event or DTO.
 	delete(public, MetaKeyPendingContinuation)
+	// Cross-task resume approval records carry the full handoff instructions;
+	// only the server-side approval lifecycle may read them.
+	for key := range public {
+		if strings.HasPrefix(key, MetaKeySessionResumeApprovalPrefix) {
+			delete(public, key)
+		}
+	}
 	deferred, ok := public[MetaKeyDeferredLaunch].(map[string]interface{})
 	if !ok {
 		return public

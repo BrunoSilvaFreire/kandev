@@ -49,7 +49,8 @@ func TestDynamicRouteStateAndAttemptsPersistAcrossRepositoryReads(t *testing.T) 
 	if err := repo.AppendRouteAttempt(ctx, dynamicruntime.RouteAttempt{
 		SessionID: "session-dynamic-route", LogicalProfileID: "dynamic-1",
 		ExecutionProfileID: "concrete-1", Generation: 7, ProfileVersion: 3,
-		Reason: "candidate_order", CreatedAt: now,
+		Reason: "candidate_order", SelectionProfileID: "source-dynamic-1",
+		SelectionStrategy: "ordered", CreatedAt: now,
 	}); err != nil {
 		t.Fatalf("AppendRouteAttempt: %v", err)
 	}
@@ -81,6 +82,77 @@ func TestDynamicRouteStateAndAttemptsPersistAcrossRepositoryReads(t *testing.T) 
 	}
 	if len(attempts) != 1 || attempts[0].Generation != 7 {
 		t.Fatalf("loaded attempts = %#v", attempts)
+	}
+	if attempts[0].SelectionProfileID != "source-dynamic-1" || attempts[0].SelectionStrategy != "ordered" {
+		t.Fatalf("loaded selection provenance = %#v", attempts[0])
+	}
+}
+
+func TestDynamicRouteAttemptProvenanceMigrationBackfillsExistingRows(t *testing.T) {
+	repo := newRepoForSessionTests(t)
+	ctx := context.Background()
+	if _, err := repo.db.ExecContext(ctx, `DROP TABLE dynamic_route_attempts`); err != nil {
+		t.Fatalf("drop current attempt table: %v", err)
+	}
+	if _, err := repo.db.ExecContext(ctx, `CREATE TABLE dynamic_route_attempts (
+		id TEXT PRIMARY KEY,
+		session_id TEXT NOT NULL,
+		logical_profile_id TEXT NOT NULL,
+		execution_profile_id TEXT NOT NULL DEFAULT '',
+		route_generation BIGINT NOT NULL,
+		profile_version BIGINT NOT NULL,
+		reason TEXT NOT NULL DEFAULT '',
+		created_at TIMESTAMP NOT NULL,
+		UNIQUE (session_id, route_generation)
+	)`); err != nil {
+		t.Fatalf("create legacy attempt table: %v", err)
+	}
+	if _, err := repo.db.ExecContext(ctx, `INSERT INTO dynamic_route_attempts (
+		id, session_id, logical_profile_id, execution_profile_id, route_generation, profile_version, reason, created_at
+	) VALUES ('attempt-1', 'session-1', 'logical-1', 'concrete-1', 1, 2, 'configured_order', ?)`, time.Now().UTC()); err != nil {
+		t.Fatalf("insert legacy route attempt: %v", err)
+	}
+	if _, err := repo.db.ExecContext(ctx, `DROP TABLE dynamic_route_states`); err != nil {
+		t.Fatalf("drop current route state table: %v", err)
+	}
+	if _, err := repo.db.ExecContext(ctx, `CREATE TABLE dynamic_route_states (
+		session_id TEXT PRIMARY KEY,
+		logical_profile_id TEXT NOT NULL,
+		execution_profile_id TEXT NOT NULL DEFAULT '',
+		route_generation BIGINT NOT NULL DEFAULT 0,
+		profile_version BIGINT NOT NULL DEFAULT 0,
+		state TEXT NOT NULL DEFAULT 'selecting',
+		continuation_json TEXT NOT NULL DEFAULT '',
+		policy_state_json TEXT NOT NULL DEFAULT '',
+		legacy_active_backfill_applied INTEGER NOT NULL DEFAULT 1,
+		updated_at TIMESTAMP NOT NULL
+	)`); err != nil {
+		t.Fatalf("create legacy route state table: %v", err)
+	}
+	if _, err := repo.db.ExecContext(ctx, `INSERT INTO dynamic_route_states (
+		session_id, logical_profile_id, execution_profile_id, route_generation, profile_version, state, updated_at
+	) VALUES ('session-1', 'logical-1', 'concrete-1', 1, 2, 'active', ?)`, time.Now().UTC()); err != nil {
+		t.Fatalf("insert legacy route state: %v", err)
+	}
+	if err := repo.ensureDynamicRouteSelectionProvenance(); err != nil {
+		t.Fatalf("apply route provenance migration: %v", err)
+	}
+	if err := repo.ensureDynamicRouteSelectionProvenance(); err != nil {
+		t.Fatalf("replay route provenance migration: %v", err)
+	}
+	var profileID, strategy string
+	if err := repo.db.QueryRowContext(ctx, `SELECT selection_profile_id, selection_strategy FROM dynamic_route_attempts WHERE id = 'attempt-1'`).Scan(&profileID, &strategy); err != nil {
+		t.Fatalf("read migrated attempt: %v", err)
+	}
+	if profileID != "logical-1" || strategy != "legacy_ranked" {
+		t.Fatalf("migrated selection provenance = (%q, %q)", profileID, strategy)
+	}
+	var stateProfileID, stateStrategy, stateReason string
+	if err := repo.db.QueryRowContext(ctx, `SELECT selection_profile_id, selection_strategy, selection_reason FROM dynamic_route_states WHERE session_id = 'session-1'`).Scan(&stateProfileID, &stateStrategy, &stateReason); err != nil {
+		t.Fatalf("read migrated route state: %v", err)
+	}
+	if stateProfileID != "logical-1" || stateStrategy != "legacy_ranked" || stateReason != "configured_order" {
+		t.Fatalf("migrated route state provenance = (%q, %q, %q)", stateProfileID, stateStrategy, stateReason)
 	}
 }
 

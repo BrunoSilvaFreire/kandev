@@ -2,6 +2,8 @@ package clarification
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -9,6 +11,8 @@ import (
 	taskmodels "github.com/kandev/kandev/internal/task/models"
 	"go.uber.org/zap"
 )
+
+var ErrCriteriaChangeApprovalStale = errors.New("completion criteria or approved plan changed; refresh and submit a new approval request")
 
 // ApprovalSubjectReader reads the approval subject's current version and
 // renders the exact pending plan comments a revise answer references. It is
@@ -32,6 +36,18 @@ type ApprovalSubjectReader interface {
 // feedback but never losing it.
 type ApprovalCommentConsumer interface {
 	ConsumePlanComments(ctx context.Context, taskID string, refs []taskmodels.TaskPlanCommentRef) error
+}
+
+type ApprovalCriteriaChangePreparer interface {
+	PrepareCompletionCriteriaChange(context.Context, string, *protocol.TaskCompletionCriteriaChangeApproval) error
+}
+
+func (r *Resolver) prepareCompletionCriteriaChange(ctx context.Context, taskID string, change *protocol.TaskCompletionCriteriaChangeApproval) error {
+	preparer, ok := r.approvalReader.(ApprovalCriteriaChangePreparer)
+	if !ok {
+		return newValidationError("completion criteria approval validation is unavailable")
+	}
+	return preparer.PrepareCompletionCriteriaChange(ctx, taskID, change)
 }
 
 // ApprovalQuestion returns the fixed single question of an approval bundle.
@@ -76,6 +92,14 @@ func decodeApprovalMeta(raw any) *ApprovalMeta {
 		meta.Title, _ = v["title"].(string)
 		meta.VersionAtRequest, _ = v["version_at_request"].(string)
 		meta.PlanRevisionID, _ = v["plan_revision_id"].(string)
+		meta.CriterionID, _ = v["criterion_id"].(string)
+		if rawChange, ok := v["criteria_change"]; ok {
+			encoded, _ := json.Marshal(rawChange)
+			var change protocol.TaskCompletionCriteriaChangeApproval
+			if json.Unmarshal(encoded, &change) == nil {
+				meta.CriteriaChange = &change
+			}
+		}
 		if meta.Subject == "" {
 			return nil
 		}
@@ -92,12 +116,34 @@ func validateApprovalBundle(questions []Question, meta *ApprovalMeta) error {
 		return nil
 	}
 	switch meta.Subject {
-	case ApprovalSubjectTaskPlan, ApprovalSubjectDocument:
+	case ApprovalSubjectTaskPlan, ApprovalSubjectDocument, ApprovalSubjectTaskCompletionCriterion, ApprovalSubjectTaskCompletionCriteriaChange:
 	default:
 		return newValidationError("approval subject %q is not supported", meta.Subject)
 	}
 	if meta.Subject == ApprovalSubjectDocument && strings.TrimSpace(meta.DocumentKey) == "" {
 		return newValidationError("approval subject %q requires document_key", meta.Subject)
+	}
+	if meta.Subject == ApprovalSubjectTaskCompletionCriterion && strings.TrimSpace(meta.CriterionID) == "" {
+		return newValidationError("approval subject %q requires criterion_id", meta.Subject)
+	}
+	if meta.Subject == ApprovalSubjectTaskCompletionCriteriaChange {
+		change := meta.CriteriaChange
+		if change == nil || change.ExpectedRevision < 0 || strings.TrimSpace(change.PlanRevisionID) == "" ||
+			strings.TrimSpace(change.PlanWriteVersion) == "" || strings.TrimSpace(change.Rationale) == "" {
+			return newValidationError("approval subject %q requires a complete criteria_change snapshot", meta.Subject)
+		}
+		if len(change.OldCriteria) > 64 || len(change.ProposedCriteria) > 64 {
+			return newValidationError("criteria_change exceeds the criterion limit")
+		}
+		if len(change.OldCriteria) == 0 || (len(change.ProposedCriteria) == 0) != change.FullRemoval {
+			return newValidationError("criteria_change must identify an existing set and explicitly mark full removal")
+		}
+		if err := validateApprovalCriteria(change.OldCriteria); err != nil {
+			return err
+		}
+		if err := validateApprovalCriteria(change.ProposedCriteria); err != nil {
+			return err
+		}
 	}
 	if len(questions) != 1 {
 		return newValidationError("approval bundle must have exactly one question")
@@ -120,6 +166,35 @@ func validateApprovalBundle(questions []Question, meta *ApprovalMeta) error {
 		if !seen {
 			return newValidationError("approval bundle is missing option %q", id)
 		}
+	}
+	return nil
+}
+
+func validateApprovalCriteria(criteria []protocol.CompletionCriterion) error {
+	seen := make(map[string]struct{}, len(criteria))
+	for _, criterion := range criteria {
+		id := strings.TrimSpace(criterion.ID)
+		description := strings.TrimSpace(criterion.Description)
+		kind := strings.TrimSpace(criterion.EvidenceSubject.Kind)
+		subjectID := strings.TrimSpace(criterion.EvidenceSubject.ID)
+		if id == "" || len(id) > 128 || description == "" || len(description) > 2000 ||
+			subjectID == "" || len(subjectID) > 256 {
+			return newValidationError("criteria_change contains an incomplete criterion")
+		}
+		switch kind {
+		case taskmodels.TaskCompletionEvidenceTaskRevision, taskmodels.TaskCompletionEvidenceExecution,
+			taskmodels.TaskCompletionEvidenceArtifact, taskmodels.TaskCompletionEvidenceGitHubPRHead,
+			taskmodels.TaskCompletionEvidencePlanIncrement, taskmodels.TaskCompletionEvidenceHumanAttestation:
+		default:
+			return newValidationError("criteria_change contains an unsupported evidence subject")
+		}
+		if kind == taskmodels.TaskCompletionEvidencePlanIncrement && subjectID != id {
+			return newValidationError("plan increment evidence ID must match its criterion ID")
+		}
+		if _, exists := seen[id]; exists {
+			return newValidationError("criteria_change contains duplicate criterion id %q", id)
+		}
+		seen[id] = struct{}{}
 	}
 	return nil
 }
@@ -167,6 +242,9 @@ func validateApprovalOutcome(meta *ApprovalMeta, outcome Outcome, subjectEdited 
 	}
 	switch decision {
 	case ApprovalDecisionApprove, ApprovalDecisionReject:
+		if meta.Subject == ApprovalSubjectTaskCompletionCriteriaChange && feedback == "" {
+			return newValidationError("%s requires a human reason", decision)
+		}
 		if len(refs) > 0 {
 			return newValidationError("%s must not carry plan_comment_refs", decision)
 		}
@@ -199,6 +277,7 @@ func (r *Resolver) buildApprovalOutcome(
 	}
 	edited := meta.VersionAtRequest != "" && current != "" && current != meta.VersionAtRequest
 	out := &ApprovalOutcome{
+		Subject:        meta.Subject,
 		Decision:       decision,
 		Feedback:       feedback,
 		SubjectEdited:  edited,

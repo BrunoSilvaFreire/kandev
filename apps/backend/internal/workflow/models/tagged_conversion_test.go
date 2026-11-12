@@ -3,6 +3,7 @@ package models
 import (
 	"encoding/json"
 	"errors"
+	"gopkg.in/yaml.v3"
 	"reflect"
 	"testing"
 )
@@ -178,6 +179,11 @@ func TestDynamicDescriptorRoundTripsPortableJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConvertTaggedStep: %v", err)
 	}
+	strategy := "weighted"
+	weight := 7
+	conversion.Dynamic.SelectionStrategy = &strategy
+	conversion.Dynamic.Candidates[0].BaseWeight = &weight
+	conversion.AgentProfile.Dynamic = &conversion.Dynamic
 	step := StepPortable{Name: "Review", Position: 0, Color: "bg", AllowedTags: append([]string{}, conversion.Dynamic.PreferredTags...), AgentProfile: &conversion.AgentProfile}
 	payload, err := json.Marshal(step)
 	if err != nil {
@@ -193,7 +199,18 @@ func TestDynamicDescriptorRoundTripsPortableJSON(t *testing.T) {
 	if !reflect.DeepEqual(decoded.AgentProfile.Dynamic, conversion.AgentProfile.Dynamic) {
 		t.Fatalf("dynamic descriptor round-trip mismatch:\n%#v\n%#v", decoded.AgentProfile.Dynamic, conversion.AgentProfile.Dynamic)
 	}
-	if !reflect.DeepEqual(decoded.AllowedTags, []string{"claude"}) {
+	yamlPayload, err := yaml.Marshal(step)
+	if err != nil {
+		t.Fatalf("marshal YAML step: %v", err)
+	}
+	var yamlDecoded StepPortable
+	if err := yaml.Unmarshal(yamlPayload, &yamlDecoded); err != nil {
+		t.Fatalf("unmarshal YAML step: %v", err)
+	}
+	if yamlDecoded.AgentProfile == nil || !reflect.DeepEqual(yamlDecoded.AgentProfile.Dynamic, conversion.AgentProfile.Dynamic) {
+		t.Fatalf("YAML dynamic descriptor round-trip mismatch: %#v", yamlDecoded.AgentProfile)
+	}
+	if !reflect.DeepEqual(yamlDecoded.AllowedTags, []string{"claude"}) {
 		t.Fatalf("allowed_tags not retained: %v", decoded.AllowedTags)
 	}
 }

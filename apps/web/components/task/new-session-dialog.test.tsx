@@ -185,11 +185,9 @@ vi.mock("@/components/task-create-dialog-options", () => ({
     profiles.map((profile) => ({ value: profile.id, label: profile.label })),
 }));
 
-vi.mock("@/hooks/use-summarize-session", () => ({
-  useSummarizeSession: () => ({
-    summarize: mockSummarize,
-    isSummarizing: false,
-  }),
+vi.mock("@/lib/api/domains/session-api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/domains/session-api")>()),
+  handoffDraft: (...args: unknown[]) => mockSummarize(...args),
 }));
 
 vi.mock("@/hooks/use-task-sessions", () => ({
@@ -282,7 +280,7 @@ describe("NewSessionDialog", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    mockSummarize.mockResolvedValue({ summary: "summary text" });
+    mockSummarize.mockResolvedValue({ prompt: "handoff prompt text" });
     mockBuildStartRequest.mockReturnValue({ request: { task_id: "task-1" } });
     mockLaunchSession.mockResolvedValue({ session_id: "session-2" });
     mockRecordRecentUse.mockReset();
@@ -320,7 +318,7 @@ describe("NewSessionDialog", () => {
     expect(mockSummarize).not.toHaveBeenCalled();
   });
 
-  it("summarizes only after an explicit session selection", async () => {
+  it("waits for explicit Draft after selecting a source session", async () => {
     render(
       <NewSessionDialog
         open={true}
@@ -332,16 +330,22 @@ describe("NewSessionDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Summarize source session" }));
 
-    await waitFor(() => expect(mockSummarize).toHaveBeenCalledWith("session-9"));
+    expect(mockSummarize).not.toHaveBeenCalled();
+    expect(mockContextSelectValue).toBe("summarize:session-9");
+    fireEvent.click(screen.getByTestId("handoff-redraft"));
+    await waitFor(() =>
+      expect(mockSummarize).toHaveBeenCalledWith("session-9", expect.any(Object)),
+    );
     await waitFor(() =>
       expect((screen.getByTestId(DESCRIPTION_INPUT_TEST_ID) as HTMLTextAreaElement).value).toBe(
-        "summary text",
+        "handoff prompt text",
       ),
     );
+    expect(screen.getByTestId("handoff-redraft").textContent).toBe("Redraft summary");
     expect(mockContextSelectValue).toBe("summarize:session-9");
   });
 
-  it("summarizes the explicitly chosen alternate session", async () => {
+  it("selects an alternate source without drafting", async () => {
     render(
       <NewSessionDialog
         open={true}
@@ -353,8 +357,7 @@ describe("NewSessionDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Summarize alternate session" }));
 
-    await waitFor(() => expect(mockSummarize).toHaveBeenCalledWith("session-10"));
-    expect(mockSummarize).toHaveBeenCalledTimes(1);
+    expect(mockSummarize).not.toHaveBeenCalled();
     expect(mockContextSelectValue).toBe("summarize:session-10");
   });
 
@@ -367,9 +370,10 @@ describe("NewSessionDialog", () => {
     const { rerender } = render(<NewSessionDialog open={true} {...props} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Summarize source session" }));
+    fireEvent.click(screen.getByTestId("handoff-redraft"));
     await waitFor(() =>
       expect((screen.getByTestId(DESCRIPTION_INPUT_TEST_ID) as HTMLTextAreaElement).value).toBe(
-        "summary text",
+        "handoff prompt text",
       ),
     );
 

@@ -420,5 +420,18 @@
   "watcherKindGithubIssue": "ĜĩţĤũƀ Ĩśśũēś",
   "watcherKindGithubReview": "ĜĩţĤũƀ ƤŔ Ŕēvĩēŵś",
   "watcherKindJira": "Ĵĩŕà",
-  "watcherKindLinear": "Ĺĩńēàŕ"
+  "watcherKindLinear": "Ĺĩńēàŕ",
+  "dynamicCandidateBaseWeight": "Ɓàśē ŵēĩĝĥţ",
+  "dynamicCandidateBaseWeightHelp": "Ĥĩĝĥēŕ ŵēĩĝĥţś ĩńćŕēàśē ţĥĩś ćàńďĩďàţē’ś śĥàŕē àḿōńĝ ēĺĩĝĩƀĺē ƥŕōƒĩĺēś. Vàĺũēś ŕàńĝē ƒŕōḿ 1 ţō 100.",
+  "dynamicCandidateBaseWeightInvalid": "Ɓàśē ŵēĩĝĥţ ḿũśţ ƀē à ŵĥōĺē ńũḿƀēŕ ƒŕōḿ 1 ţō 100.",
+  "dynamicSelectionLegacy": "Ĺēĝàćŷ ŕàńķēď",
+  "dynamicSelectionLegacyHelp": "Ũśē ţĥē ēxĩśţĩńĝ ŕàńķĩńĝ ƀàśēď ōń ƥŕēƒēŕēńćē ţàĝś, ŕēḿàĩńĩńĝ qũōţà, àńď ƥŕōvĩďēŕ ĥēàĺţĥ.",
+  "dynamicSelectionOrdered": "Ćōńƒĩĝũŕēď ōŕďēŕ",
+  "dynamicSelectionOrderedHelp": "Ţŕŷ ēĺĩĝĩƀĺē ćàńďĩďàţēś ĩń ţĥē ōŕďēŕ śĥōŵń àƀōvē.",
+  "dynamicSelectionPreferencesIgnored": "Ƥŕēƒēŕēńćē ţàĝś ďō ńōţ ŕēōŕďēŕ ćàńďĩďàţēś ŵĩţĥ ţĥĩś śţŕàţēĝŷ.",
+  "dynamicSelectionRoundRobin": "Ŕōũńď ŕōƀĩń",
+  "dynamicSelectionRoundRobinHelp": "Ŕōţàţē ţĥē śţàŕţĩńĝ ćàńďĩďàţē àƒţēŕ ēàćĥ ćōḿḿĩţţēď ŕōũţē.",
+  "dynamicSelectionStrategy": "Śēĺēćţĩōń śţŕàţēĝŷ",
+  "dynamicSelectionWeighted": "Ŵēĩĝĥţēď",
+  "dynamicSelectionWeightedHelp": "Ćĥōōśē ēĺĩĝĩƀĺē ćàńďĩďàţēś ũśĩńĝ ţĥēĩŕ ƀàśē ŵēĩĝĥţś, àďĵũśţēď ƀŷ ŕēćēńţ ũśē."
 }

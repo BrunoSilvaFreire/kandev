@@ -9,6 +9,7 @@ import { useTaskSubtasks, type TaskSubtask } from "@/hooks/domains/kanban/use-ta
 import { useHoverPopover } from "@/components/integrations/use-hover-popover";
 import { useTaskById } from "@/hooks/domains/kanban/use-task-by-id";
 import { cn } from "@/lib/utils";
+import { taskAuxClickProps } from "@/lib/routing/task-aux-click";
 import { TaskSubtaskRow } from "./task-subtask-row";
 
 const MAX_VISIBLE_SUBTASKS = 12;
@@ -82,7 +83,15 @@ function ParentSection({ parentTaskId }: { parentTaskId?: string | null }) {
   );
 }
 
+function leaveContentWhenUnfocused(
+  contentRef: RefObject<HTMLDivElement | null>,
+  hover: ReturnType<typeof useHoverPopover>,
+) {
+  if (!contentRef.current?.contains(document.activeElement)) hover.onContentLeave();
+}
+
 function DesktopTaskTitlePreview({
+  taskId,
   title,
   children,
   description,
@@ -92,6 +101,7 @@ function DesktopTaskTitlePreview({
   align,
   triggerClassName,
 }: {
+  taskId: string;
   title: string;
   children: ReactNode;
   description?: string;
@@ -145,6 +155,7 @@ function DesktopTaskTitlePreview({
             event.stopPropagation();
           }}
           onClick={handleTriggerClick}
+          {...taskAuxClickProps(taskId)}
           onContextMenu={(event) => event.stopPropagation()}
           className={cn(
             "min-w-0 max-w-full cursor-pointer text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1",
@@ -161,9 +172,7 @@ function DesktopTaskTitlePreview({
         data-testid="task-title-hover-card"
         className="w-80 max-w-[calc(100vw-1rem)] max-h-80 overflow-y-auto p-3"
         onPointerEnter={hover.onContentEnter}
-        onPointerLeave={() => {
-          if (!contentRef.current?.contains(document.activeElement)) hover.onContentLeave();
-        }}
+        onPointerLeave={() => leaveContentWhenUnfocused(contentRef, hover)}
         onFocusCapture={hover.onContentEnter}
         onBlurCapture={handleContentBlur}
         onOpenAutoFocus={(event) => {
@@ -219,6 +228,7 @@ export function TaskTitleHoverCard({
 
   return (
     <DesktopTaskTitlePreview
+      taskId={taskId}
       title={title}
       description={description}
       parentTaskId={parentTaskId}

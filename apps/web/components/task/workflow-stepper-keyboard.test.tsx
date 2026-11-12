@@ -59,6 +59,26 @@ vi.mock("@/hooks/use-toolbar-collapsed", () => ({
   useToolbarCollapsed: () => false,
 }));
 
+// The move options now render the shared handoff instructions field, whose
+// Enhance machinery needs the full store. This suite exercises the stepper, not
+// the enhance path, so the fields are replaced with a controlled textarea.
+vi.mock("@/components/task/handoff/handoff-options-fields", () => ({
+  HandoffInstructionsField: ({
+    value,
+    onChange,
+  }: {
+    value: string;
+    onChange: (next: string) => void;
+  }) => (
+    <textarea
+      data-testid="handoff-instructions"
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  ),
+  HandoffOptionsFields: () => <div data-testid="handoff-options-fields" />,
+}));
+
 const POPOVER_TEST_ID = "workflow-step-popover";
 const REVIEW_TRIGGER_TEST_ID = "workflow-step-Review";
 const EXPANDED_ATTRIBUTE = "aria-expanded";
@@ -161,7 +181,7 @@ it("submits inline step options from the instruction field", async () => {
   );
   screen.getByTestId("workflow-step-Review").focus();
   fireEvent.click(await screen.findByTestId("workflow-step-move-options-trigger"));
-  const input = screen.getByTestId("workflow-move-instructions");
+  const input = screen.getByTestId("handoff-instructions");
   fireEvent.change(input, { target: { value: "Review keyboard flow" } });
   fireEvent.keyDown(input, { key: "Enter", metaKey: true });
   await waitFor(() =>
@@ -190,7 +210,7 @@ it("submits compact disclosure options from the instruction field", async () => 
   );
   fireEvent.click(screen.getByTestId("workflow-stepper-minimal"));
   fireEvent.click(await screen.findByTestId("workflow-step-disclosure-options-review"));
-  const input = screen.getByTestId("workflow-move-instructions");
+  const input = screen.getByTestId("handoff-instructions");
   fireEvent.change(input, { target: { value: "Compact instructions" } });
   fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
   await waitFor(() =>

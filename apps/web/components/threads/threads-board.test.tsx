@@ -52,6 +52,20 @@ function mockBoardResize() {
     );
 }
 
+describe("ThreadsBoard — middle click", () => {
+  it("opens the task page in a new tab from a thread header", () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    render(<ThreadsBoard threads={[thread({ taskId: "a" })]} onOpenTask={() => {}} />);
+
+    fireEvent(
+      screen.getByTestId("thread-header-a"),
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    );
+
+    expect(open).toHaveBeenCalledWith("/t/a", "_blank", "noopener,noreferrer");
+  });
+});
+
 describe("ThreadsBoard — presentation reflow", () => {
   // @covers AC-UI-THREADS-DECK-004.6
   it("reasserts an unretired deep link after width-only reflow", () => {

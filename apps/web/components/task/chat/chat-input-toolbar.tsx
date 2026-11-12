@@ -61,6 +61,8 @@ export type ChatInputToolbarProps = {
   showUsageInspector?: boolean;
   composerCapability?: PluginComposerCapability;
   composerSurface?: "task-chat" | "quick-chat";
+  /** Receives the composed handoff prompt when the send failed after a reset. */
+  onHandoffNotSent?: (prompt: string) => void;
 };
 
 function MinimalToolbar({
@@ -199,6 +201,7 @@ export const ChatInputToolbar = memo(function ChatInputToolbar(rawProps: ChatInp
         submitShortcut={submitShortcut}
         composerCapability={props.composerCapability}
         composerSurface={props.composerSurface}
+        onHandoffNotSent={props.onHandoffNotSent}
         presentation={
           responsiveBreakpoint.isMobile || responsiveBreakpoint.isTablet ? "mobile" : "desktop"
         }

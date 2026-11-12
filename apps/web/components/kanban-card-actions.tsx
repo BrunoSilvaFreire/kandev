@@ -13,6 +13,7 @@ import {
 import { useAppStoreApi } from "@/components/state-provider";
 import { useTaskPendingInput } from "@/hooks/use-task-pending-input";
 import { createDebugLogger, isDebug } from "@/lib/debug/log";
+import { taskAuxClickProps } from "@/lib/routing/task-aux-click";
 import { shouldShowTaskRunningSpinner } from "@/lib/ui/state-icons";
 import type { Task } from "@/components/kanban-card";
 
@@ -36,6 +37,7 @@ function OpenFullPageButton({
         onOpenFullPage(task);
       }}
       onPointerDown={(event) => event.stopPropagation()}
+      {...taskAuxClickProps(task.id)}
       aria-label={t("common:openFullPage")}
       title={t("common:openFullPage")}
     >

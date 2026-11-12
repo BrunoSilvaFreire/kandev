@@ -58,6 +58,7 @@ type CreateProfileRequest struct {
 	FallbackModel     string
 	AutoFallback      bool
 	RequireExactModel bool
+	RequireExactMode  bool
 	Mode              string
 	ConfigOptions     map[string]string
 	AllowIndexing     bool
@@ -169,6 +170,7 @@ func (c *Controller) CreateProfile(ctx context.Context, req CreateProfileRequest
 		FallbackModel:           strings.TrimSpace(req.FallbackModel),
 		AutoFallback:            req.AutoFallback,
 		RequireExactModel:       req.RequireExactModel,
+		RequireExactMode:        req.RequireExactMode,
 		Mode:                    req.Mode,
 		ConfigOptions:           profileconfig.SanitizeConfigOptions(req.ConfigOptions),
 		AllowIndexing:           req.AllowIndexing,
@@ -237,10 +239,11 @@ func (c *Controller) createDynamicProfile(
 		return nil, err
 	}
 	dynamic := &models.DynamicAgentProfile{
-		ProfileID:     profile.ID,
-		Version:       1,
-		PreferredTags: req.Dynamic.PreferredTags,
-		AvoidedTags:   req.Dynamic.AvoidedTags,
+		ProfileID:         profile.ID,
+		Version:           1,
+		SelectionStrategy: req.Dynamic.SelectionStrategy,
+		PreferredTags:     req.Dynamic.PreferredTags,
+		AvoidedTags:       req.Dynamic.AvoidedTags,
 	}
 	if err := dynamicRepo.CreateDynamicAgentProfile(ctx, dynamic, routes); err != nil {
 		if cleanupErr := c.repo.DeleteAgentProfile(ctx, profile.ID); cleanupErr != nil {
@@ -375,12 +378,21 @@ func validateDynamicAgentProfile(profile *dto.DynamicAgentProfileDTO) error {
 	}
 	profile.PreferredTags = preferred
 	profile.AvoidedTags = avoided
+	if profile.SelectionStrategy != nil && !models.ValidDynamicSelectionStrategy(*profile.SelectionStrategy) {
+		return fmt.Errorf("%w: selection_strategy must be legacy_ranked, ordered, round_robin, or weighted", ErrInvalidDynamicSelectionStrategy)
+	}
 	for position, candidate := range profile.Candidates {
 		if candidate.Position != position {
 			return fmt.Errorf("%w: candidate %d has position %d", ErrDynamicProfilePositions, position, candidate.Position)
 		}
 		if strings.TrimSpace(candidate.ExecutionProfileID) == "" {
 			return fmt.Errorf("%w: candidate %d has no execution profile", ErrDynamicProfileCandidate, position)
+		}
+		if candidate.BaseWeight == nil {
+			defaultWeight := 1
+			profile.Candidates[position].BaseWeight = &defaultWeight
+		} else if *candidate.BaseWeight < models.DynamicSelectionWeightMin || *candidate.BaseWeight > models.DynamicSelectionWeightMax {
+			return fmt.Errorf("%w: candidates[%d].base_weight must be between %d and %d", ErrInvalidDynamicCandidateWeight, position, models.DynamicSelectionWeightMin, models.DynamicSelectionWeightMax)
 		}
 		if err := normalizeDynamicCandidatePolicy(&profile.Candidates[position]); err != nil {
 			return err
@@ -407,6 +419,7 @@ func dynamicRoutesFromDTO(profileID string, profile *dto.DynamicAgentProfileDTO)
 			Position:           candidate.Position,
 			ExecutionProfileID: strings.TrimSpace(candidate.ExecutionProfileID),
 			Enabled:            candidate.Enabled,
+			BaseWeight:         *candidate.BaseWeight,
 			RulesJSON:          string(policyJSON),
 		})
 	}
@@ -418,10 +431,11 @@ func dynamicProfileDTO(profile *models.DynamicAgentProfile, routes []models.Dyna
 		return nil, nil
 	}
 	result := &dto.DynamicAgentProfileDTO{
-		Version:       profile.Version,
-		PreferredTags: emptyIfNil(profile.PreferredTags),
-		AvoidedTags:   emptyIfNil(profile.AvoidedTags),
-		Candidates:    make([]dto.DynamicAgentCandidateDTO, 0, len(routes)),
+		Version:           profile.Version,
+		SelectionStrategy: profile.SelectionStrategy,
+		PreferredTags:     emptyIfNil(profile.PreferredTags),
+		AvoidedTags:       emptyIfNil(profile.AvoidedTags),
+		Candidates:        make([]dto.DynamicAgentCandidateDTO, 0, len(routes)),
 	}
 	for _, route := range routes {
 		policy, err := decodeDynamicPolicyDocument(route.RulesJSON, route.Position)
@@ -432,10 +446,18 @@ func dynamicProfileDTO(profile *models.DynamicAgentProfile, routes []models.Dyna
 			Position:           route.Position,
 			ExecutionProfileID: route.ExecutionProfileID,
 			Enabled:            route.Enabled,
+			BaseWeight:         intPointerOrDefault(route.BaseWeight, 1),
 			Policies:           &policy,
 		})
 	}
 	return result, nil
+}
+
+func intPointerOrDefault(value, fallback int) *int {
+	if value == 0 {
+		value = fallback
+	}
+	return &value
 }
 
 type UpdateProfileRequest struct {
@@ -445,6 +467,7 @@ type UpdateProfileRequest struct {
 	FallbackModel     *string
 	AutoFallback      *bool
 	RequireExactModel *bool
+	RequireExactMode  *bool
 	Mode              *string
 	ConfigOptions     *map[string]string
 	AllowIndexing     *bool
@@ -481,7 +504,7 @@ func (req UpdateProfileRequest) touchesProvider() bool {
 
 func enabledOnlyUpdate(req UpdateProfileRequest) bool {
 	return req.Enabled != nil && req.Name == nil && req.Model == nil &&
-		req.FallbackModel == nil && req.AutoFallback == nil && req.RequireExactModel == nil && req.Mode == nil &&
+		req.FallbackModel == nil && req.AutoFallback == nil && req.RequireExactModel == nil && req.RequireExactMode == nil && req.Mode == nil &&
 		req.ConfigOptions == nil && req.AllowIndexing == nil && req.AutoApprove == nil &&
 		req.CLIPassthrough == nil && req.CLIFlags == nil && req.EnvVars == nil &&
 		req.CommandPrefix == nil && !req.touchesProvider() && req.Tags == nil && req.CursorMCPAuthEnabled == nil &&
@@ -518,9 +541,10 @@ func (c *Controller) UpdateProfile(ctx context.Context, req UpdateProfileRequest
 			return nil, err
 		}
 		dynamic = &models.DynamicAgentProfile{
-			ProfileID:     profile.ID,
-			PreferredTags: req.Dynamic.PreferredTags,
-			AvoidedTags:   req.Dynamic.AvoidedTags,
+			ProfileID:         profile.ID,
+			SelectionStrategy: req.Dynamic.SelectionStrategy,
+			PreferredTags:     req.Dynamic.PreferredTags,
+			AvoidedTags:       req.Dynamic.AvoidedTags,
 		}
 	}
 	if req.Name != nil {
@@ -537,6 +561,9 @@ func (c *Controller) UpdateProfile(ctx context.Context, req UpdateProfileRequest
 	}
 	if req.RequireExactModel != nil {
 		profile.RequireExactModel = *req.RequireExactModel
+	}
+	if req.RequireExactMode != nil {
+		profile.RequireExactMode = *req.RequireExactMode
 	}
 	if req.Mode != nil {
 		profile.Mode = *req.Mode
@@ -886,6 +913,7 @@ func duplicateClone(source *models.AgentProfile) *models.AgentProfile {
 		FallbackModel:              strings.TrimSpace(source.FallbackModel),
 		AutoFallback:               source.AutoFallback,
 		RequireExactModel:          source.RequireExactModel,
+		RequireExactMode:           source.RequireExactMode,
 		Mode:                       source.Mode,
 		ConfigOptions:              profileconfig.SanitizeConfigOptions(cloneStringMap(source.ConfigOptions)),
 		AllowIndexing:              source.AllowIndexing,
@@ -1112,6 +1140,17 @@ func (c *Controller) DeleteProfile(ctx context.Context, id string, force bool) (
 	if err := c.prepareProfileDeletion(ctx, id, force); err != nil {
 		return nil, err
 	}
+	// Probe the cleaner before mutating anything so a wiring bug fails fast,
+	// but do not clear selection state yet: it is the live rotation history of
+	// a profile that is still routable until retirement succeeds.
+	var selectionCleaner DynamicSelectionStateCleaner
+	if profileKind(profile) == dynamicProfileKind {
+		cleaner, ok := c.sessionChecker.(DynamicSelectionStateCleaner)
+		if !ok {
+			return nil, errors.New("dynamic profile selection state cleanup is unavailable")
+		}
+		selectionCleaner = cleaner
+	}
 	// Automations are disabled BEFORE the row is deleted and a failure here
 	// aborts the whole delete. See disableReferencingAutomations for why this
 	// pass runs in the opposite order to the watcher pass below.
@@ -1123,6 +1162,9 @@ func (c *Controller) DeleteProfile(ctx context.Context, id string, force bool) (
 			return nil, ErrAgentProfileNotFound
 		}
 		return nil, err
+	}
+	if selectionCleaner != nil {
+		c.clearRetiredDynamicProfileSelectionState(ctx, selectionCleaner, id)
 	}
 	// Watchers, by contrast, are disabled only AFTER the row is gone, so a
 	// failed delete never strands watchers disabled against a still-live
@@ -1142,6 +1184,29 @@ func (c *Controller) DeleteProfile(ctx context.Context, id string, force bool) (
 	}
 	result := toProfileDTO(profile)
 	return &result, nil
+}
+
+// clearRetiredDynamicProfileSelectionState drops the durable strategy state of
+// a dynamic profile whose row has already been retired. Callers must run it
+// only after the settings soft delete succeeds: the cursor and weighted usage
+// are live rotation history, so clearing them before a delete that later fails
+// would restart round-robin and forget recent weighted selections for a profile
+// that remains routable.
+//
+// A failure here is logged and ignored. The profile row is already gone, its ID
+// is a server-generated UUID that is never reused, and route selection reads
+// state only for profiles that still resolve, so leftover rows are inert and a
+// retried delete cannot repair them.
+func (c *Controller) clearRetiredDynamicProfileSelectionState(
+	ctx context.Context,
+	cleaner DynamicSelectionStateCleaner,
+	profileID string,
+) {
+	// TODO: sweep orphaned selection state for retired profiles in the periodic bounded cleanup so a failed post-retirement delete does not leave rows forever (design says deletion cascades).
+	if err := cleaner.DeleteDynamicProfileSelectionState(ctx, profileID); err != nil {
+		c.logger.Warn("failed to clear dynamic profile selection state after delete",
+			zap.String("profile_id", profileID), zap.Error(err))
+	}
 }
 
 // prepareProfileDeletion blocks every routing-tier reference, then checks for
@@ -1452,6 +1517,7 @@ func toProfileDTO(profile *models.AgentProfile) dto.AgentProfileDTO {
 		FallbackModel:           profile.FallbackModel,
 		AutoFallback:            profile.AutoFallback,
 		RequireExactModel:       profile.RequireExactModel,
+		RequireExactMode:        profile.RequireExactMode,
 		Mode:                    profile.Mode,
 		ConfigOptions:           profileconfig.SanitizeConfigOptions(profile.ConfigOptions),
 		AllowIndexing:           profile.AllowIndexing,

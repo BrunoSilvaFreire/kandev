@@ -28,6 +28,7 @@ func TestFallbackModel_RoundTrip(t *testing.T) {
 		FallbackModel:     "gpt-5",
 		AutoFallback:      false,
 		RequireExactModel: true,
+		RequireExactMode:  true,
 	}
 	if err := repo.CreateAgentProfile(ctx, profile); err != nil {
 		t.Fatalf("create profile: %v", err)
@@ -46,11 +47,15 @@ func TestFallbackModel_RoundTrip(t *testing.T) {
 	if !got.RequireExactModel {
 		t.Errorf("require_exact_model mismatch: got false, want true")
 	}
+	if !got.RequireExactMode {
+		t.Errorf("require_exact_mode mismatch: got false, want true")
+	}
 
 	// Update: flip the toggle on and change the fallback.
 	got.AutoFallback = true
 	got.FallbackModel = "gpt-5.2"
 	got.RequireExactModel = false
+	got.RequireExactMode = false
 	if err := repo.UpdateAgentProfile(ctx, got); err != nil {
 		t.Fatalf("update profile: %v", err)
 	}
@@ -66,6 +71,9 @@ func TestFallbackModel_RoundTrip(t *testing.T) {
 	}
 	if got2.RequireExactModel {
 		t.Errorf("require_exact_model after explicit clear: got true, want false")
+	}
+	if got2.RequireExactMode {
+		t.Errorf("require_exact_mode after explicit clear: got true, want false")
 	}
 
 	got2.RequireExactModel = true
@@ -113,6 +121,9 @@ func TestFallbackModel_DefaultsCompatible(t *testing.T) {
 	}
 	if got.RequireExactModel {
 		t.Errorf("expected require_exact_model off, got true")
+	}
+	if got.RequireExactMode {
+		t.Errorf("expected require_exact_mode off, got true")
 	}
 }
 

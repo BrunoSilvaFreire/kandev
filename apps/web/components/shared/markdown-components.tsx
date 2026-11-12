@@ -20,6 +20,8 @@ import {
   resolveMarkdownFileTarget,
   type MarkdownFileRootAlias,
 } from "@/lib/markdown/file-link-target";
+import { isKandevReferenceHref } from "@/lib/kandev-links/parser";
+import { KandevReferenceBadge } from "@/lib/kandev-links/KandevReferenceBadge";
 
 /** Shared remark plugins used by all markdown renderers */
 type MarkdownPluginList = NonNullable<MarkdownOptions["remarkPlugins"]>;
@@ -154,6 +156,9 @@ function MarkdownFallbackLink(
 
 function MarkdownLink(props: MarkdownLinkProps) {
   const linkContext = useContext(MarkdownFileLinkContext);
+  if (isKandevReferenceHref(props.href)) {
+    return <KandevReferenceBadge href={props.href}>{props.children}</KandevReferenceBadge>;
+  }
   if (linkContext.onOpenFile) {
     return (
       <MarkdownFileAnchor

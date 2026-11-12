@@ -19,7 +19,10 @@
   "turnAsked": "在第 {{turn}} 輪提出",
   "turnSupersededBy": "在第 {{askingTurn}} 輪提出，被第 {{supersedingTurn}} 輪取代",
   "stepStartsNoAgent": "此任務的目前步驟不會啟動代理。",
-  "truncatedNotice": "還有更多歷史問題可檢視。",
+  "truncatedNotice": "還有更多歷史問題可查看。",
   "loadMore": "載入更多歷史記錄",
-  "loadMoreError": "無法載入更多歷史記錄。請重試。"
+  "loadMoreError": "無法載入更多歷史記錄。請重試。",
+  "searchLoadedPlaceholder": "搜尋已載入的歷史記錄",
+  "loadedPageScope": "搜尋範圍為目前已載入的歷史記錄。",
+  "noMatches": "沒有符合搜尋條件的已載入歷史記錄。"
 }

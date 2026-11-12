@@ -215,7 +215,7 @@ func (s *Service) retryContinuationRecovery(
 	handoff := record.ExtractedHandoff
 	if strings.TrimSpace(handoff) == "" {
 		extractCtx, cancel := context.WithTimeout(ctx, resumeHandoffExtractionTimeout)
-		extracted, extractErr := s.extractResumeHandoff(extractCtx, session.ID)
+		extracted, _, extractErr := s.extractResumeHandoff(extractCtx, session.ID, HandoffRequest{})
 		cancel()
 		if extractErr != nil {
 			s.repauseContinuationRecovery(ctx, taskID, session, step, record,
@@ -305,6 +305,94 @@ func (s *Service) clearPendingContinuationOnEntry(ctx context.Context, taskID st
 	if s.clearPendingContinuation(ctx, taskID, record.Stamp) {
 		s.publishTaskUpdatedByID(ctx, taskID)
 	}
+}
+
+// moveHandoffOutcome reports what a move-entry handoff did: it did not apply
+// (the caller sends the plain entry prompt), it applied and produced a handoff,
+// or it paused the entry into continuation recovery (the caller sends nothing).
+type moveHandoffOutcome int
+
+const (
+	moveHandoffNotApplied moveHandoffOutcome = iota
+	moveHandoffApplied
+	moveHandoffPaused
+)
+
+// applyMoveEntryHandoff runs the explicit handoff a move entry requested. It
+// extracts from the session active before the move, resets the recipient only
+// when the recipient is that source session and no reset already ran for this
+// entry, and returns the handoff for the entry prompt. Any failure pauses the
+// entry into continuation recovery instead of sending the entry prompt.
+func (s *Service) applyMoveEntryHandoff(
+	ctx context.Context, taskID string, session *models.TaskSession,
+	step *wfmodels.WorkflowStep, entryPrompt string, entryIDs ...int64,
+) (moveHandoffOutcome, string) {
+	routing := step.EntryRouting
+	if routing == nil || routing.Handoff == nil {
+		return moveHandoffNotApplied, ""
+	}
+	sourceID := routing.SourceSessionID
+	if sourceID == "" {
+		sourceID = session.ID
+	}
+	req := HandoffRequest{
+		AttachedSessionIDs: routing.Handoff.AttachedSessionIDs,
+		Discovery:          routing.Handoff.Discovery,
+	}
+	extractCtx, cancel := context.WithTimeout(ctx, resumeHandoffExtractionTimeout)
+	defer cancel()
+	handoff, inputChars, err := s.extractResumeHandoff(extractCtx, sourceID, req)
+	if err != nil {
+		s.logger.Warn("continuation.move: extraction failed, pausing step entry",
+			zap.String("outcome", "paused_extraction_failed"),
+			zap.String("task_id", taskID),
+			zap.String("session_id", session.ID),
+			zap.String("source_session_id", sourceID),
+			zap.String("step_id", step.ID),
+			zap.Int("input_chars", inputChars),
+			zap.Error(err))
+		return s.pauseMoveEntryHandoff(ctx, taskID, session, step, entryPrompt, entryIDs,
+			models.PendingContinuationReasonExtractionFailed, ""), ""
+	}
+	if session.ID == sourceID && !step.HasOnEnterAction(wfmodels.OnEnterResetAgentContext) {
+		if _, resetErr := s.resetAgentContextWithError(ctx, taskID, session, step.Name); resetErr != nil {
+			s.logger.Warn("continuation.move: context reset failed, pausing step entry",
+				zap.String("outcome", "paused_reset_failed"),
+				zap.String("task_id", taskID),
+				zap.String("session_id", session.ID),
+				zap.String("step_id", step.ID),
+				zap.Error(resetErr))
+			return s.pauseMoveEntryHandoff(ctx, taskID, session, step, entryPrompt, entryIDs,
+				models.PendingContinuationReasonResetFailed, handoff), ""
+		}
+		s.markIdleAfterReset(ctx, taskID, session.ID, session, step, false)
+		s.createContextResetMessage(ctx, taskID, session.ID)
+	}
+	s.logger.Info("continuation.move",
+		append([]zap.Field{
+			zap.String("outcome", "move_handoff"),
+			zap.String("task_id", taskID),
+			zap.String("session_id", session.ID),
+			zap.String("source_session_id", sourceID),
+			zap.String("step_id", step.ID),
+		}, handoffLogFields(req, inputChars)...)...)
+	return moveHandoffApplied, handoff
+}
+
+// pauseMoveEntryHandoff enters continuation recovery for a failed move handoff.
+// When the pause cannot be persisted there is no recovery record for the user to
+// answer, so the entry falls back to sending its prompt without a handoff rather
+// than dropping it.
+func (s *Service) pauseMoveEntryHandoff(
+	ctx context.Context, taskID string, session *models.TaskSession,
+	step *wfmodels.WorkflowStep, entryPrompt string, entryIDs []int64,
+	reason, extractedHandoff string,
+) moveHandoffOutcome {
+	if !s.enterContinuationRecovery(ctx, taskID, session, step, entryPrompt, entryIDs,
+		models.PendingContinuationCaseManual, reason, extractedHandoff) {
+		return moveHandoffNotApplied
+	}
+	return moveHandoffPaused
 }
 
 func (s *Service) sendContinuationEntryPrompt(ctx context.Context, taskID, sessionID, prompt string) error {

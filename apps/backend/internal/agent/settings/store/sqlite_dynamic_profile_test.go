@@ -66,6 +66,26 @@ func TestSQLiteRepositoryCreatesDynamicProfileSchema(t *testing.T) {
 	if routes != 1 {
 		t.Fatalf("dynamic routes = %d, want 1", routes)
 	}
+	legacy, storedRoutes, err := repo.GetDynamicAgentProfile(ctx, profile.ID)
+	if err != nil {
+		t.Fatalf("read legacy dynamic profile: %v", err)
+	}
+	if legacy.SelectionStrategy != nil {
+		t.Fatalf("legacy strategy = %v, want unset", *legacy.SelectionStrategy)
+	}
+	if len(storedRoutes) != 1 || storedRoutes[0].BaseWeight != 1 {
+		t.Fatalf("legacy candidate weight = %#v, want 1", storedRoutes)
+	}
+	if err := repo.initSchema(); err != nil {
+		t.Fatalf("replay schema migrations: %v", err)
+	}
+	replayed, replayedRoutes, err := repo.GetDynamicAgentProfile(ctx, profile.ID)
+	if err != nil {
+		t.Fatalf("read profile after migration replay: %v", err)
+	}
+	if replayed.SelectionStrategy != nil || len(replayedRoutes) != 1 || replayedRoutes[0].BaseWeight != 1 {
+		t.Fatalf("legacy selection settings changed after replay: profile=%#v routes=%#v", replayed, replayedRoutes)
+	}
 }
 
 func TestSQLiteRepositoryDynamicProfileCRUDUsesOptimisticVersions(t *testing.T) {
@@ -106,10 +126,11 @@ func TestSQLiteRepositoryDynamicProfileCRUDUsesOptimisticVersions(t *testing.T) 
 		t.Fatalf("move candidates: %v", err)
 	}
 
-	created := &models.DynamicAgentProfile{ProfileID: "profile-dynamic", Version: 1}
+	strategy := models.DynamicSelectionWeighted
+	created := &models.DynamicAgentProfile{ProfileID: "profile-dynamic", Version: 1, SelectionStrategy: &strategy}
 	routes := []models.DynamicAgentRoute{
-		{DynamicProfileID: created.ProfileID, Position: 0, ExecutionProfileID: "candidate-a", Enabled: true, RulesJSON: `{"on_provider_error":"try_next"}`},
-		{DynamicProfileID: created.ProfileID, Position: 1, ExecutionProfileID: "candidate-b", Enabled: false, RulesJSON: `{}`},
+		{DynamicProfileID: created.ProfileID, Position: 0, ExecutionProfileID: "candidate-a", Enabled: true, BaseWeight: 4, RulesJSON: `{"on_provider_error":"try_next"}`},
+		{DynamicProfileID: created.ProfileID, Position: 1, ExecutionProfileID: "candidate-b", Enabled: false, BaseWeight: 2, RulesJSON: `{}`},
 	}
 	if err := repo.CreateDynamicAgentProfile(ctx, created, routes); err != nil {
 		t.Fatalf("create dynamic config: %v", err)
@@ -118,18 +139,26 @@ func TestSQLiteRepositoryDynamicProfileCRUDUsesOptimisticVersions(t *testing.T) 
 	if err != nil {
 		t.Fatalf("get dynamic config: %v", err)
 	}
-	if got.Version != 1 || len(gotRoutes) != 2 || gotRoutes[0].ExecutionProfileID != "candidate-a" {
+	if got.Version != 1 || got.SelectionStrategy == nil || *got.SelectionStrategy != strategy || len(gotRoutes) != 2 || gotRoutes[0].ExecutionProfileID != "candidate-a" {
 		t.Fatalf("dynamic config = %#v, routes = %#v", got, gotRoutes)
 	}
+	if gotRoutes[0].BaseWeight != 4 || gotRoutes[1].BaseWeight != 2 {
+		t.Fatalf("base weights = %#v, want [4 2]", gotRoutes)
+	}
 
-	updated := &models.DynamicAgentProfile{ProfileID: created.ProfileID}
+	updatedStrategy := models.DynamicSelectionOrdered
+	updated := &models.DynamicAgentProfile{ProfileID: created.ProfileID, SelectionStrategy: &updatedStrategy}
 	if err := repo.UpdateDynamicAgentProfile(ctx, updated, 1, []models.DynamicAgentRoute{
-		{DynamicProfileID: created.ProfileID, Position: 0, ExecutionProfileID: "candidate-b", Enabled: true, RulesJSON: `{}`},
+		{DynamicProfileID: created.ProfileID, Position: 0, ExecutionProfileID: "candidate-b", Enabled: true, BaseWeight: 9, RulesJSON: `{}`},
 	}); err != nil {
 		t.Fatalf("update dynamic config: %v", err)
 	}
 	if updated.Version != 2 {
 		t.Fatalf("updated version = %d, want 2", updated.Version)
+	}
+	got, gotRoutes, err = repo.GetDynamicAgentProfile(ctx, created.ProfileID)
+	if err != nil || got.SelectionStrategy == nil || *got.SelectionStrategy != updatedStrategy || len(gotRoutes) != 1 || gotRoutes[0].BaseWeight != 9 {
+		t.Fatalf("updated config = %#v, routes = %#v, err = %v", got, gotRoutes, err)
 	}
 	if err := repo.UpdateDynamicAgentProfile(ctx, &models.DynamicAgentProfile{ProfileID: created.ProfileID}, 1, nil); !errors.Is(err, ErrDynamicProfileVersionConflict) {
 		t.Fatalf("stale update error = %v, want %v", err, ErrDynamicProfileVersionConflict)

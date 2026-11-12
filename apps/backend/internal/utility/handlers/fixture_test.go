@@ -273,6 +273,7 @@ type utilityFixture struct {
 	host     *statefulHostStub
 	executor *stubInferenceExecutor
 	settings *stubUserSettings
+	handlers *Handlers
 }
 
 // utilityFixtureOptions tunes the pieces individual tests care about. The zero
@@ -330,7 +331,7 @@ func newUtilityFixture(t *testing.T, opts utilityFixtureOptions) *utilityFixture
 	if settings != nil {
 		userSettings = settings
 	}
-	RegisterRoutes(router, controller.NewController(svc), executor, hostExecutor, userSettings, log)
+	handlers := RegisterRoutes(router, controller.NewController(svc), executor, hostExecutor, userSettings, log)
 
 	server := httptest.NewServer(router)
 	t.Cleanup(server.Close)
@@ -342,5 +343,6 @@ func newUtilityFixture(t *testing.T, opts utilityFixtureOptions) *utilityFixture
 		host:     host,
 		executor: executor,
 		settings: settings,
+		handlers: handlers,
 	}
 }

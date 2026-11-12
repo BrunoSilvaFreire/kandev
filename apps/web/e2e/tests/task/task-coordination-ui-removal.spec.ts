@@ -1,6 +1,7 @@
 import { expect, test } from "../../fixtures/test-base";
 import { waitForFiniteAnimations } from "../../helpers/animations";
 import { dwell } from "../../helpers/causal-waits";
+import { SessionPage } from "../../pages/session-page";
 
 test("task details omit native coordination controls for ordinary and configured tasks", async ({
   testPage,
@@ -47,15 +48,12 @@ test("task details omit native coordination controls for ordinary and configured
   expect(criteriaSnapshot.blocked).toBe(true);
   expect(criteriaSnapshot.criteria.map((criterion) => criterion.id)).toEqual(["required-review"]);
 
-  const coordinationReads: string[] = [];
+  const managementClaimReads: string[] = [];
   testPage.on("request", (request) => {
     const pathname = new URL(request.url()).pathname;
     for (const task of [ordinaryTask, configuredTask]) {
-      if (
-        pathname.startsWith(`/api/v1/tasks/${task.id}/management-claim`) ||
-        pathname.startsWith(`/api/v1/tasks/${task.id}/completion-gate`)
-      ) {
-        coordinationReads.push(pathname);
+      if (pathname.startsWith(`/api/v1/tasks/${task.id}/management-claim`)) {
+        managementClaimReads.push(pathname);
       }
     }
   });
@@ -67,7 +65,12 @@ test("task details omit native coordination controls for ordinary and configured
       const workbench = testPage.getByTestId("dockview-task-layout");
       await expect(workbench).toBeVisible();
       await expect(testPage.getByTestId("task-management-claim-row")).toHaveCount(0);
-      await expect(testPage.getByTestId("task-completion-gate-row")).toHaveCount(0);
+      // Completion requirements are a dockview panel now: open it from the
+      // Add Panel menu instead of expecting an inline strip.
+      const session = new SessionPage(testPage);
+      await session.addPanelButton().click();
+      await testPage.getByTestId("add-panel-completion-requirements-item").click();
+      await expect(testPage.getByTestId("task-completion-gate-panel")).toBeVisible();
       const [topbarBox, workbenchBox] = await Promise.all([
         testPage.getByTestId("task-topbar").boundingBox(),
         workbench.boundingBox(),
@@ -80,7 +83,7 @@ test("task details omit native coordination controls for ordinary and configured
         testPage,
         500,
         "negative-assertion",
-        "removed task detail controls must not request claim or completion-gate data",
+        "removed task detail controls must not request management-claim data",
       );
     }
 
@@ -128,7 +131,7 @@ test("task details omit native coordination controls for ordinary and configured
     const move = await moveResponse;
     expect(move.status()).toBe(409);
     await expect(testPage.getByTestId("task-move-error-banner")).toBeVisible();
-    expect(coordinationReads).toEqual([]);
+    expect(managementClaimReads).toEqual([]);
   } finally {
     await apiClient.deleteTask(ordinaryTask.id).catch(() => undefined);
     await apiClient.deleteTask(configuredTask.id).catch(() => undefined);

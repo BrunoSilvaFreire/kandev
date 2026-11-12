@@ -17,6 +17,12 @@ func TestCodexACPRuntimeNoLongerBindMountsHostHome(t *testing.T) {
 	}
 }
 
+func TestCodexACPRuntimePreservesSessionMCPServers(t *testing.T) {
+	if got := NewCodexACP().Runtime().Env["DISABLE_MCP_CONFIG_FILTERING"]; got != "true" {
+		t.Fatalf("DISABLE_MCP_CONFIG_FILTERING = %q, want true", got)
+	}
+}
+
 func TestCodexACP_PermissionSettings_NoBridgeCLIFlags(t *testing.T) {
 	settings := NewCodexACP().PermissionSettings()
 	if len(settings) != 0 {

@@ -25,6 +25,8 @@ import {
   toContextItems,
   useDialogAttachments,
 } from "./session-dialog-shared";
+import { HandoffOptionsFields } from "./handoff/handoff-options-fields";
+import type { HandoffDiscovery } from "@/lib/api/domains/session-api";
 import { ContextZone } from "./chat/context-items/context-zone";
 import { useTaskTitleSelectionRestore } from "@/hooks/use-task-title-selection-restore";
 import { TaskAutopilotToggle } from "@/components/task-autopilot-toggle";
@@ -107,7 +109,7 @@ type PromptZoneProps = {
   contextItems: ReturnType<typeof toContextItems>;
   attachments: ReturnType<typeof useDialogAttachments>;
   isCreating: boolean;
-  isSummarizing: boolean;
+  isDrafting: boolean;
   isEnhancingPrompt: boolean;
   isUtilityConfigured: boolean;
   handleEnhancePrompt: () => void;
@@ -124,7 +126,7 @@ export function PromptZone({
   contextItems,
   attachments,
   isCreating,
-  isSummarizing,
+  isDrafting,
   isEnhancingPrompt,
   isUtilityConfigured,
   handleEnhancePrompt,
@@ -145,7 +147,7 @@ export function PromptZone({
     handleAttachClick,
     handleFileInputChange,
   } = attachments;
-  const inputDisabled = isCreating || isSummarizing;
+  const inputDisabled = isCreating || isDrafting;
   return (
     <div
       className="relative min-w-0 max-w-full"
@@ -199,7 +201,7 @@ export function PromptZone({
           <span className="text-sm text-primary font-medium">{t("task:dropFilesHere")}</span>
         </div>
       )}
-      {isSummarizing && (
+      {isDrafting && (
         <div className="absolute inset-0 flex items-center justify-center rounded-md bg-background/80">
           <div className="flex items-center gap-2 text-xs text-muted-foreground">
             <IconLoader2 className="h-4 w-4 animate-spin" />
@@ -296,9 +298,20 @@ type SubtaskFormBodyProps = {
   onContextChange: (value: string) => void | Promise<void>;
   hasInitialPrompt: boolean;
   sessionOptions: React.ComponentProps<typeof ContextSelect>["sessionOptions"];
+  /** The parent task whose sessions the handoff attachment picker lists. */
+  parentTaskId: string;
+  /** The selected handoff source session, when the context is a handoff. */
+  handoffSourceId: string | null;
+  handoffOptions: { attachedSessionIds: string[]; discovery: HandoffDiscovery };
+  onHandoffOptionsChange: (patch: {
+    attachedSessionIds?: string[];
+    discovery?: HandoffDiscovery;
+  }) => void;
+  onHandoffRedraft: () => void;
+  handoffNeedsRedraft: boolean;
   promptZone: React.ReactNode;
   isCreating: boolean;
-  isSummarizing: boolean;
+  isDrafting: boolean;
   hasPrompt: boolean;
   onClose: () => void;
   onSubmit: (e: React.FormEvent) => void;
@@ -428,9 +441,15 @@ export function SubtaskFormBody({
   onContextChange,
   hasInitialPrompt,
   sessionOptions,
+  parentTaskId,
+  handoffSourceId,
+  handoffOptions,
+  onHandoffOptionsChange,
+  onHandoffRedraft,
+  handoffNeedsRedraft,
   promptZone,
   isCreating,
-  isSummarizing,
+  isDrafting,
   hasPrompt,
   onClose,
   onSubmit,
@@ -495,7 +514,7 @@ export function SubtaskFormBody({
           onValueChange={onContextChange}
           hasInitialPrompt={hasInitialPrompt}
           sessionOptions={sessionOptions}
-          isSummarizing={isSummarizing}
+          isDrafting={isDrafting}
         />
         <TaskAutopilotToggle
           checked={autopilot}
@@ -503,6 +522,32 @@ export function SubtaskFormBody({
           disabled={isCreating}
         />
       </div>
+      {handoffSourceId ? (
+        <div className="flex flex-col gap-2">
+          <HandoffOptionsFields
+            taskId={parentTaskId}
+            sourceSessionId={handoffSourceId}
+            showInstructions={false}
+            value={{
+              instructions: "",
+              attachedSessionIds: handoffOptions.attachedSessionIds,
+              discovery: handoffOptions.discovery,
+            }}
+            onChange={onHandoffOptionsChange}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="self-start cursor-pointer"
+            disabled={isDrafting || !handoffNeedsRedraft}
+            onClick={onHandoffRedraft}
+            data-testid="handoff-redraft"
+          >
+            {t("task:handoffRedraft")}
+          </Button>
+        </div>
+      ) : null}
       {promptZone}
       <DialogFooter>
         <Button
@@ -516,7 +561,7 @@ export function SubtaskFormBody({
         </Button>
         <Button
           type="submit"
-          disabled={isCreating || isSummarizing || !hasPrompt || (!autoTitle && !title.trim())}
+          disabled={isCreating || isDrafting || !hasPrompt || (!autoTitle && !title.trim())}
           className="cursor-pointer"
         >
           {isCreating ? t("task:creatingEllipsis") : t("task:createSubtask")}

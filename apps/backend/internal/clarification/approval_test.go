@@ -275,6 +275,7 @@ func TestApprovalOutcomeFromStoredMetadata(t *testing.T) {
 			"selected_options": []interface{}{ApprovalDecisionRevise},
 			"custom_text":      "fix",
 			"approval": map[string]any{
+				"subject":         ApprovalSubjectTaskCompletionCriteriaChange,
 				"decision":        ApprovalDecisionRevise,
 				"comment_ids":     []interface{}{"c1"},
 				"subject_edited":  true,
@@ -283,7 +284,7 @@ func TestApprovalOutcomeFromStoredMetadata(t *testing.T) {
 		},
 	}
 	out := approvalOutcomeFromMetadata(meta)
-	if out == nil || out.Decision != ApprovalDecisionRevise || !out.SubjectEdited || len(out.CommentIDs) != 1 {
+	if out == nil || out.Subject != ApprovalSubjectTaskCompletionCriteriaChange || out.Decision != ApprovalDecisionRevise || !out.SubjectEdited || len(out.CommentIDs) != 1 {
 		t.Fatalf("unexpected reconstructed approval: %+v", out)
 	}
 	answer, ok := answerFromMessageMetadata("m1", meta, nil)

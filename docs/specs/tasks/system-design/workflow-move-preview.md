@@ -10,6 +10,14 @@ requirements:
 
 ## Purpose and boundaries
 
+The preview overlays a transient explicit-move identity on every requested
+destination, even when `entry_options` is absent. This lets its shared
+reusable-session selector admit a valid nonterminal `completion_follow_up`
+session under the same one-move exception used by live routing. The transient
+identity is excluded from serialization and persistence. Automatic entries
+and terminal sessions retain their existing exclusions; forced-new moves do
+not select a reusable session.
+
 Add an advisory projection of the existing move decision. Preserve the routing
 and best-effort conditional-setting contracts. The tasks system owns the
 projection; the agent runtime owns actual provider acceptance.

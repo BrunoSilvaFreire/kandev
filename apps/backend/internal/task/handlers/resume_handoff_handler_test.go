@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,10 +27,23 @@ type mockResumeHandoffOrchestrator struct {
 	instructions string
 }
 
-func (m *mockResumeHandoffOrchestrator) ResumeWithHandoff(_ context.Context, sessionID, instructions string) (orchestrator.ResumeHandoffResult, error) {
+func (m *mockResumeHandoffOrchestrator) ResumeWithHandoff(_ context.Context, sessionID string, req orchestrator.HandoffRequest) (orchestrator.ResumeHandoffResult, error) {
 	m.sessionID = sessionID
-	m.instructions = instructions
+	m.instructions = req.Instructions
 	return m.result, m.err
+}
+
+// DraftHandoff satisfies resumeHandoffOrchestrator. The shared mock returns the
+// same handoff/prompt as resume, which is exactly what a draft returns minus the
+// send.
+func (m *mockResumeHandoffOrchestrator) DraftHandoff(_ context.Context, sessionID string, req orchestrator.HandoffRequest) (orchestrator.HandoffDraftResult, error) {
+	m.sessionID = sessionID
+	m.instructions = req.Instructions
+	return orchestrator.HandoffDraftResult{
+		Handoff:  m.result.Handoff,
+		Prompt:   m.result.Prompt,
+		Attached: m.result.Attached,
+	}, m.err
 }
 
 func setupResumeHandoffTestRouter(t *testing.T, orch any) *gin.Engine {
@@ -82,6 +96,11 @@ func TestHttpResumeWithHandoff_Success(t *testing.T) {
 	router.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusOK, w.Code)
+	var response map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	assert.Equal(t, "facts", response["handoff"])
+	assert.Equal(t, "facts\n\n## Additional instructions\n\nkeep going", response["prompt"])
+	assert.Equal(t, true, response["sent"])
 	assert.Equal(t, "session-123", orch.sessionID)
 	assert.Equal(t, "keep going", orch.instructions)
 
@@ -135,12 +154,14 @@ func TestHttpResumeWithHandoff_ErrorCodes(t *testing.T) {
 		err        error
 		wantStatus int
 		wantError  string
+		wantCode   string
 	}{
 		{
 			name:       "not eligible",
 			err:        orchestrator.ErrSessionNotEligible,
 			wantStatus: http.StatusBadRequest,
 			wantError:  "not_eligible",
+			wantCode:   "not_eligible",
 		},
 		{
 			name:       "provider unavailable",
@@ -153,12 +174,21 @@ func TestHttpResumeWithHandoff_ErrorCodes(t *testing.T) {
 			err:        orchestrator.ErrExtractionFailed,
 			wantStatus: http.StatusInternalServerError,
 			wantError:  "extraction_failed",
+			wantCode:   "extraction_failed",
 		},
 		{
 			name:       "extraction empty",
 			err:        orchestrator.ErrResumeHandoffEmpty,
 			wantStatus: http.StatusInternalServerError,
 			wantError:  "extraction_failed",
+			wantCode:   "extraction_failed",
+		},
+		{
+			name:       "context reset failed",
+			err:        fmt.Errorf("reset provider: %w", orchestrator.ErrContextResetFailed),
+			wantStatus: http.StatusInternalServerError,
+			wantError:  "context_reset_failed",
+			wantCode:   "context_reset_failed",
 		},
 		{
 			name:       "task not found",
@@ -186,6 +216,9 @@ func TestHttpResumeWithHandoff_ErrorCodes(t *testing.T) {
 			var resp map[string]any
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 			assert.Equal(t, tc.wantError, resp["error"])
+			if tc.wantCode != "" {
+				assert.Equal(t, tc.wantCode, resp["error_code"])
+			}
 		})
 	}
 }

@@ -1,5 +1,6 @@
-import { render, screen, cleanup } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DraggableAttributes, DraggableSyntheticListeners } from "@dnd-kit/core";
 
 const mockAppState = {
   auth: {
@@ -30,7 +31,7 @@ vi.mock("@/components/gitlab/mr-task-icon", () => ({
 
 import { pluginRegistry } from "@/lib/plugins/registry";
 import { t } from "@/lib/i18n";
-import { KanbanCardBody, renderTaskStatusIcon } from "./kanban-card-content";
+import { KanbanCardBody, KanbanCardShell, renderTaskStatusIcon } from "./kanban-card-content";
 import type { Task } from "./kanban-card";
 
 const TASK: Task = {
@@ -250,5 +251,35 @@ describe("KanbanCardBody — parent relationship (KanbanCardRelationship)", () =
     render(<KanbanCardBody task={CHILD_TASK} repositoryChips={[]} />);
     const relationship = screen.getByTestId("task-parent-relationship");
     expect(relationship.textContent).toContain(t("task:subtask"));
+  });
+});
+
+describe("KanbanCardShell middle click", () => {
+  it("opens the task page in a new tab", () => {
+    const open = vi.spyOn(window, "open").mockImplementation(() => null);
+    render(
+      <KanbanCardShell
+        task={TASK}
+        repositoryChips={[]}
+        attributes={{} as DraggableAttributes}
+        listeners={{} as DraggableSyntheticListeners}
+        setNodeRef={() => undefined}
+        transform={null}
+        isDragging={false}
+        isPreviewed={false}
+        isMultiSelectMode
+        menuEntries={[]}
+        onClick={() => undefined}
+        onCheckboxClick={() => undefined}
+      />,
+    );
+
+    fireEvent(
+      screen.getByTestId(`task-card-${TASK.id}`),
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 }),
+    );
+
+    expect(open).toHaveBeenCalledWith("/t/task-1", "_blank", "noopener,noreferrer");
+    open.mockRestore();
   });
 });

@@ -299,6 +299,16 @@ func (h *Handlers) httpCreateRequest(c *gin.Context) {
 		Approval:  body.Approval,
 	}
 	if req.Approval != nil {
+		if req.Approval.Subject == ApprovalSubjectTaskCompletionCriteriaChange {
+			if err := h.resolver.prepareCompletionCriteriaChange(c.Request.Context(), taskID, req.Approval.CriteriaChange); err != nil {
+				c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+				return
+			}
+		}
+		if err := validateApprovalBundle(req.Questions, req.Approval); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
 		h.resolver.FillApprovalVersion(c.Request.Context(), taskID, req.Approval)
 	}
 
@@ -515,6 +525,11 @@ func (h *Handlers) writeResolutionResult(c *gin.Context, pendingID string, res *
 		c.JSON(http.StatusConflict, gin.H{
 			"error": "clarification request is no longer active",
 			"code":  clarificationConflictNotActive,
+		})
+	case errors.Is(err, ErrCriteriaChangeApprovalStale):
+		c.JSON(http.StatusConflict, gin.H{
+			"error": err.Error(),
+			"code":  "approval_subject_changed",
 		})
 	default:
 		h.logger.Error("failed to resolve clarification bundle",

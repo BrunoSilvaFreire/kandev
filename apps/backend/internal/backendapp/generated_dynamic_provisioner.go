@@ -61,6 +61,9 @@ func (p *generatedDynamicProvisioner) EnsureGeneratedDynamicProfile(
 	if err != nil {
 		return "", fmt.Errorf("invalid dynamic profile %q preferences: %w", displayName, err)
 	}
+	if descriptor.SelectionStrategy != nil && !agentsettingsmodels.ValidDynamicSelectionStrategy(*descriptor.SelectionStrategy) {
+		return "", fmt.Errorf("invalid dynamic profile %q selection_strategy", displayName)
+	}
 	descriptor.PreferredTags = preferred
 	descriptor.AvoidedTags = avoided
 	routes, err := p.routesForDescriptor(ctx, descriptor)
@@ -123,9 +126,10 @@ func (p *generatedDynamicProvisioner) reconcile(
 		}
 	}
 	updated := &agentsettingsmodels.DynamicAgentProfile{
-		ProfileID:     profileID,
-		PreferredTags: descriptor.PreferredTags,
-		AvoidedTags:   descriptor.AvoidedTags,
+		ProfileID:         profileID,
+		SelectionStrategy: descriptor.SelectionStrategy,
+		PreferredTags:     descriptor.PreferredTags,
+		AvoidedTags:       descriptor.AvoidedTags,
 	}
 	if err := p.dynamic.UpdateDynamicAgentProfile(ctx, updated, config.Version, desired); err != nil {
 		return "", fmt.Errorf("update generated dynamic profile %s: %w", profileID, err)
@@ -154,10 +158,11 @@ func (p *generatedDynamicProvisioner) create(
 		return "", fmt.Errorf("create dynamic profile %s: %w", migratedFrom, err)
 	}
 	dynamic := &agentsettingsmodels.DynamicAgentProfile{
-		ProfileID:     profile.ID,
-		Version:       1,
-		PreferredTags: descriptor.PreferredTags,
-		AvoidedTags:   descriptor.AvoidedTags,
+		ProfileID:         profile.ID,
+		Version:           1,
+		SelectionStrategy: descriptor.SelectionStrategy,
+		PreferredTags:     descriptor.PreferredTags,
+		AvoidedTags:       descriptor.AvoidedTags,
 	}
 	if err := p.dynamic.CreateDynamicAgentProfile(ctx, dynamic, routes); err != nil {
 		if cleanupErr := p.repo.DeleteAgentProfile(ctx, profile.ID); cleanupErr != nil {
@@ -239,6 +244,13 @@ func (p *generatedDynamicProvisioner) routesForDescriptor(
 ) ([]agentsettingsmodels.DynamicAgentRoute, error) {
 	routes := make([]agentsettingsmodels.DynamicAgentRoute, 0, len(descriptor.Candidates))
 	for _, candidate := range descriptor.Candidates {
+		baseWeight := 1
+		if candidate.BaseWeight != nil {
+			baseWeight = *candidate.BaseWeight
+		}
+		if baseWeight < agentsettingsmodels.DynamicSelectionWeightMin || baseWeight > agentsettingsmodels.DynamicSelectionWeightMax {
+			return nil, fmt.Errorf("invalid dynamic profile candidate base_weight: must be between %d and %d", agentsettingsmodels.DynamicSelectionWeightMin, agentsettingsmodels.DynamicSelectionWeightMax)
+		}
 		profileID := p.resolveCandidateProfileID(ctx, candidate)
 		if profileID == "" {
 			if p.log != nil {
@@ -252,6 +264,7 @@ func (p *generatedDynamicProvisioner) routesForDescriptor(
 			Position:           len(routes),
 			ExecutionProfileID: profileID,
 			Enabled:            candidate.Enabled,
+			BaseWeight:         baseWeight,
 			RulesJSON:          string(p.policies),
 		})
 	}
@@ -288,7 +301,8 @@ func dynamicProfileMatches(
 	if config == nil {
 		return false
 	}
-	if !equalTagLists(config.PreferredTags, descriptor.PreferredTags) ||
+	if !equalOptionalString(config.SelectionStrategy, descriptor.SelectionStrategy) ||
+		!equalTagLists(config.PreferredTags, descriptor.PreferredTags) ||
 		!equalTagLists(config.AvoidedTags, descriptor.AvoidedTags) {
 		return false
 	}
@@ -296,13 +310,28 @@ func dynamicProfileMatches(
 		return false
 	}
 	for index := range routes {
-		if routes[index].ExecutionProfileID != desired[index].ExecutionProfileID {
+		if routes[index].ExecutionProfileID != desired[index].ExecutionProfileID ||
+			dynamicRouteWeight(routes[index].BaseWeight) != dynamicRouteWeight(desired[index].BaseWeight) {
 			return false
 		}
 	}
 	// Enabled is intentionally not compared: a user disabling a candidate is a
 	// preference, not drift, and is preserved by reconcile.
 	return true
+}
+
+func equalOptionalString(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
+}
+
+func dynamicRouteWeight(weight int) int {
+	if weight == 0 {
+		return 1
+	}
+	return weight
 }
 
 // equalTagLists treats a nil and an empty list as equal so a stored "[]"

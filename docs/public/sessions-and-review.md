@@ -38,15 +38,17 @@ The profile picker shows only profiles compatible with the task executor. If non
 | ----------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | **Blank**               | Only the prompt you enter                                                                      | Independent work that needs no earlier discussion                                                                     |
 | **Copy initial prompt** | Copies the first user message from the currently active session into the editable prompt field | A parallel approach; it is not guaranteed to be the task's original description, so inspect and edit it before launch |
-| **Summarize a session** | Inserts a utility-agent summary of the selected conversation into the editable prompt field    | Continue or branch from work already discussed                                                                        |
+| **Handoff summary from a session** | Drafts a facts-only summary of the selected conversation, with optional attachments and a discovery scope, into the editable prompt field | Continue or branch from work already discussed                                                                        |
 
-**Handoff** from an existing session opens the same dialog with Blank context and an empty prompt. Select a session summary when you need earlier discussion. Summarization requires a working `summarize-session` utility agent. Review generated summaries: they can omit constraints or decisions.
+**Handoff** from an existing session opens the same dialog with Blank context and an empty prompt. Choose **Handoff summary from <session>** to draft a summary of earlier discussion. You can attach up to three other sessions of the task and let the extractor read this task or related tasks. The draft is produced by the extraction utility agent, so it needs a configured utility agent. Review generated summaries: they can omit constraints or decisions.
 
 ### Resume an idle session with a handoff
 
-When a session has been idle for about an hour, Kandev estimates that the provider's prompt cache has expired and offers **Resume with handoff** above the composer. The offer extracts a facts-only handoff from the conversation, resets the live agent's context, and sends the handoff as the first prompt of the fresh context, so you do not pay to reprocess the whole transcript uncached.
+**Resume with handoff** is always available beside **Reset Agent Context** in the composer toolbar, on desktop and mobile, including when the desktop toolbar collapses. Without a cache warning it is a compact icon; as the estimated prompt cache nears expiry it becomes a highlighted, labelled control, and it does not wait for a new message to appear. There is no separate resume offer above the composer.
 
-The one-hour window is an estimate: providers do not expose their cache lifetime, and actual lifetimes range from minutes to an hour. The offer needs a configured utility agent and a running agent process. If the agent is no longer live, the reset is rejected and the conversation context is left unchanged. Dismiss the offer to hide it until a new message arrives.
+Resuming extracts a facts-only handoff from the conversation, resets the live agent's context, and sends the handoff as the first prompt of the fresh context, so you do not pay to reprocess the whole transcript uncached. The panel also lets you add optional instructions (with **Enhance prompt with AI**), attach up to three other sessions of the task, and choose a discovery scope. The control stays visible but disabled when the session cannot be resumed (the agent is busy, has no live execution or no agent message yet, or no utility agent is configured), and it states the reason.
+
+When the agent is idle for about an hour, Kandev estimates that the provider's prompt cache has expired and highlights the control. The one-hour window is an estimate: providers do not expose their cache lifetime, and actual lifetimes range from minutes to an hour. If the agent is no longer live, the reset is rejected and the conversation context is left unchanged.
 
 ### Inspect session cost and cache efficiency
 

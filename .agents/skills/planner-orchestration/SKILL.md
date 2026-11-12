@@ -86,6 +86,18 @@ When the user authorizes subagents:
 If the user does not explicitly authorize delegation, do not infer permission
 from a plan's waves or parallelism labels.
 
+### Role Pipeline Worker Sessions
+
+During a Role Pipeline Implement visit, the user may explicitly authorize the
+coordinator to use same-task Kandev worker sessions for independent increments.
+This is the sole planned-execution exception to the native-delegation rule
+above. Confirm the authorization applies to the current task; plan approval or
+parallel-safety labels alone do not authorize dispatch. Use the current visit's
+coordinator identity and the task-mode cancellation tool, and fall back to
+sequential work if session progress, terminal state, cancellation, or recovery
+cannot be established. Do not create child tasks or use these APIs as generic
+repository workers in other workflows.
+
 The read-only `pr-poller` is a delivery exception, not an implementation
 worker. Launch it only after the user explicitly asks to wait for or monitor PR
 updates; it reports status to the primary conversation and never remediates,

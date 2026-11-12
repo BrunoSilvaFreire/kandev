@@ -68,7 +68,7 @@ func TestExtractResumeHandoff(t *testing.T) {
 	ctx := context.Background()
 
 	// 1. Runner not configured
-	_, err := svc.extractResumeHandoff(ctx, "session1")
+	_, _, err := svc.extractResumeHandoff(ctx, "session1", HandoffRequest{})
 	require.Error(t, err)
 
 	// Configure runner
@@ -85,7 +85,7 @@ func TestExtractResumeHandoff(t *testing.T) {
 
 	// 2. Empty session messages
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateWaitingForInput)
-	_, err = svc.extractResumeHandoff(ctx, "session1")
+	_, _, err = svc.extractResumeHandoff(ctx, "session1", HandoffRequest{})
 	require.ErrorIs(t, err, ErrResumeHandoffEmpty)
 
 	// Seed turn and message
@@ -107,21 +107,21 @@ func TestExtractResumeHandoff(t *testing.T) {
 	require.NoError(t, err)
 
 	// 3. Successful extraction
-	handoff, err := svc.extractResumeHandoff(ctx, "session1")
+	handoff, _, err := svc.extractResumeHandoff(ctx, "session1", HandoffRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, "Extracted facts", handoff)
 	assert.Equal(t, ResumeHandoffAgentID, invokedWithAgentID)
-	assert.Equal(t, "User: Hello world", invokedWithTranscript)
+	assert.Equal(t, "## Source conversation\nUser: Hello world", invokedWithTranscript)
 
 	// 4. Runner returns error
 	runnerErr = errors.New("utility timeout")
-	_, err = svc.extractResumeHandoff(ctx, "session1")
+	_, _, err = svc.extractResumeHandoff(ctx, "session1", HandoffRequest{})
 	require.ErrorIs(t, err, ErrExtractionFailed)
 
 	// 5. Runner returns blank text
 	runnerErr = nil
 	runnerResponse = "   \n  "
-	_, err = svc.extractResumeHandoff(ctx, "session1")
+	_, _, err = svc.extractResumeHandoff(ctx, "session1", HandoffRequest{})
 	require.ErrorIs(t, err, ErrResumeHandoffEmpty)
 }
 
@@ -132,7 +132,7 @@ func TestResumeWithHandoff_NotEligible(t *testing.T) {
 		repo := setupTestRepo(t)
 		svc := createTestService(repo, newMockStepGetter(), newMockTaskRepo())
 		seedTaskAndSession(t, repo, "task-running", "session-running", models.TaskSessionStateRunning)
-		_, err := svc.ResumeWithHandoff(ctx, "session-running", "")
+		_, err := svc.ResumeWithHandoff(ctx, "session-running", HandoffRequest{})
 		require.ErrorIs(t, err, ErrSessionNotEligible)
 	})
 
@@ -144,7 +144,7 @@ func TestResumeWithHandoff_NotEligible(t *testing.T) {
 		require.NoError(t, err)
 		sess.IsPassthrough = true
 		require.NoError(t, repo.UpdateTaskSession(ctx, sess))
-		_, err = svc.ResumeWithHandoff(ctx, "session-passthrough", "")
+		_, err = svc.ResumeWithHandoff(ctx, "session-passthrough", HandoffRequest{})
 		require.ErrorIs(t, err, ErrSessionNotEligible)
 	})
 
@@ -152,7 +152,7 @@ func TestResumeWithHandoff_NotEligible(t *testing.T) {
 		repo := setupTestRepo(t)
 		svc := createTestService(repo, newMockStepGetter(), newMockTaskRepo())
 		seedTaskAndSession(t, repo, "task-no-exec", "session-no-exec", models.TaskSessionStateWaitingForInput)
-		_, err := svc.ResumeWithHandoff(ctx, "session-no-exec", "")
+		_, err := svc.ResumeWithHandoff(ctx, "session-no-exec", HandoffRequest{})
 		require.ErrorIs(t, err, ErrSessionNotEligible)
 	})
 }
@@ -204,7 +204,7 @@ func TestResumeWithHandoff_UnavailableRejected(t *testing.T) {
 		return "facts", nil
 	})
 
-	_, err = svc.ResumeWithHandoff(ctx, "session-unavail", "")
+	_, err = svc.ResumeWithHandoff(ctx, "session-unavail", HandoffRequest{})
 	require.ErrorIs(t, err, ErrProviderUnavailable)
 	assert.False(t, runnerCalled, "runner must not be called when provider is unavailable")
 	assert.Empty(t, agentMgr.restartProcessCalls, "context reset must not be called")
@@ -229,9 +229,43 @@ func TestResumeWithHandoff_ExtractionFailureNoReset(t *testing.T) {
 		return "", errors.New("extraction timeout")
 	})
 
-	_, err = svc.ResumeWithHandoff(ctx, "session-fail", "")
+	_, err = svc.ResumeWithHandoff(ctx, "session-fail", HandoffRequest{})
 	require.ErrorIs(t, err, ErrExtractionFailed)
 	assert.Empty(t, agentMgr.restartProcessCalls, "context reset must not be called on extraction failure")
+}
+
+func TestResumeWithHandoff_ContextResetFailureIsClassified(t *testing.T) {
+	repo := setupTestRepo(t)
+	providerErr := errors.New("provider session reset failed")
+	agentMgr := &mockAgentManager{
+		isAgentRunning:         true,
+		repoForExecutionLookup: repo,
+		restartProcessErr:      providerErr,
+	}
+	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
+	ctx := context.Background()
+	seedTaskAndSession(t, repo, "task-reset-failure", "session-reset-failure", models.TaskSessionStateWaitingForInput)
+	session, err := repo.GetTaskSession(ctx, "session-reset-failure")
+	require.NoError(t, err)
+	session.AgentExecutionID = "exec-reset-failure"
+	require.NoError(t, repo.UpdateTaskSession(ctx, session))
+	seedExecutorRunning(t, repo, session.ID, session.TaskID, session.AgentExecutionID)
+	now := time.Now().UTC()
+	require.NoError(t, repo.CreateTurn(ctx, &models.Turn{
+		ID: "turn-reset-failure", TaskSessionID: session.ID, TaskID: session.TaskID, StartedAt: now,
+	}))
+	require.NoError(t, repo.CreateMessage(ctx, &models.Message{
+		ID: "message-reset-failure", TaskSessionID: session.ID, TaskID: session.TaskID,
+		TurnID: "turn-reset-failure", AuthorType: models.MessageAuthorUser, Content: "Continue this work",
+		Type: models.MessageTypeMessage, CreatedAt: now, UpdatedAt: now,
+	}))
+	svc.SetSessionlessUtilityRunner(func(context.Context, string, string) (string, error) {
+		return "Relevant facts", nil
+	})
+
+	_, err = svc.ResumeWithHandoff(ctx, session.ID, HandoffRequest{})
+	require.ErrorIs(t, err, ErrContextResetFailed)
+	require.ErrorIs(t, err, providerErr)
 }
 
 func TestResumeWithHandoff_OrderExtractResetSend(t *testing.T) {
@@ -278,7 +312,7 @@ func TestResumeWithHandoff_OrderExtractResetSend(t *testing.T) {
 		return &executor.PromptResult{AgentMessage: prompt}, nil
 	}
 
-	result, err := svc.ResumeWithHandoff(ctx, "session-order", "Keep going with step 2")
+	result, err := svc.ResumeWithHandoff(ctx, "session-order", HandoffRequest{Instructions: "Keep going with step 2"})
 	require.NoError(t, err)
 	assert.True(t, result.Sent)
 	assert.Equal(t, "## Facts\n- Step 1 done", result.Handoff)
@@ -331,7 +365,7 @@ func TestResumeWithHandoff_SendFailureAfterReset(t *testing.T) {
 	// Make prompt send fail
 	agentMgr.promptErr = errors.New("agentctl connection refused")
 
-	result, err := svc.ResumeWithHandoff(ctx, "session-send-fail", "Optional instruction")
+	result, err := svc.ResumeWithHandoff(ctx, "session-send-fail", HandoffRequest{Instructions: "Optional instruction"})
 	require.NoError(t, err, "send failure after reset must return nil error and Sent=false")
 	assert.False(t, result.Sent)
 	assert.Equal(t, "Extracted handoff", result.Handoff)

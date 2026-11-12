@@ -47,20 +47,25 @@ const (
 	ActivityKindSessionCompleted TaskActivityKind = "session_completed"
 	ActivityKindRoute            TaskActivityKind = "route"
 	ActivityKindDocumentRevision TaskActivityKind = "document_revision"
+	ActivityKindDocumentCreated  TaskActivityKind = "document_created"
+	ActivityKindStepVisit        TaskActivityKind = "step_visit"
+	ActivityKindGateHistory      TaskActivityKind = "completion_gate"
 	ActivityKindReviewRun        TaskActivityKind = "review_run"
 )
 
 // TaskActivityEvent is one entry in the merged, chronological task activity
 // stream. Exactly one payload pointer is set, matching Kind.
 type TaskActivityEvent struct {
-	Kind             TaskActivityKind      `json:"kind"`
-	ID               string                `json:"id"`
-	OccurredAt       time.Time             `json:"occurred_at"`
-	Transition       *TaskStepTransition   `json:"transition,omitempty"`
-	Session          *TaskSession          `json:"session,omitempty"`
-	Route            *TaskSessionRoute     `json:"route,omitempty"`
-	DocumentRevision *TaskDocumentRevision `json:"document_revision,omitempty"`
-	ReviewRun        *TaskReviewRun        `json:"review_run,omitempty"`
+	Kind             TaskActivityKind           `json:"kind"`
+	ID               string                     `json:"id"`
+	OccurredAt       time.Time                  `json:"occurred_at"`
+	Transition       *TaskStepTransition        `json:"transition,omitempty"`
+	Session          *TaskSession               `json:"session,omitempty"`
+	Route            *TaskSessionRoute          `json:"route,omitempty"`
+	DocumentRevision *TaskDocumentRevision      `json:"document_revision,omitempty"`
+	ReviewRun        *TaskReviewRun             `json:"review_run,omitempty"`
+	StepVisit        *TaskStepVisit             `json:"step_visit,omitempty"`
+	GateHistory      *TaskCompletionGateHistory `json:"gate_history,omitempty"`
 }
 
 // TaskActivityFilter bounds one activity page.

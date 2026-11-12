@@ -158,6 +158,16 @@ func decisionStepPrimary(candidateSessionID, fitness string) workflowRouteDecisi
 	}
 }
 
+// decisionEntryOverride records a one-shot move recipient chosen by the user for
+// this entry only, distinct from the durable step-primary designation.
+func decisionEntryOverride(candidateSessionID, candidateState string) workflowRouteDecision {
+	return workflowRouteDecision{
+		Outcome: models.RoutingOutcomeReused,
+		Reason:  models.RoutingReasonEntryOverride,
+		Detail:  marshalDecisionDetail(routeDecisionDetail{CandidateSessionID: candidateSessionID, CandidateState: candidateState}),
+	}
+}
+
 func decisionUnavailableHandoff(sourceSessionID, fitness string) workflowRouteDecision {
 	return workflowRouteDecision{
 		Outcome: models.RoutingOutcomeCreated,

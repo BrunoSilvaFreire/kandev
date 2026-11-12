@@ -6,6 +6,9 @@ const (
 	PendingContinuationCaseCold          = "cold"
 	PendingContinuationCaseUnavailable   = "unavailable"
 	PendingContinuationCaseQuotaPressure = "quota_pressure"
+	// PendingContinuationCaseManual is a handoff requested explicitly on a move
+	// entry that failed to extract or apply.
+	PendingContinuationCaseManual = "manual"
 )
 
 // Why an automatic continuation paused.

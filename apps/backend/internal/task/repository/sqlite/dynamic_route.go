@@ -15,6 +15,7 @@ import (
 
 	dynamicruntime "github.com/kandev/kandev/internal/agent/runtime/dynamic"
 	"github.com/kandev/kandev/internal/agent/runtime/routingerr"
+	"github.com/kandev/kandev/internal/agent/selection"
 	"github.com/kandev/kandev/internal/db/dialect"
 )
 
@@ -38,11 +39,15 @@ func (r *Repository) SaveRouteState(ctx context.Context, state dynamicruntime.Ro
 	_, err := r.db.ExecContext(ctx, r.db.Rebind(`
 		INSERT INTO dynamic_route_states (
 			session_id, logical_profile_id, execution_profile_id,
+			selection_profile_id, selection_strategy, selection_reason,
 			route_generation, profile_version, state, continuation_json, policy_state_json, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session_id) DO UPDATE SET
 			logical_profile_id = excluded.logical_profile_id,
 			execution_profile_id = excluded.execution_profile_id,
+			selection_profile_id = excluded.selection_profile_id,
+			selection_strategy = excluded.selection_strategy,
+			selection_reason = excluded.selection_reason,
 			route_generation = excluded.route_generation,
 			profile_version = excluded.profile_version,
 			state = excluded.state,
@@ -50,6 +55,7 @@ func (r *Repository) SaveRouteState(ctx context.Context, state dynamicruntime.Ro
 			policy_state_json = excluded.policy_state_json,
 			updated_at = excluded.updated_at
 	`), state.SessionID, state.LogicalProfileID, state.ExecutionProfileID,
+		state.SelectionProfileID, state.SelectionStrategy, state.SelectionReason,
 		state.Generation, state.ProfileVersion, state.Status, state.ContinuationJSON, state.PolicyStateJSON, updatedAt)
 	return err
 }
@@ -70,19 +76,23 @@ func (r *Repository) ClaimRouteState(ctx context.Context, expectedGeneration int
 		result, err = r.db.ExecContext(ctx, r.db.Rebind(`
 			INSERT INTO dynamic_route_states (
 				session_id, logical_profile_id, execution_profile_id,
+				selection_profile_id, selection_strategy, selection_reason,
 				route_generation, profile_version, state, continuation_json, policy_state_json, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(session_id) DO NOTHING
 		`), state.SessionID, state.LogicalProfileID, state.ExecutionProfileID,
+			state.SelectionProfileID, state.SelectionStrategy, state.SelectionReason,
 			state.Generation, state.ProfileVersion, state.Status, state.ContinuationJSON, state.PolicyStateJSON, state.UpdatedAt)
 	} else {
 		result, err = r.db.ExecContext(ctx, r.db.Rebind(`
 			UPDATE dynamic_route_states
 			SET logical_profile_id = ?, execution_profile_id = ?,
+				selection_profile_id = ?, selection_strategy = ?, selection_reason = ?,
 				route_generation = ?, profile_version = ?, state = ?, continuation_json = ?, policy_state_json = ?, updated_at = ?
 			WHERE session_id = ? AND route_generation = ?
-		`), state.LogicalProfileID, state.ExecutionProfileID, state.Generation,
-			state.ProfileVersion, state.Status, state.ContinuationJSON, state.PolicyStateJSON, state.UpdatedAt, state.SessionID,
+		`), state.LogicalProfileID, state.ExecutionProfileID,
+			state.SelectionProfileID, state.SelectionStrategy, state.SelectionReason,
+			state.Generation, state.ProfileVersion, state.Status, state.ContinuationJSON, state.PolicyStateJSON, state.UpdatedAt, state.SessionID,
 			expectedGeneration)
 	}
 	if err != nil {
@@ -108,9 +118,11 @@ func (r *Repository) ClaimRouteStateFrom(
 	result, err := r.db.ExecContext(ctx, r.db.Rebind(`
 		UPDATE dynamic_route_states
 		SET logical_profile_id = ?, execution_profile_id = ?,
+			selection_profile_id = ?, selection_strategy = ?, selection_reason = ?,
 			route_generation = ?, profile_version = ?, state = ?, continuation_json = ?, policy_state_json = ?, updated_at = ?
 		WHERE session_id = ? AND route_generation = ? AND state = ?
 	`), state.LogicalProfileID, state.ExecutionProfileID,
+		state.SelectionProfileID, state.SelectionStrategy, state.SelectionReason,
 		state.Generation, state.ProfileVersion, state.Status, state.ContinuationJSON, state.PolicyStateJSON, state.UpdatedAt,
 		state.SessionID, expectedGeneration, expectedStatus)
 	if err != nil {
@@ -137,9 +149,11 @@ func (r *Repository) ClaimRouteStateFromSnapshot(
 	result, err := r.db.ExecContext(ctx, r.db.Rebind(`
 		UPDATE dynamic_route_states
 		SET logical_profile_id = ?, execution_profile_id = ?,
+			selection_profile_id = ?, selection_strategy = ?, selection_reason = ?,
 			route_generation = ?, profile_version = ?, state = ?, continuation_json = ?, policy_state_json = ?, updated_at = ?
 		WHERE session_id = ? AND route_generation = ? AND state = ? AND policy_state_json = ?
 	`), state.LogicalProfileID, state.ExecutionProfileID,
+		state.SelectionProfileID, state.SelectionStrategy, state.SelectionReason,
 		state.Generation, state.ProfileVersion, state.Status, state.ContinuationJSON, state.PolicyStateJSON, state.UpdatedAt,
 		state.SessionID, expectedGeneration, expectedStatus, expectedPolicyState)
 	if err != nil {
@@ -161,6 +175,56 @@ func (r *Repository) RecordRouteDecision(ctx context.Context, decision dynamicru
 	}
 	defer func() { _ = tx.Rollback() }()
 	if err := recordRouteDecisionTx(ctx, r, tx, decision, state); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *Repository) LoadSelectionState(ctx context.Context, profileID string, since time.Time) (selection.StrategyState, error) {
+	state := selection.StrategyState{LastCandidatePos: -1, UsageCounts: make(map[string]int64)}
+	err := r.ro.QueryRowContext(ctx, r.ro.Rebind(`
+		SELECT revision, last_candidate_id, last_candidate_position
+		FROM dynamic_profile_selection_state WHERE profile_id = ?
+	`), profileID).Scan(&state.Revision, &state.LastCandidateID, &state.LastCandidatePos)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return selection.StrategyState{}, err
+	}
+	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(`
+		SELECT candidate_id, COUNT(*) FROM dynamic_profile_selection_usage
+		WHERE profile_id = ? AND selected_at >= ? GROUP BY candidate_id
+	`), profileID, since)
+	if err != nil {
+		return selection.StrategyState{}, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var candidateID string
+		var count int64
+		if err := rows.Scan(&candidateID, &count); err != nil {
+			return selection.StrategyState{}, err
+		}
+		state.UsageCounts[candidateID] = count
+	}
+	return state, rows.Err()
+}
+
+// DeleteDynamicProfileSelectionState removes the durable strategy state for a
+// retired dynamic profile. Settings profiles are soft-deleted in a separate
+// repository, so their lifecycle calls this method explicitly.
+func (r *Repository) DeleteDynamicProfileSelectionState(ctx context.Context, profileID string) error {
+	tx, err := r.db.BeginTxx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
+		DELETE FROM dynamic_profile_selection_usage WHERE profile_id = ?
+	`), profileID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
+		DELETE FROM dynamic_profile_selection_state WHERE profile_id = ?
+	`), profileID); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -336,6 +400,15 @@ func recordRouteDecisionTx(
 	decision dynamicruntime.RouteDecision,
 	state dynamicruntime.RouteState,
 ) error {
+	if decision.SelectionProfileID == "" {
+		decision.SelectionProfileID = decision.LogicalProfileID
+	}
+	if decision.SelectionStrategy == "" {
+		decision.SelectionStrategy = selection.StrategyLegacyRanked
+	}
+	state.SelectionProfileID = decision.SelectionProfileID
+	state.SelectionStrategy = decision.SelectionStrategy
+	state.SelectionReason = decision.Reason
 	expectedGeneration := state.Generation - 1
 	var result sql.Result
 	var err error
@@ -343,19 +416,23 @@ func recordRouteDecisionTx(
 		result, err = tx.ExecContext(ctx, r.db.Rebind(`
 			INSERT INTO dynamic_route_states (
 				session_id, logical_profile_id, execution_profile_id,
+				selection_profile_id, selection_strategy, selection_reason,
 				route_generation, profile_version, state, continuation_json, policy_state_json, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			ON CONFLICT(session_id) DO NOTHING
 		`), state.SessionID, state.LogicalProfileID, state.ExecutionProfileID,
+			state.SelectionProfileID, state.SelectionStrategy, state.SelectionReason,
 			state.Generation, state.ProfileVersion, state.Status, state.ContinuationJSON, state.PolicyStateJSON, state.UpdatedAt)
 	} else {
 		result, err = tx.ExecContext(ctx, r.db.Rebind(`
 			UPDATE dynamic_route_states
 			SET logical_profile_id = ?, execution_profile_id = ?,
+				selection_profile_id = ?, selection_strategy = ?, selection_reason = ?,
 				route_generation = ?, profile_version = ?, state = ?, continuation_json = ?, policy_state_json = ?, updated_at = ?
 			WHERE session_id = ? AND route_generation = ?
-		`), state.LogicalProfileID, state.ExecutionProfileID, state.Generation,
-			state.ProfileVersion, state.Status, state.ContinuationJSON, state.PolicyStateJSON, state.UpdatedAt, state.SessionID,
+		`), state.LogicalProfileID, state.ExecutionProfileID,
+			state.SelectionProfileID, state.SelectionStrategy, state.SelectionReason,
+			state.Generation, state.ProfileVersion, state.Status, state.ContinuationJSON, state.PolicyStateJSON, state.UpdatedAt, state.SessionID,
 			expectedGeneration)
 	}
 	if err != nil {
@@ -368,18 +445,81 @@ func recordRouteDecisionTx(
 	if rows != 1 {
 		return dynamicruntime.ErrStaleGeneration
 	}
+	if err := recordSelectionStateTx(ctx, r, tx, decision, state); err != nil {
+		return err
+	}
 	createdAt := decisionReasonTime(decision, state)
 	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
 		INSERT INTO dynamic_route_attempts (
 			id, session_id, logical_profile_id, execution_profile_id,
-			route_generation, profile_version, reason, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			route_generation, profile_version, reason, selection_profile_id, selection_strategy, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`), uuid.New().String(), decision.SessionID, decision.LogicalProfileID,
 		decision.ExecutionProfileID, decision.Generation, decision.ProfileVersion,
-		decision.Reason, createdAt); err != nil {
+		decision.Reason, decision.SelectionProfileID, decision.SelectionStrategy, createdAt); err != nil {
 		return err
 	}
 	return nil
+}
+
+func recordSelectionStateTx(
+	ctx context.Context,
+	r *Repository,
+	tx *sqlx.Tx,
+	decision dynamicruntime.RouteDecision,
+	state dynamicruntime.RouteState,
+) error {
+	if decision.SelectionStrategy != selection.StrategyRoundRobin && decision.SelectionStrategy != selection.StrategyWeighted {
+		return nil
+	}
+	if decision.SelectionProfileID == "" || decision.SelectionRevision < 0 || decision.ExecutionProfileID == "" {
+		return errors.New("dynamic selection claim is missing identity")
+	}
+	nextRevision := decision.SelectionRevision + 1
+	var (
+		result sql.Result
+		err    error
+	)
+	if decision.SelectionRevision == 0 {
+		result, err = tx.ExecContext(ctx, r.db.Rebind(`
+			INSERT INTO dynamic_profile_selection_state
+				(profile_id, revision, last_candidate_id, last_candidate_position)
+			VALUES (?, ?, ?, ?) ON CONFLICT(profile_id) DO NOTHING
+		`), decision.SelectionProfileID, nextRevision, decision.ExecutionProfileID, decision.SelectionPosition)
+	} else {
+		result, err = tx.ExecContext(ctx, r.db.Rebind(`
+			UPDATE dynamic_profile_selection_state
+			SET revision = ?, last_candidate_id = ?, last_candidate_position = ?
+			WHERE profile_id = ? AND revision = ?
+		`), nextRevision, decision.ExecutionProfileID, decision.SelectionPosition,
+			decision.SelectionProfileID, decision.SelectionRevision)
+	}
+	if err != nil {
+		return err
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows != 1 {
+		return dynamicruntime.ErrStaleSelectionState
+	}
+	if decision.SelectionStrategy != selection.StrategyWeighted {
+		return nil
+	}
+	selectedAt := decisionReasonTime(decision, state)
+	cutoff := selectedAt.Add(-24 * time.Hour)
+	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
+		DELETE FROM dynamic_profile_selection_usage
+		WHERE id IN (SELECT id FROM dynamic_profile_selection_usage WHERE selected_at < ? ORDER BY selected_at LIMIT 1000)
+	`), cutoff); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, r.db.Rebind(`
+		INSERT INTO dynamic_profile_selection_usage (id, profile_id, candidate_id, selected_at)
+		VALUES (?, ?, ?, ?)
+	`), uuid.New().String(), decision.SelectionProfileID, decision.ExecutionProfileID, selectedAt)
+	return err
 }
 
 func decisionReasonTime(_ dynamicruntime.RouteDecision, state dynamicruntime.RouteState) time.Time {
@@ -397,14 +537,22 @@ func (r *Repository) AppendRouteAttempt(ctx context.Context, attempt dynamicrunt
 	if createdAt.IsZero() {
 		createdAt = time.Now().UTC()
 	}
+	selectionProfileID := attempt.SelectionProfileID
+	if selectionProfileID == "" {
+		selectionProfileID = attempt.LogicalProfileID
+	}
+	selectionStrategy := attempt.SelectionStrategy
+	if selectionStrategy == "" {
+		selectionStrategy = selection.StrategyLegacyRanked
+	}
 	_, err := r.db.ExecContext(ctx, r.db.Rebind(`
 		INSERT INTO dynamic_route_attempts (
 			id, session_id, logical_profile_id, execution_profile_id,
-			route_generation, profile_version, reason, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			route_generation, profile_version, reason, selection_profile_id, selection_strategy, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`), uuid.New().String(), attempt.SessionID, attempt.LogicalProfileID,
 		attempt.ExecutionProfileID, attempt.Generation, attempt.ProfileVersion,
-		attempt.Reason, createdAt)
+		attempt.Reason, selectionProfileID, selectionStrategy, createdAt)
 	return err
 }
 
@@ -415,10 +563,12 @@ func (r *Repository) LoadRouteState(ctx context.Context, sessionID string) (*dyn
 	state := &dynamicruntime.RouteState{}
 	err := r.ro.QueryRowContext(ctx, r.ro.Rebind(`
 		SELECT session_id, logical_profile_id, execution_profile_id,
-		route_generation, profile_version, state, continuation_json, policy_state_json, updated_at
+			selection_profile_id, selection_strategy, selection_reason,
+			route_generation, profile_version, state, continuation_json, policy_state_json, updated_at
 		FROM dynamic_route_states WHERE session_id = ?
 	`), sessionID).Scan(
 		&state.SessionID, &state.LogicalProfileID, &state.ExecutionProfileID,
+		&state.SelectionProfileID, &state.SelectionStrategy, &state.SelectionReason,
 		&state.Generation, &state.ProfileVersion, &state.Status, &state.ContinuationJSON, &state.PolicyStateJSON, &state.UpdatedAt,
 	)
 	if err != nil {
@@ -437,6 +587,7 @@ func (r *Repository) LoadRouteState(ctx context.Context, sessionID string) (*dyn
 func (r *Repository) ListPendingRouteStates(ctx context.Context) ([]dynamicruntime.RouteState, error) {
 	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(`
 		SELECT session_id, logical_profile_id, execution_profile_id,
+			selection_profile_id, selection_strategy, selection_reason,
 			route_generation, profile_version, state, continuation_json, policy_state_json, updated_at
 		FROM dynamic_route_states
 		WHERE state IN (?, ?) ORDER BY updated_at ASC
@@ -450,6 +601,7 @@ func (r *Repository) ListPendingRouteStates(ctx context.Context) ([]dynamicrunti
 		var state dynamicruntime.RouteState
 		if err := rows.Scan(
 			&state.SessionID, &state.LogicalProfileID, &state.ExecutionProfileID,
+			&state.SelectionProfileID, &state.SelectionStrategy, &state.SelectionReason,
 			&state.Generation, &state.ProfileVersion, &state.Status,
 			&state.ContinuationJSON, &state.PolicyStateJSON, &state.UpdatedAt,
 		); err != nil {
@@ -471,6 +623,7 @@ func (r *Repository) ListPendingRouteStates(ctx context.Context) ([]dynamicrunti
 func (r *Repository) ListStartingRouteStates(ctx context.Context) ([]dynamicruntime.RouteState, error) {
 	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(`
 		SELECT session_id, logical_profile_id, execution_profile_id,
+			selection_profile_id, selection_strategy, selection_reason,
 			route_generation, profile_version, state, continuation_json, policy_state_json, updated_at
 		FROM dynamic_route_states
 		WHERE state = ? ORDER BY updated_at ASC
@@ -484,6 +637,7 @@ func (r *Repository) ListStartingRouteStates(ctx context.Context) ([]dynamicrunt
 		var state dynamicruntime.RouteState
 		if err := rows.Scan(
 			&state.SessionID, &state.LogicalProfileID, &state.ExecutionProfileID,
+			&state.SelectionProfileID, &state.SelectionStrategy, &state.SelectionReason,
 			&state.Generation, &state.ProfileVersion, &state.Status,
 			&state.ContinuationJSON, &state.PolicyStateJSON, &state.UpdatedAt,
 		); err != nil {
@@ -614,7 +768,7 @@ func (r *Repository) ListRouteAttempts(ctx context.Context, sessionID string) ([
 	}
 	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(`
 		SELECT session_id, logical_profile_id, execution_profile_id,
-			route_generation, profile_version, reason, created_at
+			route_generation, profile_version, reason, selection_profile_id, selection_strategy, created_at
 		FROM dynamic_route_attempts
 		WHERE session_id = ? ORDER BY route_generation ASC
 	`), sessionID)
@@ -627,7 +781,7 @@ func (r *Repository) ListRouteAttempts(ctx context.Context, sessionID string) ([
 		var attempt dynamicruntime.RouteAttempt
 		if err := rows.Scan(&attempt.SessionID, &attempt.LogicalProfileID,
 			&attempt.ExecutionProfileID, &attempt.Generation, &attempt.ProfileVersion,
-			&attempt.Reason, &attempt.CreatedAt); err != nil {
+			&attempt.Reason, &attempt.SelectionProfileID, &attempt.SelectionStrategy, &attempt.CreatedAt); err != nil {
 			return nil, err
 		}
 		attempts = append(attempts, attempt)

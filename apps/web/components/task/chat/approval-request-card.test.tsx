@@ -79,3 +79,109 @@ describe("ApprovalRequestCard", () => {
     expect(onDecision).toHaveBeenNthCalledWith(3, "revise");
   });
 });
+
+describe("ApprovalRequestCard criteria change", () => {
+  it("shows a full-removal proposal and requires a reason to approve or reject", () => {
+    renderCard({
+      approval: {
+        subject: "task_completion_criteria_change",
+        title: "Replace completion criteria",
+        criteria_change: {
+          expected_revision: 3,
+          plan_revision_id: "plan-r3",
+          plan_write_version: "write-r3",
+          old_criteria: [
+            {
+              id: "I3",
+              description: "Old work",
+              evidence_subject: { kind: "plan_increment", id: "I3" },
+            },
+          ],
+          proposed_criteria: [],
+          full_removal: true,
+          rationale: "The approved plan removes this increment.",
+        },
+      },
+    });
+    expect(screen.getByRole("alert").textContent).toContain("removes every completion criterion");
+    const approve = screen.getByText("Approve").closest("button") as HTMLButtonElement;
+    const reject = screen.getByText("Reject").closest("button") as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+    expect(reject.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Enter a reason for this decision."), {
+      target: { value: "Approved plan is authoritative." },
+    });
+    expect(approve.disabled).toBe(false);
+    expect(reject.disabled).toBe(false);
+  });
+});
+
+describe("ApprovalRequestCard criteria diff", () => {
+  it("announces and distinguishes unchanged, modified, removed, and added criteria", () => {
+    renderCard({
+      approval: {
+        subject: "task_completion_criteria_change",
+        title: "Replace completion criteria",
+        criteria_change: {
+          expected_revision: 3,
+          plan_revision_id: "plan-r3",
+          plan_write_version: "write-r3",
+          old_criteria: [
+            {
+              id: "I1",
+              description: "Keep I1",
+              evidence_subject: { kind: "plan_increment", id: "I1" },
+            },
+            {
+              id: "I2",
+              description: "Old I2",
+              evidence_subject: { kind: "plan_increment", id: "I2" },
+            },
+            {
+              id: "I3",
+              description: "Remove I3",
+              evidence_subject: { kind: "plan_increment", id: "I3" },
+            },
+          ],
+          proposed_criteria: [
+            {
+              id: "I1",
+              description: "Keep I1",
+              evidence_subject: { kind: "plan_increment", id: "I1" },
+            },
+            {
+              id: "I2",
+              description: "Old I2",
+              evidence_subject: { kind: "plan_increment", id: "I2-revised" },
+            },
+            {
+              id: "I4",
+              description: "Add I4",
+              evidence_subject: { kind: "plan_increment", id: "I4" },
+            },
+          ],
+          rationale: "The approved plan changes the remaining scope.",
+        },
+      },
+    });
+    expect(
+      screen.getByRole("region", { name: "Proposed completion criteria change (gate revision 3)" }),
+    ).toBeTruthy();
+    expect(screen.getByText("I1: Unchanged")).toBeTruthy();
+    expect(screen.getByText("I2: Modified")).toBeTruthy();
+    expect(screen.getByText("I3: Removed")).toBeTruthy();
+    expect(screen.getByText("I4: Added")).toBeTruthy();
+    expect(screen.getByText("Existing evidence will be kept.")).toBeTruthy();
+    expect(
+      screen.getByText("Existing evidence will be cleared. This criterion must be verified again."),
+    ).toBeTruthy();
+    expect(screen.getByText("Evidence will be removed with this criterion.")).toBeTruthy();
+    expect(
+      screen.getByText("No evidence exists yet. The new criterion must be verified."),
+    ).toBeTruthy();
+    expect(screen.getByText("Current evidence subject: plan_increment: I2")).toBeTruthy();
+    expect(screen.getByText("Proposed evidence subject: plan_increment: I2-revised")).toBeTruthy();
+    expect(screen.getByText("The approved plan changes the remaining scope.")).toBeTruthy();
+    expect(screen.getByLabelText("Enter a reason for this decision.")).toBeTruthy();
+  });
+});

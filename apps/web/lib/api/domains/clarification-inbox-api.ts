@@ -7,14 +7,20 @@ import type {
 
 const BASE = "/api/v1/clarification-inbox";
 
+// The server caps one inbox page at 200 bundles. The Needs-you tab triages
+// client-side over that single page, so it asks for the maximum and shows a
+// truncation notice when the server reports more (design-03).
+export const CLARIFICATION_INBOX_PAGE_LIMIT = 200;
+
 // One canonical parameter set (design-02#Control-flow): every caller passes
-// only workspaceId. No cursor -- v1 never forward-pages.
+// only workspaceId and the shared page limit. No cursor -- v1 never
+// forward-pages.
 export function listClarificationInbox(
   workspaceId: string,
   options?: ApiRequestOptions,
 ): Promise<ClarificationInboxPage> {
   return fetchJson<ClarificationInboxPage>(
-    `${BASE}?workspace_id=${encodeURIComponent(workspaceId)}`,
+    `${BASE}?workspace_id=${encodeURIComponent(workspaceId)}&limit=${CLARIFICATION_INBOX_PAGE_LIMIT}`,
     options,
   );
 }

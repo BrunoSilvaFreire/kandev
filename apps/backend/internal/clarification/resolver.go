@@ -12,6 +12,7 @@ import (
 	"github.com/kandev/kandev/internal/events"
 	"github.com/kandev/kandev/internal/events/bus"
 	taskmodels "github.com/kandev/kandev/internal/task/models"
+	"github.com/kandev/kandev/internal/task/repository/repoerrors"
 	"go.uber.org/zap"
 )
 
@@ -100,6 +101,10 @@ type Resolver struct {
 	// continuation-recovery bundles. Nil is safe: such a bundle then fails
 	// closed and restores its claim so the user can retry.
 	continuationRecovery ContinuationRecoveryHandler
+	// sessionResume applies approve/reject decisions for cross-task resume
+	// approval bundles. Nil is safe: such a bundle then fails closed and
+	// restores its claim so the user can retry.
+	sessionResume SessionResumeHandler
 }
 
 // NewResolver creates a Resolver.
@@ -139,6 +144,13 @@ func (r *Resolver) SetApprovalSupport(reader ApprovalSubjectReader, consumer App
 // still resolves but fails closed (the claim is restored for a retry).
 func (r *Resolver) SetContinuationRecoverySupport(handler ContinuationRecoveryHandler) {
 	r.continuationRecovery = handler
+}
+
+// SetSessionResumeSupport injects the handler that applies a cross-task resume
+// approval decision. It is optional; when unset a resume bundle fails closed
+// (the claim is restored for a retry).
+func (r *Resolver) SetSessionResumeSupport(handler SessionResumeHandler) {
+	r.sessionResume = handler
 }
 
 // AuthorizeBundleAccess resolves a bundle's identity (M5) and authorizes the
@@ -249,6 +261,34 @@ func (r *Resolver) ResolveBundle(ctx context.Context, pendingID string, outcome 
 	}
 	r.logResponsePhase(pendingID, clarificationResponsePhaseIdentity, identityStarted, "success")
 
+	// A cross-task resume approval is terminal once its bounded lifetime has
+	// passed. Expiry is handled before validation/claim so it is a normal typed
+	// outcome, never an internal failure or a discarded pending request.
+	if meta := sessionResumeMetaFromMessages(msgs); meta != nil && SessionResumeExpired(meta, r.now()) {
+		if r.sessionResume != nil {
+			handlerCtx, cancel := context.WithTimeout(
+				context.WithoutCancel(ctx), sessionResumeHandlerTimeout)
+			if expireErr := r.sessionResume.ExpireSessionResumeApproval(handlerCtx, meta.CallerTaskID, meta.ApprovalID); expireErr != nil {
+				r.logger.Warn("failed to record expired session resume approval",
+					zap.String("pending_id", pendingID), zap.Error(expireErr))
+			}
+			cancel()
+		}
+		if updateErr := r.messages.UpdateClarificationMessage(
+			ctx, sessionID, pendingID, SessionResumeQuestionID, string(StatusExpired), nil,
+		); updateErr != nil {
+			r.logger.Warn("failed to mark session resume approval bundle expired",
+				zap.String("pending_id", pendingID), zap.Error(updateErr))
+		}
+		response := &Response{
+			PendingID: pendingID, Rejected: true, RejectReason: "expired", RespondedAt: r.now(),
+		}
+		return &Resolution{
+			PendingID: pendingID, SessionID: sessionID, TaskID: taskID,
+			Status: string(StatusExpired), Response: response,
+		}, true, nil
+	}
+
 	validationStarted := time.Now()
 	questions := bundleQuestions(msgs)
 	if err := validateOutcome(questions, outcome); err != nil {
@@ -269,6 +309,14 @@ func (r *Resolver) ResolveBundle(ctx context.Context, pendingID string, outcome 
 		return nil, false, err
 	}
 	if err := validateContinuationRecoveryBundle(questions, continuationRecoveryMetaFromMessages(msgs)); err != nil {
+		if timeoutErr := classifyPreClaimError(ctx, preClaimCtx, clarificationResponsePhaseValidation, err); IsPreClaimTimeoutError(timeoutErr) {
+			r.logResponsePhase(pendingID, clarificationResponsePhaseValidation, validationStarted, responsePhaseOutcome(timeoutErr))
+			return nil, false, timeoutErr
+		}
+		r.logResponsePhase(pendingID, clarificationResponsePhaseValidation, validationStarted, "invalid")
+		return nil, false, err
+	}
+	if err := validateSessionResumeBundle(questions, sessionResumeMetaFromMessages(msgs)); err != nil {
 		if timeoutErr := classifyPreClaimError(ctx, preClaimCtx, clarificationResponsePhaseValidation, err); IsPreClaimTimeoutError(timeoutErr) {
 			r.logResponsePhase(pendingID, clarificationResponsePhaseValidation, validationStarted, responsePhaseOutcome(timeoutErr))
 			return nil, false, timeoutErr
@@ -333,6 +381,10 @@ func (r *Resolver) claimAndDeliver(
 		responsesFromAnswers(response.Answers, approval),
 	)
 	if claimErr != nil {
+		if approval != nil && approval.Subject == ApprovalSubjectTaskCompletionCriteriaChange &&
+			(errors.Is(claimErr, repoerrors.ErrTaskCompletionCriteriaConflict) || errors.Is(claimErr, repoerrors.ErrTaskCompletionGateBlocked)) {
+			return nil, false, ErrCriteriaChangeApprovalStale
+		}
 		responseErr := fmt.Errorf("failed to update clarification state: %w", claimErr)
 		if isClarificationPreClaimContext(ctx) {
 			classifiedErr := classifyPreClaimError(
@@ -520,6 +572,7 @@ func decodeApprovalOutcome(raw any) *ApprovalOutcome {
 		return &v
 	case map[string]any:
 		out := &ApprovalOutcome{}
+		out.Subject, _ = v["subject"].(string)
 		out.Decision, _ = v["decision"].(string)
 		out.Feedback, _ = v["feedback"].(string)
 		out.PlanComments, _ = v["plan_comments"].(string)
@@ -685,6 +738,9 @@ func (r *Resolver) deliverDetachedClarificationResponse(
 	// applied by the orchestrator, never delivered to the agent as text. It is
 	// checked before the rejection no-op so a dismissed recovery question still
 	// gives the paused entry a way forward.
+	if meta := sessionResumeMetaFromMessages(claim.messages); meta != nil {
+		return r.deliverSessionResume(ctx, pendingID, claim, meta, response)
+	}
 	if meta := continuationRecoveryMetaFromMessages(claim.messages); meta != nil {
 		return r.deliverContinuationRecovery(ctx, pendingID, claim, meta, response)
 	}
@@ -798,6 +854,66 @@ func (r *Resolver) deliverContinuationRecovery(
 	}
 	r.publishClarificationBundleUpdates(ctx, pendingID, finalized)
 	r.logger.Info("continuation recovery resolved",
+		zap.String("pending_id", pendingID), zap.String("decision", decision))
+	return nil
+}
+
+// deliverSessionResume forwards an approve/reject decision to the orchestrator
+// handler that owns the durable cross-task resume request. The bundle has no
+// live agent waiter: the handler records the terminal outcome and notifies the
+// requester; on success the bundle is finalized without any agent delivery.
+func (r *Resolver) deliverSessionResume(
+	ctx context.Context,
+	pendingID string,
+	claim *clarificationResponseClaim,
+	meta *SessionResumeMeta,
+	response *Response,
+) error {
+	decision := SessionResumeDecisionReject
+	if !response.Rejected {
+		var err error
+		decision, err = sessionResumeDecision(Outcome{
+			Answers:      response.Answers,
+			Rejected:     response.Rejected,
+			RejectReason: response.RejectReason,
+		})
+		if err != nil {
+			restored := r.restoreFailedClarificationClaim(ctx, pendingID, claim.terminalStatus, claim.messages)
+			r.logger.Error("invalid session resume approval decision",
+				zap.String("pending_id", pendingID), zap.Error(err))
+			if restored {
+				return err
+			}
+			return errors.New("invalid session resume approval decision and pending state could not be restored")
+		}
+	}
+	if r.sessionResume == nil {
+		restored := r.restoreFailedClarificationClaim(ctx, pendingID, claim.terminalStatus, claim.messages)
+		r.logger.Error("session resume approval handler unavailable",
+			zap.String("pending_id", pendingID))
+		if restored {
+			return errors.New("session resume approval handler unavailable")
+		}
+		return errors.New("session resume approval handler unavailable and pending state could not be restored")
+	}
+	handlerCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx), sessionResumeHandlerTimeout)
+	defer cancel()
+	if err := r.sessionResume.ResolveSessionResumeApproval(handlerCtx, meta.CallerTaskID, meta.ApprovalID, decision); err != nil {
+		restored := r.restoreFailedClarificationClaim(ctx, pendingID, claim.terminalStatus, claim.messages)
+		r.logger.Error("failed to resolve session resume approval",
+			zap.String("pending_id", pendingID), zap.Error(err))
+		if restored {
+			return errors.New("failed to resolve session resume approval; response can be retried")
+		}
+		return errors.New("failed to resolve session resume approval and recover pending state")
+	}
+	finalized, ok := r.finalizeClarificationResponseDelivery(ctx, pendingID, claim)
+	if !ok {
+		return errors.New("session resume approval was recorded, but delivery state could not be finalized")
+	}
+	r.publishClarificationBundleUpdates(ctx, pendingID, finalized)
+	r.logger.Info("session resume approval resolved",
 		zap.String("pending_id", pendingID), zap.String("decision", decision))
 	return nil
 }

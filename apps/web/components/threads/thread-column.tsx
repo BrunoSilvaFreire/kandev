@@ -17,6 +17,7 @@ import { useTranslation } from "react-i18next";
 import { useTaskSessions } from "@/hooks/use-task-sessions";
 import { selectThreadSessionId } from "@/lib/threads/thread-session-selection";
 import { resolveThreadColumnStatus, type ThreadStatus } from "@/lib/threads/thread-session-status";
+import { taskAuxClickProps } from "@/lib/routing/task-aux-click";
 import { ThreadConversation } from "./thread-conversation";
 import { ComposerDisclosureContext } from "@/components/task/chat/composer-disclosure";
 import { useComposerDisclosure } from "@/components/task/chat/use-composer-disclosure";
@@ -262,7 +263,12 @@ function ThreadColumnHeader({
     );
   }
   return (
-    <header className="flex flex-col gap-1 border-b px-3 py-2" onContextMenu={onContextMenu}>
+    <header
+      className="flex flex-col gap-1 border-b px-3 py-2"
+      data-testid={`thread-header-${thread.taskId}`}
+      onContextMenu={onContextMenu}
+      {...taskAuxClickProps(thread.taskId)}
+    >
       <div className="flex items-start gap-2">
         <ThreadSessionStatusIcon
           status={status}
@@ -279,6 +285,7 @@ function ThreadColumnHeader({
             className="h-7 w-7 shrink-0 cursor-pointer [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
             aria-label={t("threads:openTask")}
             onClick={() => onOpenTask(thread.taskId)}
+            {...taskAuxClickProps(thread.taskId)}
           >
             <IconArrowsMaximize className="h-3.5 w-3.5" />
           </Button>

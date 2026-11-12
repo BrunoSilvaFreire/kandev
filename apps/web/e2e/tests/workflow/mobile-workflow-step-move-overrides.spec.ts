@@ -8,6 +8,9 @@ import {
   fillMoveOverrides,
   MOVE_INSTRUCTIONS,
   seedMoveOverrideFixture,
+  selectMoveRecipient,
+  setMoveAutoStart,
+  setMoveHandoff,
   TARGET_STEP_MESSAGE,
   waitForMoveRequest,
 } from "./workflow-step-move-overrides-helpers";
@@ -109,7 +112,7 @@ test("submits mobile move options with an attached keyboard", async ({
   );
   await fillMoveOverrides(testPage);
   const moveRequest = waitForMoveRequest(testPage, fixture.taskId);
-  await testPage.getByTestId("workflow-move-instructions").press("Meta+Enter");
+  await testPage.getByTestId("handoff-instructions").press("Meta+Enter");
 
   expect((await moveRequest).postDataJSON()).toEqual({
     workflow_id: expect.any(String),
@@ -182,4 +185,110 @@ test("opens move options from the mobile task-switcher context menu", async ({
   await testPage.keyboard.press("Escape");
   await expect(taskSheet).toBeHidden();
   await expectMoveInstructionsDelivered(fixture.session);
+});
+
+test("moves to a chosen prior session via session_id on mobile", async ({
+  testPage,
+  apiClient,
+  seedData,
+}) => {
+  const fixture = await seedMoveOverrideFixture(
+    testPage,
+    apiClient,
+    seedData,
+    "Mobile Recipient Move",
+  );
+  const nextStepButton = testPage.getByTestId("proceed-next-step");
+  await expect(nextStepButton).toBeVisible({ timeout: 15_000 });
+  await longPress(testPage, nextStepButton);
+  await expectMoveOptionsDrawer(testPage);
+
+  await selectMoveRecipient(testPage, "Agent");
+  const moveRequest = waitForMoveRequest(testPage, fixture.taskId);
+  await testPage.getByTestId("workflow-move-submit").tap();
+
+  expect((await moveRequest).postDataJSON()).toMatchObject({
+    workflow_step_id: fixture.targetStepId,
+    entry_options: { session_id: fixture.primarySessionId },
+  });
+  await expectTargetStep(apiClient, fixture.taskId, fixture.targetStepId);
+});
+
+test("forces a fresh session via new_session on mobile", async ({
+  testPage,
+  apiClient,
+  seedData,
+}) => {
+  const fixture = await seedMoveOverrideFixture(
+    testPage,
+    apiClient,
+    seedData,
+    "Mobile New Session Move",
+  );
+  const nextStepButton = testPage.getByTestId("proceed-next-step");
+  await expect(nextStepButton).toBeVisible({ timeout: 15_000 });
+  await longPress(testPage, nextStepButton);
+  await expectMoveOptionsDrawer(testPage);
+
+  await selectMoveRecipient(testPage, "New session");
+  const moveRequest = waitForMoveRequest(testPage, fixture.taskId);
+  await testPage.getByTestId("workflow-move-submit").tap();
+
+  expect((await moveRequest).postDataJSON()).toMatchObject({
+    workflow_step_id: fixture.targetStepId,
+    entry_options: { new_session: true },
+  });
+  await expectTargetStep(apiClient, fixture.taskId, fixture.targetStepId);
+});
+
+test("enters without starting the agent when auto-start is off on mobile", async ({
+  testPage,
+  apiClient,
+  seedData,
+}) => {
+  const fixture = await seedMoveOverrideFixture(
+    testPage,
+    apiClient,
+    seedData,
+    "Mobile Auto Start Off",
+  );
+  const nextStepButton = testPage.getByTestId("proceed-next-step");
+  await expect(nextStepButton).toBeVisible({ timeout: 15_000 });
+  await longPress(testPage, nextStepButton);
+  await expectMoveOptionsDrawer(testPage);
+
+  await setMoveAutoStart(testPage, false);
+  const moveRequest = waitForMoveRequest(testPage, fixture.taskId);
+  await testPage.getByTestId("workflow-move-submit").tap();
+
+  expect((await moveRequest).postDataJSON()).toMatchObject({
+    workflow_step_id: fixture.targetStepId,
+    entry_options: { skip_step_prompt: true },
+  });
+});
+
+test("moves with a handoff summary on mobile", async ({ testPage, apiClient, seedData }) => {
+  const fixture = await seedMoveOverrideFixture(
+    testPage,
+    apiClient,
+    seedData,
+    "Mobile Handoff Move",
+  );
+  const nextStepButton = testPage.getByTestId("proceed-next-step");
+  await expect(nextStepButton).toBeVisible({ timeout: 15_000 });
+  await longPress(testPage, nextStepButton);
+  await expectMoveOptionsDrawer(testPage);
+
+  await setMoveHandoff(testPage, true);
+  const moveRequest = waitForMoveRequest(testPage, fixture.taskId);
+  await testPage.getByTestId("workflow-move-submit").tap();
+
+  const body = (await moveRequest).postDataJSON() as {
+    entry_options?: { handoff?: { attached_session_ids?: string[]; discovery?: string } };
+  };
+  expect(body.entry_options?.handoff).toEqual({
+    attached_session_ids: [],
+    discovery: "none",
+  });
+  await expectTargetStep(apiClient, fixture.taskId, fixture.targetStepId);
 });

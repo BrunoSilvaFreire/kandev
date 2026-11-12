@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -32,6 +33,71 @@ func TestLegacyConfirmedModeLifecycle(t *testing.T) {
 
 	t.Run("silent different mode holds the prompt", func(t *testing.T) {
 		runLegacyConfirmedModeStart(t, []string{"default"}, "default", "", false, "ask", 1)
+	})
+
+	t.Run("unadvertised profile mode falls back before the first prompt", func(t *testing.T) {
+		fixture := newLegacyModeLifecycleBridge(t, []string{"default"}, "")
+		fixture.provider.advertisedModes = []string{"default"}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		mgr := newTestManager(t)
+		mgr.sessionManager.streamManager = nil
+		execution := &AgentExecution{
+			ID: "exec-best-effort-mode", TaskID: "task-best-effort-mode", SessionID: "session-best-effort-mode",
+			AgentID: "auggie", AgentProfileID: "profile-best-effort-mode", AgentCommand: "auggie --model test",
+			WorkspacePath: t.TempDir(), Status: v1.AgentStatusRunning, agentctl: fixture.client,
+			promptDoneCh: make(chan PromptCompletionSignal, 1),
+		}
+		if err := mgr.executionStore.Add(execution); err != nil {
+			t.Fatalf("add execution: %v", err)
+		}
+		promptDispatched := make(chan struct{}, 1)
+		execution.setInitialPromptDispatchCallbacks(nil, func() {
+			promptDispatched <- struct{}{}
+			execution.promptDoneCh <- PromptCompletionSignal{StopReason: "test-complete"}
+		}, nil)
+		agentConfig := &testAgent{id: "auggie", enabled: true, runtimeConfig: &agents.RuntimeConfig{
+			Cmd: agents.NewCommand("auggie"), Protocol: agent.ProtocolACP,
+			ResourceLimits: agents.ResourceLimits{MemoryMB: 512, CPUCores: 0.5, Timeout: time.Hour},
+		}}
+		if err := mgr.sessionManager.InitializeAndPromptWithLayers(
+			ctx, execution, agentConfig, "continue the task", nil, nil,
+			func(string) error { return nil }, "", "agent-full-access", nil, "", "", nil, StartModelPolicy{},
+		); err != nil {
+			t.Fatalf("best-effort profile mode blocked session start: %v", err)
+		}
+		select {
+		case <-promptDispatched:
+		case <-ctx.Done():
+			t.Fatalf("initial prompt was not admitted: %v", ctx.Err())
+		}
+		if modeCalls, prompts := fixture.providerCounts(); modeCalls != 0 || prompts != 1 {
+			t.Fatalf("provider mode/prompt calls = %d/%d, want 0/1", modeCalls, prompts)
+		}
+	})
+
+	t.Run("explicit exact mode rejects an unadvertised mode before prompt", func(t *testing.T) {
+		fixture := newLegacyModeLifecycleBridge(t, []string{"default"}, "")
+		fixture.provider.advertisedModes = []string{"default"}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := fixture.adapter.Initialize(ctx); err != nil {
+			t.Fatalf("adapter.Initialize: %v", err)
+		}
+		sessionID, err := fixture.adapter.NewSession(ctx, nil)
+		if err != nil {
+			t.Fatalf("adapter.NewSession: %v", err)
+		}
+		execution := &AgentExecution{ID: "exec-exact-mode", TaskID: "task-exact-mode", SessionID: "session-exact-mode", agentctl: fixture.client}
+		manager := &SessionManager{logger: newTestLogger()}
+		err = manager.applyExplicitSessionMode(ctx, execution, sessionID, "agent-full-access", true)
+		var failure *BootstrapFailure
+		if !errors.As(err, &failure) {
+			t.Fatalf("error = %v, want typed bootstrap failure", err)
+		}
+		if failure.PromptNotSent == nil || !*failure.PromptNotSent {
+			t.Fatalf("prompt_not_sent = %v, want true", failure.PromptNotSent)
+		}
 	})
 
 	t.Run("load without its own mode report cannot reuse cached mode", func(t *testing.T) {
@@ -269,6 +335,7 @@ type legacyModeLifecycleACPAgent struct {
 	mu               sync.Mutex
 	newModeReports   []string
 	loadModeReport   string
+	advertisedModes  []string
 	newSessionCount  int
 	modeRequests     []string
 	modeSelections   []string
@@ -299,7 +366,11 @@ func newLegacyModeLifecycleBridge(t *testing.T, newModeReports []string, loadMod
 		requestCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		failed := func(err error) *ws.Message {
-			response, _ := ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, err.Error(), nil)
+			code := ws.ErrorCodeInternalError
+			if errors.Is(err, streams.ErrSessionModeNotAdvertised) {
+				code = ws.ErrorCodeSessionModeNotAdvertised
+			}
+			response, _ := ws.NewError(msg.ID, msg.Action, code, err.Error(), nil)
 			return response
 		}
 		success := func(payload any) *ws.Message {
@@ -424,13 +495,17 @@ func waitLegacyModeFixtureDone(t *testing.T, done <-chan struct{}, name string) 
 	}
 }
 
-func legacyModeLifecycleModeState(current string) *acpsdk.SessionModeState {
+func legacyModeLifecycleModeState(current string, advertised ...string) *acpsdk.SessionModeState {
+	if len(advertised) == 0 {
+		advertised = []string{"default", "ask"}
+	}
+	modes := make([]acpsdk.SessionMode, 0, len(advertised))
+	for _, mode := range advertised {
+		modes = append(modes, acpsdk.SessionMode{Id: acpsdk.SessionModeId(mode), Name: mode})
+	}
 	return &acpsdk.SessionModeState{
-		CurrentModeId: acpsdk.SessionModeId(current),
-		AvailableModes: []acpsdk.SessionMode{
-			{Id: "default", Name: "Default"},
-			{Id: "ask", Name: "Ask"},
-		},
+		CurrentModeId:  acpsdk.SessionModeId(current),
+		AvailableModes: modes,
 	}
 }
 
@@ -452,12 +527,12 @@ func (a *legacyModeLifecycleACPAgent) NewSession(context.Context, acpsdk.NewSess
 	a.mu.Unlock()
 	return acpsdk.NewSessionResponse{
 		SessionId: acpsdk.SessionId(fmt.Sprintf("provider-session-%d", newSessionCount)),
-		Modes:     legacyModeLifecycleModeState(currentMode),
+		Modes:     legacyModeLifecycleModeState(currentMode, a.advertisedModes...),
 	}, nil
 }
 
 func (a *legacyModeLifecycleACPAgent) LoadSession(context.Context, acpsdk.LoadSessionRequest) (acpsdk.LoadSessionResponse, error) {
-	return acpsdk.LoadSessionResponse{Modes: legacyModeLifecycleModeState(a.loadModeReport)}, nil
+	return acpsdk.LoadSessionResponse{Modes: legacyModeLifecycleModeState(a.loadModeReport, a.advertisedModes...)}, nil
 }
 
 func (a *legacyModeLifecycleACPAgent) SetSessionMode(_ context.Context, request acpsdk.SetSessionModeRequest) (acpsdk.SetSessionModeResponse, error) {

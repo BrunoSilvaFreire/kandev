@@ -87,6 +87,9 @@ type Manager struct {
 	// startupRecoveryDelay overrides the managed-runtime retry delay in tests.
 	startupRecoveryDelay func() time.Duration
 
+	// resetAgentContextRequestTimeout overrides the context reset request bound in tests.
+	resetAgentContextRequestTimeout func() time.Duration
+
 	// preparerRegistry maps executor types to environment preparers.
 	preparerRegistry *PreparerRegistry
 

@@ -2320,6 +2320,27 @@ func TestWriteTaskReviewStateSkipsWhenSessionListFails(t *testing.T) {
 		"REVIEW writes must fail closed when sibling session reconciliation fails")
 }
 
+func TestWriteTaskReviewStateKeepsHeartbeatTaskInProgress(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedSession(t, repo, "t1", "s1", "step-heartbeat")
+	session, err := repo.GetTaskSession(ctx, "s1")
+	require.NoError(t, err)
+	session.State = models.TaskSessionStateWaitingForInput
+	require.NoError(t, repo.UpdateTaskSession(ctx, session))
+	tasks := newMockTaskRepo()
+	seedMockTaskState(tasks, "t1", v1.TaskStateInProgress)
+	steps := newMockStepGetter()
+	steps.steps["step-heartbeat"] = &wfmodels.WorkflowStep{
+		ID: "step-heartbeat", Events: wfmodels.StepEvents{OnHeartbeat: []wfmodels.GenericAction{{Type: "queue_run"}}},
+	}
+	svc := createTestService(repo, steps, tasks)
+
+	svc.writeTaskReviewState(ctx, "t1", "s1")
+
+	require.Zero(t, tasks.stateWrites["t1"], "heartbeat task should not be written to REVIEW")
+}
+
 func TestWriteTaskReviewStateSkipsTerminalTaskState(t *testing.T) {
 	ctx := context.Background()
 	repo := setupTestRepo(t)

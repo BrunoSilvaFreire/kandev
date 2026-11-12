@@ -26,6 +26,7 @@ function makeProfile(): AgentProfile {
       version: 1,
       preferredTags: ["claude"],
       avoidedTags: ["gemini"],
+      selectionStrategy: "weighted",
       candidates: [],
     },
   } as AgentProfile;
@@ -45,10 +46,61 @@ describe("buildDynamicDraftDocument", () => {
 
 describe("dynamicDraftRevision", () => {
   it("changes when a preference tag changes", () => {
-    const base = dynamicDraftRevision("Review", ["claude"], ["gemini"], [], true);
-    expect(dynamicDraftRevision("Review", ["codex"], ["gemini"], [], true)).not.toBe(base);
-    expect(dynamicDraftRevision("Review", ["claude"], [], [], true)).not.toBe(base);
-    expect(dynamicDraftRevision("Review", ["claude"], ["gemini"], [], true)).toBe(base);
+    const base = dynamicDraftRevision({
+      name: "Review",
+      preferredTags: ["claude"],
+      avoidedTags: ["gemini"],
+      candidates: [],
+      enabled: true,
+    });
+    expect(
+      dynamicDraftRevision({
+        name: "Review",
+        preferredTags: ["codex"],
+        avoidedTags: ["gemini"],
+        candidates: [],
+        enabled: true,
+      }),
+    ).not.toBe(base);
+    expect(
+      dynamicDraftRevision({
+        name: "Review",
+        preferredTags: ["claude"],
+        avoidedTags: [],
+        candidates: [],
+        enabled: true,
+      }),
+    ).not.toBe(base);
+    expect(
+      dynamicDraftRevision({
+        name: "Review",
+        preferredTags: ["claude"],
+        avoidedTags: ["gemini"],
+        candidates: [],
+        enabled: true,
+      }),
+    ).toBe(base);
+  });
+
+  it("changes when selection strategy changes", () => {
+    const base = dynamicDraftRevision({
+      name: "Review",
+      preferredTags: [],
+      avoidedTags: [],
+      candidates: [],
+      enabled: true,
+      selectionStrategy: "ordered",
+    });
+    expect(
+      dynamicDraftRevision({
+        name: "Review",
+        preferredTags: [],
+        avoidedTags: [],
+        candidates: [],
+        enabled: true,
+        selectionStrategy: "weighted",
+      }),
+    ).not.toBe(base);
   });
 });
 
@@ -86,5 +138,22 @@ describe("useDynamicAgentProfileEditorDraft preferences", () => {
     expect(result.current.avoidedTags).toEqual(["codex"]);
     act(() => result.current.reset());
     expect(result.current.avoidedTags).toEqual(["gemini"]);
+  });
+
+  it("keeps an omitted strategy omitted until the user selects one", () => {
+    const profile = makeProfile();
+    if (profile.dynamic) delete profile.dynamic.selectionStrategy;
+    const onDraftChange = vi.fn();
+    const { result } = renderHook(() =>
+      useDynamicAgentProfileEditorDraft({ profile, onDraftChange }),
+    );
+    expect(result.current.selectionStrategy).toBeUndefined();
+    act(() => result.current.updateSelectionStrategy("round_robin"));
+    expect(result.current.currentProfile.dynamic?.selectionStrategy).toBe("round_robin");
+    expect(onDraftChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        dynamic: expect.objectContaining({ selectionStrategy: "round_robin" }),
+      }),
+    );
   });
 });

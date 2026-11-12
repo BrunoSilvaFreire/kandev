@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"sync"
 	"time"
 
 	"github.com/kandev/kandev/internal/agent/runtime/routingerr"
 	"github.com/kandev/kandev/internal/agent/runtime/routingpolicy"
+	"github.com/kandev/kandev/internal/agent/selection"
+	"go.uber.org/zap"
 )
 
 type EngineOption func(*Engine)
@@ -50,14 +53,23 @@ func WithPersistence(persistence Persistence) EngineOption {
 	}
 }
 
+func WithDecisionLogger(log *zap.Logger) EngineOption {
+	return func(engine *Engine) {
+		if log != nil {
+			engine.decisionLogger = log
+		}
+	}
+}
+
 type Engine struct {
-	mu          sync.Mutex
-	now         func() time.Time
-	circuits    *CircuitRegistry
-	states      map[string]RouteState
-	persistence Persistence
-	loader      StateLoader
-	probes      map[string]ProbeLease
+	mu             sync.Mutex
+	now            func() time.Time
+	circuits       *CircuitRegistry
+	states         map[string]RouteState
+	persistence    Persistence
+	decisionLogger *zap.Logger
+	loader         StateLoader
+	probes         map[string]ProbeLease
 	// retryClaims identifies retry launches owned by this process. A durable
 	// "retrying" state can survive a restart without its in-memory owner, so
 	// manual recovery may reclaim it only when this map does not contain the
@@ -146,6 +158,24 @@ func (e *Engine) selectContext(
 ) (RouteDecision, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	for attempt := 0; attempt < 16; attempt++ {
+		decision, err := e.selectContextLocked(ctx, sessionID, profile, expectedGeneration, excludeProfileID, preferredProfileID, reason)
+		if !errors.Is(err, ErrStaleSelectionState) {
+			return decision, err
+		}
+	}
+	return RouteDecision{}, ErrStaleSelectionState
+}
+
+func (e *Engine) selectContextLocked(
+	ctx context.Context,
+	sessionID string,
+	profile Profile,
+	expectedGeneration int64,
+	excludeProfileID string,
+	preferredProfileID string,
+	reason string,
+) (RouteDecision, error) {
 	state, exists, err := e.loadStateLocked(ctx, sessionID)
 	if err != nil {
 		return RouteDecision{}, err
@@ -159,7 +189,65 @@ func (e *Engine) selectContext(
 	}
 	generation := currentGeneration + 1
 	now := e.now()
-	for _, candidate := range profile.Candidates {
+	effectiveStrategy := profile.Strategy
+	if effectiveStrategy == "" {
+		effectiveStrategy = selection.StrategyLegacyRanked
+	}
+	orderedCandidates := profile.Candidates
+	selectionState := selection.StrategyState{Revision: 0, LastCandidatePos: -1}
+	selectionProfileID := profile.SelectionProfileID
+	if selectionProfileID == "" {
+		selectionProfileID = profile.ID
+	}
+	if profile.Strategy != "" && profile.Strategy != selection.StrategyLegacyRanked {
+		if profile.Strategy == selection.StrategyRoundRobin || profile.Strategy == selection.StrategyWeighted {
+			reader, ok := e.persistence.(SelectionStateReader)
+			if !ok {
+				return RouteDecision{}, errors.New("dynamic selection persistence is unavailable")
+			}
+			selectionState, err = reader.LoadSelectionState(ctx, selectionProfileID, now.Add(-24*time.Hour))
+			if err != nil {
+				return RouteDecision{}, fmt.Errorf("load dynamic selection state: %w", err)
+			}
+		}
+		eligible := make([]selection.StrategyCandidate, 0, len(profile.Candidates))
+		preferredUnavailable := false
+		for _, candidate := range profile.Candidates {
+			if !candidate.Enabled {
+				if selection.Matches(candidate.Tags, profile.Preferences.PreferredTags) {
+					preferredUnavailable = true
+				}
+				continue
+			}
+			eligible = append(eligible, selection.StrategyCandidate{
+				ProfileID: candidate.ID, Position: candidate.Position, BaseWeight: candidate.BaseWeight,
+				Tags: candidate.Tags, QuotaState: candidate.QuotaState, Remaining: candidate.Remaining,
+			})
+		}
+		resolved := selection.ResolveStrategy(selection.StrategyInput{
+			Strategy: profile.Strategy, Candidates: eligible, Preferences: profile.Preferences,
+			PreferredUnavailable: preferredUnavailable, State: selectionState, Rand: rand.Float64,
+		})
+		byID := make(map[string]Candidate, len(profile.Candidates))
+		for _, candidate := range profile.Candidates {
+			byID[candidate.ID] = candidate
+		}
+		orderedCandidates = make([]Candidate, 0, len(profile.Candidates))
+		for _, item := range resolved {
+			candidate, ok := byID[item.ProfileID]
+			if !ok {
+				continue
+			}
+			candidate.Reason = item.Reason
+			orderedCandidates = append(orderedCandidates, candidate)
+		}
+		for _, candidate := range profile.Candidates {
+			if !candidate.Enabled {
+				orderedCandidates = append(orderedCandidates, candidate)
+			}
+		}
+	}
+	for _, candidate := range orderedCandidates {
 		if !e.candidateSelectable(candidate, sessionID, generation, excludeProfileID, preferredProfileID, now) {
 			continue
 		}
@@ -171,11 +259,21 @@ func (e *Engine) selectContext(
 			ProfileVersion:     profile.Version,
 			Reason:             selectionReason(candidate, reason),
 			Status:             routeStatusStarting,
+			SelectionProfileID: selectionProfileID,
+			SelectionStrategy:  effectiveStrategy,
+			CandidateCount:     len(profile.Candidates),
+		}
+		if profile.Strategy == selection.StrategyRoundRobin || profile.Strategy == selection.StrategyWeighted {
+			decision.SelectionRevision = selectionState.Revision
+			decision.SelectionPosition = candidate.Position
 		}
 		nextState := RouteState{
 			SessionID:          sessionID,
 			LogicalProfileID:   profile.ID,
 			ExecutionProfileID: candidate.ID,
+			SelectionProfileID: selectionProfileID,
+			SelectionStrategy:  effectiveStrategy,
+			SelectionReason:    decision.Reason,
 			Generation:         generation,
 			ProfileVersion:     profile.Version,
 			Status:             routeStatusStarting,
@@ -187,10 +285,15 @@ func (e *Engine) selectContext(
 			nextState.PolicyStateJSON = carryUnclassifiedStreak(state.PolicyStateJSON, profile.ID, candidate.ID, profile.Version, candidate.Policies.Unclassified)
 		}
 		if err := e.claimAndPersist(ctx, expectedGeneration, decision, nextState); err != nil {
+			if errors.Is(err, ErrStaleSelectionState) {
+				e.discardProbe(decision)
+				return RouteDecision{}, ErrStaleSelectionState
+			}
 			delete(e.states, sessionID)
 			return RouteDecision{}, err
 		}
 		e.states[sessionID] = nextState
+		e.logDecision(decision)
 		return decision, nil
 	}
 	nextState := RouteState{
@@ -209,6 +312,20 @@ func (e *Engine) selectContext(
 	return RouteDecision{}, &NoEligibleCandidateError{
 		SessionID: sessionID, LogicalProfile: profile.ID, Generation: generation,
 	}
+}
+
+func (e *Engine) logDecision(decision RouteDecision) {
+	if e.decisionLogger == nil {
+		return
+	}
+	e.decisionLogger.Info("dynamic route selected",
+		zap.String("logical_profile_id", decision.LogicalProfileID),
+		zap.String("execution_profile_id", decision.ExecutionProfileID),
+		zap.String("selection_profile_id", decision.SelectionProfileID),
+		zap.String("selection_strategy", string(decision.SelectionStrategy)),
+		zap.String("selection_reason", decision.Reason),
+		zap.Int("candidate_count", decision.CandidateCount),
+	)
 }
 
 // selectionReason prefers the candidate's schedule-time reason for a fresh
@@ -301,6 +418,8 @@ func (e *Engine) persist(ctx context.Context, decision RouteDecision, state Rout
 		Generation:         decision.Generation,
 		ProfileVersion:     decision.ProfileVersion,
 		Reason:             decision.Reason,
+		SelectionProfileID: decision.SelectionProfileID,
+		SelectionStrategy:  decision.SelectionStrategy,
 		CreatedAt:          state.UpdatedAt,
 	})
 }
@@ -308,6 +427,11 @@ func (e *Engine) persist(ctx context.Context, decision RouteDecision, state Rout
 func (e *Engine) claimAndPersist(ctx context.Context, expectedGeneration int64, decision RouteDecision, state RouteState) error {
 	if e.persistence == nil {
 		return nil
+	}
+	if decision.SelectionStrategy == selection.StrategyRoundRobin || decision.SelectionStrategy == selection.StrategyWeighted {
+		if _, ok := e.persistence.(DecisionRecorder); !ok {
+			return errors.New("durable dynamic selection requires an atomic route decision recorder")
+		}
 	}
 	if recorder, ok := e.persistence.(DecisionRecorder); ok {
 		return recorder.RecordRouteDecision(ctx, decision, state)
@@ -324,6 +448,7 @@ func (e *Engine) claimAndPersist(ctx context.Context, expectedGeneration int64, 
 			SessionID: decision.SessionID, LogicalProfileID: decision.LogicalProfileID,
 			ExecutionProfileID: decision.ExecutionProfileID, Generation: decision.Generation,
 			ProfileVersion: decision.ProfileVersion, Reason: decision.Reason,
+			SelectionProfileID: decision.SelectionProfileID, SelectionStrategy: decision.SelectionStrategy,
 			CreatedAt: state.UpdatedAt,
 		})
 	}
@@ -1324,6 +1449,20 @@ func (e *Engine) ReleaseProbe(decision RouteDecision, success bool) {
 	e.mu.Unlock()
 	if ok {
 		e.circuits.ReleaseProbe(lease, success, circuitBackoff)
+	}
+}
+
+func (e *Engine) discardProbe(decision RouteDecision) {
+	if e == nil || e.circuits == nil {
+		return
+	}
+	key := probeKey(decision.SessionID, decision.Generation, decision.ExecutionProfileID)
+	lease, ok := e.probes[key]
+	if ok {
+		delete(e.probes, key)
+	}
+	if ok {
+		e.circuits.ReleaseProbe(lease, false, 0)
 	}
 }
 

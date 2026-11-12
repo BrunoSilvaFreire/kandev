@@ -225,6 +225,10 @@ type TaskStopper interface {
 	StopTaskForCoordinator(ctx context.Context, taskID string) (orchestrator.CoordinatorTaskStopResult, error)
 }
 
+type WorkerSessionStopper interface {
+	StopSession(ctx context.Context, sessionID, reason string, force bool) error
+}
+
 // AgentPermissionService is the authorized domain boundary for external
 // permission discovery and one-shot resolution. MCP handlers never reach into
 // agentctl or UI state directly.
@@ -297,6 +301,11 @@ type Handlers struct {
 	walkthroughService     *service.WalkthroughService
 	sessionLauncher        SessionLauncher
 	taskStopper            TaskStopper
+	workerSessionStopper   WorkerSessionStopper
+	sessionHandoffResumer  SessionHandoffResumer
+	sessionResumeApprovals SessionResumeApprovalService
+	profileUsageProvider   ProfileUsageProvider
+	inboxItemStore         InboxItemStore
 	titleBranchRenamer     TaskTitleBranchRenamer
 	stopTaskGetter         func(context.Context, string) (*models.Task, error)
 	messageQueue           MessageQueuer
@@ -412,6 +421,9 @@ func NewHandlers(
 	}
 	if stopper, ok := sessionLauncher.(TaskStopper); ok {
 		h.taskStopper = stopper
+	}
+	if stopper, ok := sessionLauncher.(WorkerSessionStopper); ok {
+		h.workerSessionStopper = stopper
 	}
 	return h
 }
@@ -532,6 +544,8 @@ func (h *Handlers) registerTaskModeHandlers(d *guardedMCPDispatcher) {
 	h.registerReviewHandlers(d)
 	h.registerCanvasHandlers(d)
 	h.registerCompletionGateHandlers(d)
+	h.registerTaskHealthHandlers(d)
+	h.registerInboxItemHandlers(d)
 }
 
 func (h *Handlers) registerTaskReadHandlers(d *guardedMCPDispatcher) {
@@ -544,6 +558,7 @@ func (h *Handlers) registerTaskReadHandlers(d *guardedMCPDispatcher) {
 	d.RegisterFunc(ws.ActionMCPListWorkflowSteps, h.handleListWorkflowSteps)
 	d.RegisterFunc(ws.ActionMCPListRepositories, h.handleListRepositories)
 	d.RegisterFunc(ws.ActionMCPListTasks, h.handleListTasks)
+	d.RegisterFunc(ws.ActionMCPListTaskTransitions, h.handleListTaskTransitions)
 	d.RegisterFunc(ws.ActionMCPGetTaskChangeRequests, h.handleGetTaskChangeRequests)
 	d.RegisterFunc(ws.ActionMCPUpdateTaskChangeRequestAutomation, h.handleUpdateTaskChangeRequestAutomation)
 	d.RegisterFunc(ws.ActionMCPGetTaskPRAutomation, h.handleGetTaskPRAutomation)
@@ -579,6 +594,7 @@ func (h *Handlers) registerTaskMutationHandlers(d *guardedMCPDispatcher) {
 	d.RegisterFunc(ws.ActionMCPStepComplete, h.handleStepComplete)
 	d.RegisterFunc(ws.ActionMCPMessageTask, h.handleMessageTask)
 	d.RegisterFunc(ws.ActionMCPStopTask, h.handleStopTask)
+	d.RegisterFunc(ws.ActionMCPCancelStepWorker, h.handleCancelStepWorker)
 	d.RegisterFunc(ws.ActionMCPSpawnSession, h.handleSpawnSession)
 }
 
@@ -675,6 +691,7 @@ func (h *Handlers) registerAgentHandlers(d *guardedMCPDispatcher) {
 
 func (h *Handlers) registerTaskConfigMutationHandlers(d *guardedMCPDispatcher) {
 	d.RegisterFunc(ws.ActionMCPMoveTask, h.handleMoveTask)
+	d.RegisterFunc(ws.ActionMCPBulkTaskOperation, h.handleBulkTaskOperation)
 	d.RegisterFunc(ws.ActionMCPDeleteTask, h.handleDeleteTask)
 	d.RegisterFunc(ws.ActionMCPArchiveTask, h.handleArchiveTask)
 	d.RegisterFunc(ws.ActionMCPUpdateTaskState, h.handleUpdateTaskState)
@@ -2561,6 +2578,14 @@ func (h *Handlers) handleStepComplete(ctx context.Context, msg *ws.Message) (*ws
 				"Do not move the task solely to bypass this error.",
 			launchStepID, task.WorkflowStepID), stepChangedFailure(launchStepID, task.WorkflowStepID).Details())
 	}
+	coordinatorRequired, coordinatorCheckErr := h.workflowStepRequiresCoordinator(ctx, req.TaskID, task.WorkflowStepID)
+	if coordinatorCheckErr != nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, coordinatorCheckErr.Error(), nil)
+	}
+	if err := h.authorizeWorkflowStepCoordinator(ctx, req.TaskID, task.WorkflowStepID, req.SessionID, coordinatorRequired); err != nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeForbidden, err.Error(),
+			coordinatorConflictFailure(err).Details())
+	}
 
 	boundedHandoff, handoffTruncated := boundStepCompletionSignalField(strings.TrimSpace(req.Handoff))
 	boundedBlockers, blockersTruncated := boundStepCompletionSignalField(strings.TrimSpace(req.Blockers))
@@ -2624,6 +2649,104 @@ func (h *Handlers) handleStepComplete(ctx context.Context, msg *ws.Message) (*ws
 		response["truncation_limit_bytes"] = stepCompletionSignalFieldLimitBytes
 	}
 	return ws.NewResponse(msg.ID, msg.Action, response)
+}
+
+type stepVisitCoordinatorReader interface {
+	GetStepVisitCoordinator(context.Context, string, string) (string, string, error)
+}
+
+type stepVisitCoordinatorClaimer interface {
+	ClaimCurrentStepVisitCoordinator(context.Context, string, string, string) (string, string, error)
+}
+
+func (h *Handlers) workflowStepRequiresCoordinator(ctx context.Context, taskID, stepID string) (bool, error) {
+	reader, hasReader := h.sessionRepo.(stepVisitCoordinatorReader)
+	if hasReader {
+		_, coordinatorID, err := reader.GetStepVisitCoordinator(ctx, taskID, stepID)
+		if err != nil {
+			return false, fmt.Errorf("failed to resolve workflow-step coordinator claim: %w", err)
+		}
+		if coordinatorID != "" {
+			return true, nil
+		}
+	}
+	if h.workflowCtrl == nil {
+		// Focused legacy compositions may lack workflow resolution. Preserve the
+		// guard when a durable coordinator claim is available; otherwise there is
+		// no configured step policy to enforce in this composition.
+		return false, nil
+	}
+	response, err := h.workflowCtrl.GetStep(ctx, stepID)
+	if errors.Is(err, workflowmodels.ErrWorkflowStepNotFound) {
+		// A genuinely absent workflow step retains legacy single-session
+		// signaling. Operational lookup failures must fail closed.
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to resolve workflow-step policy: %w", err)
+	}
+	if response == nil || response.Step == nil {
+		return false, fmt.Errorf("workflow-step policy is unavailable")
+	}
+	if response.Step.AutoAdvanceRequiresSignal {
+		return true, nil
+	}
+	// Non-gated legacy steps do not have coordinator ownership requirements.
+	return false, nil
+}
+
+func (h *Handlers) authorizeWorkflowStepCoordinator(ctx context.Context, taskID, stepID, sessionID string, required bool) error {
+	if !required {
+		return nil
+	}
+	reader, ok := h.sessionRepo.(stepVisitCoordinatorReader)
+	if !ok {
+		return fmt.Errorf("workflow-step coordinator authority is unavailable")
+	}
+	_, coordinatorID, err := reader.GetStepVisitCoordinator(ctx, taskID, stepID)
+	if err != nil {
+		return fmt.Errorf("failed to resolve workflow-step coordinator")
+	}
+	if coordinatorID == "" {
+		// Recover an unclaimed signal-gated step: a non-spawned step owner may
+		// atomically self-claim the coordinator on demand. A spawned worker or
+		// unrelated session cannot (AC-TASKS-BATCH-002.6).
+		claimed, claimErr := h.recoverUnclaimedCoordinator(ctx, taskID, stepID, sessionID)
+		if claimErr != nil {
+			return fmt.Errorf("workflow-step coordinator has not been claimed")
+		}
+		if !claimed {
+			return fmt.Errorf("workflow-step coordinator has not been claimed")
+		}
+		return nil
+	}
+	if coordinatorID != sessionID {
+		return fmt.Errorf("only the coordinator session %q may signal or exit this workflow step", coordinatorID)
+	}
+	return nil
+}
+
+// recoverUnclaimedCoordinator lets the step owner claim an empty coordinator
+// claim. It fails closed for a spawned worker (a session whose metadata records
+// a spawn_origin) and for any session store that cannot perform the atomic
+// claim. A claim already held by another session is left intact.
+func (h *Handlers) recoverUnclaimedCoordinator(ctx context.Context, taskID, stepID, sessionID string) (bool, error) {
+	session, err := h.sessionRepo.GetTaskSession(ctx, sessionID)
+	if err != nil || session == nil {
+		return false, err
+	}
+	if spawnedBySession(session.Metadata) != "" {
+		return false, nil
+	}
+	claimer, ok := h.sessionRepo.(stepVisitCoordinatorClaimer)
+	if !ok {
+		return false, nil
+	}
+	_, coordinatorID, err := claimer.ClaimCurrentStepVisitCoordinator(ctx, taskID, stepID, sessionID)
+	if err != nil {
+		return false, err
+	}
+	return coordinatorID == sessionID, nil
 }
 
 // resolveStepCompletionAdvances reports whether the just-recorded signal will

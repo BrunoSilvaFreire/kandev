@@ -46,6 +46,8 @@ type fakeStore struct {
 	created              []*models.AgentProfile
 	updated              []*models.AgentProfile
 	softDeleted          []string
+	deleteProfileErr     error
+	deleteProfileHook    func()
 	nextAgentID          int
 	nextProfID           int
 	getByNameErr         error
@@ -333,6 +335,12 @@ func (f *fakeStore) UpdateAgentProfileEnabled(ctx context.Context, id string, en
 }
 
 func (f *fakeStore) DeleteAgentProfile(_ context.Context, id string) error {
+	if f.deleteProfileErr != nil {
+		return f.deleteProfileErr
+	}
+	if f.deleteProfileHook != nil {
+		f.deleteProfileHook()
+	}
 	f.softDeleted = append(f.softDeleted, id)
 	// Faithfully model soft-delete: move the row out of the live list into the
 	// deleted list so HasDeletedAgentProfiles and GetAgentProfileIncludingDeleted

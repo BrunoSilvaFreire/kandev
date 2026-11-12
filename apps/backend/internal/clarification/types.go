@@ -14,8 +14,10 @@ import (
 // that lightweight clients (agentctl's MCP server) can build approval requests
 // without importing this package's task-service coupling.
 const (
-	ApprovalSubjectTaskPlan = protocol.ApprovalSubjectTaskPlan
-	ApprovalSubjectDocument = protocol.ApprovalSubjectDocument
+	ApprovalSubjectTaskPlan                     = protocol.ApprovalSubjectTaskPlan
+	ApprovalSubjectDocument                     = protocol.ApprovalSubjectDocument
+	ApprovalSubjectTaskCompletionCriterion      = protocol.ApprovalSubjectTaskCompletionCriterion
+	ApprovalSubjectTaskCompletionCriteriaChange = protocol.ApprovalSubjectTaskCompletionCriteriaChange
 )
 
 // Approval decisions are the stable option IDs of the fixed approval question,
@@ -40,6 +42,72 @@ const (
 	ContinuationRecoveryDecisionRetry    = "retry"
 	ContinuationRecoveryDecisionContinue = "continue"
 )
+
+// SessionResumeQuestionID is the fixed question id of a cross-task session
+// resume approval bundle.
+const SessionResumeQuestionID = "session_resume_approval"
+
+// Cross-task resume approval decisions. These are the stable option IDs of the
+// fixed approval question.
+const (
+	SessionResumeDecisionApprove = "approve"
+	SessionResumeDecisionReject  = "reject"
+)
+
+// Cross-task resume approval statuses. The status is persisted separately from
+// the clarification message status because execution happens after approval.
+const (
+	SessionResumeStatusPending  = "pending"
+	SessionResumeStatusApproved = "approved"
+	SessionResumeStatusRejected = "rejected"
+	SessionResumeStatusExpired  = "expired"
+	SessionResumeStatusExecuted = "executed"
+	SessionResumeStatusFailed   = "failed"
+)
+
+// SessionResumeApprovalExpiry is the bounded lifetime of one cross-task resume
+// approval request.
+const SessionResumeApprovalExpiry = 24 * time.Hour
+
+// SessionResumeMeta is the request-side metadata that marks a clarification
+// bundle as a cross-task session-resume approval request. The full
+// instructions live only in the caller task's server-owned approval record;
+// this metadata carries a bounded preview for the inbox card.
+type SessionResumeMeta struct {
+	ApprovalID          string   `json:"approval_id"`
+	CallerTaskID        string   `json:"caller_task_id"`
+	CallerSessionID     string   `json:"caller_session_id"`
+	CallerTaskTitle     string   `json:"caller_task_title,omitempty"`
+	TargetTaskID        string   `json:"target_task_id"`
+	TargetSessionID     string   `json:"target_session_id"`
+	TargetSessionName   string   `json:"target_session_name,omitempty"`
+	InstructionsPreview string   `json:"instructions_preview,omitempty"`
+	AttachedSessionIDs  []string `json:"attached_session_ids,omitempty"`
+	Discovery           string   `json:"discovery,omitempty"`
+	RequestedAt         string   `json:"requested_at"`
+	ExpiresAt           string   `json:"expires_at"`
+}
+
+// SessionResumeApprovalRecord is the caller-task-owned durable record of one
+// cross-task resume request. Instructions are stored here and nowhere public.
+type SessionResumeApprovalRecord struct {
+	ApprovalID         string    `json:"approval_id"`
+	CallerTaskID       string    `json:"caller_task_id"`
+	CallerSessionID    string    `json:"caller_session_id"`
+	TargetTaskID       string    `json:"target_task_id"`
+	TargetSessionID    string    `json:"target_session_id"`
+	Instructions       string    `json:"instructions"`
+	AttachedSessionIDs []string  `json:"attached_session_ids,omitempty"`
+	Discovery          string    `json:"discovery,omitempty"`
+	Status             string    `json:"status"`
+	RequestedAt        time.Time `json:"requested_at"`
+	ExpiresAt          time.Time `json:"expires_at"`
+	RequesterUserID    string    `json:"requester_user_id,omitempty"`
+	ApproverUserID     string    `json:"approver_user_id,omitempty"`
+	ResolvedAt         time.Time `json:"resolved_at,omitempty"`
+	Outcome            string    `json:"outcome,omitempty"`
+	Error              string    `json:"error,omitempty"`
+}
 
 // ContinuationRecoveryMeta is the request-side metadata that marks a
 // clarification bundle as a continuation-recovery request. It is persisted
@@ -66,6 +134,7 @@ type ApprovalMeta = protocol.ApprovalMeta
 // were consumed, whether the user edited the subject since the request, and
 // the subject's current version.
 type ApprovalOutcome struct {
+	Subject        string   `json:"subject,omitempty"`
 	Decision       string   `json:"decision"` // ApprovalDecisionApprove | Revise | Reject
 	Feedback       string   `json:"feedback,omitempty"`
 	PlanComments   string   `json:"plan_comments,omitempty"`
@@ -98,7 +167,11 @@ type Request struct {
 	// has no agent waiter; the resolver forwards the decision to the
 	// orchestrator's recovery handler.
 	ContinuationRecovery *ContinuationRecoveryMeta `json:"continuation_recovery,omitempty"`
-	CreatedAt            time.Time                 `json:"created_at"`
+	// SessionResume, when set, marks this bundle as a human approval request
+	// for resuming a session outside the caller's task tree. It carries
+	// exactly one fixed question and has no agent waiter.
+	SessionResume *SessionResumeMeta `json:"session_resume,omitempty"`
+	CreatedAt     time.Time          `json:"created_at"`
 }
 
 // Answer represents the user's answer to a single question.

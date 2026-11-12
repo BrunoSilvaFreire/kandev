@@ -66,6 +66,10 @@ func taskCompletionCriteriaToolSchema() json.RawMessage {
       "type": "integer",
       "description": "The current revision returned by get_task_completion_gate_kandev (starts at 0 if no criteria exist)."
     },
+    "replacement_intent": {
+      "type": "boolean",
+      "description": "Set true after re-reading the current gate when intentionally replacing an existing criteria set."
+    },
     "plan_revision_id": {
       "type": "string",
       "description": "Optional ID of the approved plan revision declaring these criteria."
@@ -112,6 +116,10 @@ func enrollTaskPlanIncrementsToolSchema() json.RawMessage {
     "expected_revision": {
       "type": "integer",
       "description": "The current revision returned by get_task_completion_gate_kandev (starts at 0 if no criteria exist)."
+    },
+    "replacement_intent": {
+      "type": "boolean",
+      "description": "Set true after re-reading the current gate when intentionally replacing an existing criteria set."
     },
     "plan_revision_id": {
       "type": "string",
@@ -247,6 +255,10 @@ func manageTaskCompletionCriteriaToolSchema() json.RawMessage {
     "expected_revision": {
       "type": "integer",
       "description": "The current revision returned by get_task_completion_gate_kandev (required for set, enroll, and verify)."
+    },
+    "replacement_intent": {
+      "type": "boolean",
+      "description": "For set or enroll, set true after re-reading the current gate when intentionally replacing an existing criteria set."
     },
     "plan_revision_id": {
       "type": "string",

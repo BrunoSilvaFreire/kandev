@@ -20,6 +20,7 @@ import { renderSubagentCountChip } from "@/components/kanban-card-content";
 import { resolveTaskRepositoryChips } from "@/components/kanban-card-repositories";
 import { RemoteCloudTooltip } from "@/components/task/remote-cloud-tooltip";
 import { taskPRInfoFromSummary } from "@/lib/task-pr-info";
+import { taskAuxClickProps } from "@/lib/routing/task-aux-click";
 import { formatRelativeTime } from "@/lib/utils";
 import { needsAction } from "@/lib/utils/needs-action";
 import { usePipelineOverflowStage } from "@/hooks/use-pipeline-overflow-stage";
@@ -246,6 +247,7 @@ export function PipelineRow({
         isSelected && "ring-1 ring-primary/60",
       )}
       onClick={handleClick}
+      {...taskAuxClickProps(task.id)}
     >
       <RowPositionSummary steps={steps} currentStepIndex={currentStepIndex} />
       {showCheckbox && (

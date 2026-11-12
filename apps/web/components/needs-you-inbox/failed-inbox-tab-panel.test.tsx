@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FailedInboxRow as FailedInboxRowData } from "@/lib/types/failed-inbox";
 import { FailedInboxTabPanel } from "./failed-inbox-tab-panel";
@@ -93,6 +93,37 @@ describe("FailedInboxTabPanel", () => {
     };
     render(<FailedInboxTabPanel />);
     expect(screen.getAllByTestId("failed-inbox-row")).toHaveLength(2);
+  });
+
+  it("searches only the loaded failed page and identifies that scope", () => {
+    mockState.failedInbox.byWorkspaceId.w1 = {
+      rows: [row("one"), { ...row("two"), title: "Other" }],
+      count: 2,
+      truncated: true,
+      status: "ready",
+    };
+    render(<FailedInboxTabPanel />);
+    expect(screen.getByText(/currently loaded/)).not.toBeNull();
+    expect(screen.getByLabelText("Filter by age")).not.toBeNull();
+    expect(screen.getByLabelText("Sort")).not.toBeNull();
+    expect(screen.getByLabelText("Group")).not.toBeNull();
+    fireEvent.change(screen.getByTestId("needs-you-triage-search"), { target: { value: "Other" } });
+    expect(screen.getAllByTestId("failed-inbox-row")).toHaveLength(1);
+  });
+
+  it("filters Failed rows by task title from the loaded page", () => {
+    mockState.failedInbox.byWorkspaceId.w1 = {
+      rows: [row("task-1"), { ...row("task-2"), title: "Other task" }],
+      count: 2,
+      truncated: true,
+      status: "ready",
+    };
+    render(<FailedInboxTabPanel />);
+
+    fireEvent.click(screen.getByLabelText("Filter by task"));
+    fireEvent.click(screen.getAllByText("Other task").at(-1)!);
+
+    expect(screen.getAllByTestId("failed-inbox-row")).toHaveLength(1);
   });
 
   it("shows a truncation notice when the page is bounded", () => {

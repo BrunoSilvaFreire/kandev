@@ -34,10 +34,12 @@ func CanonicalDynamicPreferences(preferred, avoided []string) ([]string, []strin
 // routing document. The parent agent_profiles row remains the profile's
 // identity and display configuration.
 type DynamicAgentProfile struct {
-	ProfileID string    `json:"profile_id"`
-	Version   int64     `json:"version"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ProfileID string `json:"profile_id"`
+	Version   int64  `json:"version"`
+	// SelectionStrategy remains nil for profiles that retain legacy ranking.
+	SelectionStrategy *string   `json:"selection_strategy,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 	// PreferredTags and AvoidedTags are soft scheduling preferences matched
 	// against each candidate's concrete profile tags. They never discover
 	// candidates and never override eligibility.
@@ -52,7 +54,26 @@ type DynamicAgentRoute struct {
 	Position           int    `json:"position"`
 	ExecutionProfileID string `json:"execution_profile_id"`
 	Enabled            bool   `json:"enabled"`
+	BaseWeight         int    `json:"base_weight"`
 	RulesJSON          string `json:"rules_json"`
+}
+
+const (
+	DynamicSelectionLegacyRanked = "legacy_ranked"
+	DynamicSelectionOrdered      = "ordered"
+	DynamicSelectionRoundRobin   = "round_robin"
+	DynamicSelectionWeighted     = "weighted"
+	DynamicSelectionWeightMin    = 1
+	DynamicSelectionWeightMax    = 100
+)
+
+func ValidDynamicSelectionStrategy(strategy string) bool {
+	switch strategy {
+	case DynamicSelectionLegacyRanked, DynamicSelectionOrdered, DynamicSelectionRoundRobin, DynamicSelectionWeighted:
+		return true
+	default:
+		return false
+	}
 }
 
 // DynamicProfileReference describes a dynamic profile that still points at a

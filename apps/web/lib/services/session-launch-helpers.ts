@@ -24,6 +24,7 @@ export function buildStartRequest(
     autoStart?: boolean;
     profileExplicit?: boolean;
     attachments?: MessageAttachment[];
+    activationSource?: LaunchActivationSource;
   },
 ): BuildResult {
   return {
@@ -39,6 +40,7 @@ export function buildStartRequest(
       auto_start: opts?.autoStart,
       attachments: opts?.attachments,
       ...(opts?.profileExplicit !== undefined ? { profile_explicit: opts.profileExplicit } : {}),
+      ...(opts?.activationSource !== undefined ? { activation_source: opts.activationSource } : {}),
     },
     layout: opts?.planMode ? "plan" : "default",
   };

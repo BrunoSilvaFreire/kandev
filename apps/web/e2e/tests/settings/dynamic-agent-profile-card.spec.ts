@@ -90,4 +90,77 @@ test.describe("Dynamic Agents settings card", () => {
       await releaseFeature();
     }
   });
+
+  test("saves and reloads strategy and weighted candidate settings", async ({
+    testPage,
+    backend,
+    apiClient,
+    seedData,
+  }) => {
+    test.setTimeout(60_000);
+    const releaseFeature = await backend.useEnv({
+      KANDEV_FEATURES_DYNAMIC_AGENT_ROUTING: "true",
+    });
+    let profileId = "";
+
+    try {
+      const profile = await apiClient.createDynamicAgentProfile(`Strategy UI ${Date.now()}`, [
+        {
+          executionProfileId: seedData.agentProfileId,
+          enabled: true,
+          unclassifiedEnabled: false,
+          consecutiveFailureThreshold: 0,
+        },
+      ]);
+      profileId = profile.id;
+      const profileUrl = `/settings/agents/dynamic/profiles/${profile.id}`;
+      await testPage.goto(profileUrl);
+      const strategy = testPage
+        .getByTestId("dynamic-selection-strategy-control")
+        .getByRole("combobox");
+      await expect(strategy).toContainText("Legacy ranked");
+
+      await strategy.click();
+      await testPage.getByRole("option", { name: "Weighted" }).click();
+      const weight = testPage.getByTestId(`dynamic-candidate-weight-${seedData.agentProfileId}`);
+      await expect(weight).toBeVisible();
+      await weight.fill("9");
+      await testPage.getByRole("button", { name: "Save changes" }).click();
+
+      await expect
+        .poll(async () => (await apiClient.getAgentProfile(profile.id)).dynamic?.selectionStrategy)
+        .toBe("weighted");
+      await expect
+        .poll(
+          async () =>
+            (await apiClient.getAgentProfile(profile.id)).dynamic?.candidates[0]?.baseWeight,
+        )
+        .toBe(9);
+
+      await testPage.reload();
+      await expect(
+        testPage.getByTestId("dynamic-selection-strategy-control").getByRole("combobox"),
+      ).toContainText("Weighted");
+      await expect(
+        testPage.getByTestId(`dynamic-candidate-weight-${seedData.agentProfileId}`),
+      ).toHaveValue("9");
+
+      await testPage
+        .getByTestId("dynamic-selection-strategy-control")
+        .getByRole("combobox")
+        .click();
+      await testPage.getByRole("option", { name: "Round robin" }).click();
+      await testPage.getByRole("button", { name: "Save changes" }).click();
+      await expect
+        .poll(async () => (await apiClient.getAgentProfile(profile.id)).dynamic?.selectionStrategy)
+        .toBe("round_robin");
+      await testPage.reload();
+      await expect(
+        testPage.getByTestId("dynamic-selection-strategy-control").getByRole("combobox"),
+      ).toContainText("Round robin");
+    } finally {
+      if (profileId) await apiClient.deleteAgentProfile(profileId, true);
+      await releaseFeature();
+    }
+  });
 });

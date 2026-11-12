@@ -11,6 +11,13 @@ export const CACHE_EXPIRY_MS = 60 * 60 * 1000;
 /** How often cache status is recomputed while a surface stays mounted. */
 export const CACHE_RECHECK_MS = 60_000;
 
+/**
+ * How long before the estimated cache expiry the handoff control starts warning.
+ * Reuses the shared cache heuristic; providers expose no TTL, so this only
+ * promotes a control visually.
+ */
+export const HANDOFF_WARNING_LEAD_MS = 10 * 60 * 1000;
+
 /** Below this hit ratio (once enough prompts have run) the cache is under-used. */
 export const LOW_HIT_RATIO_THRESHOLD = 0.5;
 
@@ -75,4 +82,19 @@ export function usageFlags(input: { totals: UsageTotals; cacheStatus: CacheStatu
 /** Estimated instant the prompt cache expires for the newest usage event. */
 export function estimatedExpiryAt(lastUsageEventAt: number | null): number | null {
   return lastUsageEventAt === null ? null : lastUsageEventAt + CACHE_EXPIRY_MS;
+}
+
+/**
+ * Cache-warning band for the handoff control: "cold" once the shared expiry
+ * window has passed, "near" within HANDOFF_WARNING_LEAD_MS of it, else "none".
+ * Unknown (no usage events) is never a warning.
+ */
+export type HandoffCacheWarning = "none" | "near" | "cold";
+
+export function handoffCacheWarning(input: CacheStatusInput): HandoffCacheWarning {
+  if (input.eventCount <= 0 || input.lastUsageEventAt === null) return "none";
+  const age = input.now - input.lastUsageEventAt;
+  if (age >= CACHE_EXPIRY_MS) return "cold";
+  if (age >= CACHE_EXPIRY_MS - HANDOFF_WARNING_LEAD_MS) return "near";
+  return "none";
 }

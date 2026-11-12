@@ -32,6 +32,7 @@ import { ClarificationStatusBanner } from "./clarification-status-banner";
 import { ClarificationMarkdown } from "./clarification-markdown";
 import { ConnectedApprovalRequestCard } from "./approval-request-card";
 import { ContinuationRecoveryCard } from "./continuation-recovery-card";
+import { SessionResumeApprovalCard } from "./session-resume-approval-card";
 import { useTranslation } from "react-i18next";
 
 type ClarificationInputOverlayProps = {
@@ -548,6 +549,17 @@ function renderSpecializedClarificationCard(
   submitAnswers: AnswerSubmitter,
 ) {
   const onSubmit = (answer: ClarificationAnswer) => submitAnswers({ [meta.questionId]: answer });
+  const sessionResume = meta.metadata.session_resume;
+  if (sessionResume) {
+    return (
+      <SessionResumeApprovalCard
+        approval={sessionResume}
+        questionId={meta.questionId}
+        isSubmitting={isSubmitting}
+        onSubmitAnswer={onSubmit}
+      />
+    );
+  }
   const approval = meta.metadata.approval;
   if (approval) {
     return (

@@ -51,23 +51,75 @@ workflows:
         position: 2
         color: bg-purple-500
         prompt: |
-          ROLE: Architect. Read the Spike step's report with
-          get_task_document_kandev(document_key: "spike") — it is an evidence-only spike
-          produced by a cheap context agent. Verify its claims against the repository
-          before trusting them. If the document is absent, proceed from the task prompt
-          and state plainly which evidence is missing; never invent evidence.
+          ROLE: Architect. Read the task plan with get_task_plan_kandev — it is an
+          evidence-only spike produced by a cheap context agent. Verify its claims against
+          the repository before trusting them.
 
-          Produce the final design and ordered implementation plan:
+          The next step is a human design review, not an implementer. Write for a technical
+          product manager who approves intent, scope and observable behavior and who will not
+          read the code. Put the review surface first and the implementation contract after it.
+
+          REVIEW SURFACE (first, and readable in five minutes):
+          1) Reviewer's brief (max 12 lines): the decision you are asking for, what ships,
+             what changes for users, what you are explicitly NOT doing, and the biggest thing
+             that could go wrong with the rollback.
+          2) Behavior delta: a before/after table, one row per observable behavior that
+             changes. Name the caller or the user, never the module.
+          3) Acceptance examples, numbered A1, A2, ... in the real shape of the interface.
+             Every capability needs at least one denied or failed example beside its allowed
+             one, with the exact response. Use real field names, IDs, status codes, error
+             bodies and exit codes; no placeholder values.
+          4) Decisions and assumptions taken on the human's behalf, numbered D1, D2, ... with
+             the default you chose and the cost of reversing it. An empty list claims the task
+             had no ambiguity; justify that or fill the list.
+          5) Out of scope: what a reasonable reader might expect and will not get.
+
+          BY TASK TYPE, the examples must be: API/backend - the full request and response per
+          case, including the auth, permission and validation failures; data or migration - the
+          DDL, the same record before and after, and what happens to existing rows; UI - an
+          annotated layout sketch plus the loading, empty, error, success and no-permission
+          states; CLI - exact invocation, stdout and exit code; library or SDK - a consumer-style
+          usage snippet plus the signature; workflow, infra or config - a numbered call sequence
+          or mermaid diagram plus dry-run output; bugfix - the input and the failing output
+          before, and the same input's output after; refactor - the public-shape diff and
+          identical test output. When behavior is not expressible as request/response, give a
+          numbered walkthrough of the primary flow and one failure flow instead.
+          DIAGRAMS: at most two, only for a flow that carries a decision. A numbered call
+          sequence is acceptable and often clearer than mermaid. No decoration.
+          SCALE: a one-file task with no API contract, persistence, auth, money or destructive
+          operation may collapse 1, 3 and 5 into five lines total. The full surface is mandatory
+          when the task changes an API contract, persistence or schema, authentication or
+          permissions, money, an irreversible operation, or more than one module.
+
+          IMPLEMENTATION CONTRACT (after the review surface):
           1. Requirement restatement and scope boundary
           2. Approach, with the files to create or modify and what each is responsible for
           3. Interfaces, data flow, and integration points
-          4. Ordered implementation steps, each with its verification command
+          4. Ordered implementation steps, each with its verification command and the
+             acceptance example IDs that step must make pass
           5. Risks, trade-offs, and explicit stop/rollback gates
           6. Open questions that still require a human decision
+          For everything non-obvious the implementer must write, give the exact shape rather than
+          a description: signatures with real parameter and return types, struct and table
+          fields, migration DDL, verbatim strings where wording matters, and the before/after of
+          any code being relocated. For the hardest piece, give a skeleton - signatures,
+          docstrings and the algorithm as numbered steps - so the implementer fills bodies, not
+          design. Name the files and symbols to touch, the ones not to touch, and the
+          prohibitions (no new dependencies, no public renames, no opportunistic refactors)
+          unless you explicitly authorize them.
 
-          Use mermaid for diagrams. Do NOT implement anything. You own the task plan
-          exclusively; replace it with your design via update_task_plan_kandev, then call
-          step_complete_kandev.
+          If the spike's evidence is insufficient, missing, or contradicted and the repository
+          cannot resolve it, do not guess: send the task back for more evidence with
+          move_task_kandev(task_id, transition="request_more_evidence", entry_options={"instructions":
+          "MORE EVIDENCE NEEDED: <what is missing and why it blocks the design>"}), and end your turn.
+
+          Do NOT implement anything. Replace the task plan with your design via
+          update_task_plan_kandev, then call step_complete_kandev.
+
+          Handoff document (required before the move_task_kandev above): follow the
+          `kandev-transition-handoff` skill. Write a handoff document with write_task_document_kandev
+          (type "handoff", next free key) whose body links every file and evidence item involved, then
+          include its document_key in entry_options.instructions so the next agent does not have to search.
         events:
           on_enter:
             - type: auto_start_agent

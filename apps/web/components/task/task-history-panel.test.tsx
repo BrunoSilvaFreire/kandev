@@ -40,6 +40,57 @@ function base(overrides: Partial<TaskActivityEvent>): TaskActivityEvent {
   };
 }
 
+describe("TaskHistoryPanel durable events", () => {
+  it("renders document, step, and gate events with readable labels", () => {
+    activity.value = {
+      events: [
+        base({
+          kind: "document_created",
+          id: "doc-row",
+          document_revision: {
+            id: "doc-row",
+            document_key: "design-key",
+            revision_number: 1,
+            title: "System Design",
+            author_kind: "agent",
+            author_name: "Agent",
+            created_at: AT,
+          },
+        }),
+        base({
+          kind: "step_visit",
+          id: "visit-row",
+          step_visit: {
+            id: "visit-row",
+            step_id: "step-plan",
+            ordinal: 1,
+            provenance: "workflow",
+            entered_at: AT,
+          },
+        }),
+        base({
+          kind: "completion_gate",
+          id: "gate-row",
+          gate_history: { action: "criterion_verified", actor_kind: "human", revision: 3 },
+        }),
+      ],
+      status: "success",
+      hasMore: false,
+      loadMore: vi.fn(),
+      reload: vi.fn(),
+    };
+    render(<TaskHistoryPanel taskId="task-1" />);
+    expect(screen.getByTestId("task-history-row-document_created").textContent).toContain(
+      "System Design",
+    );
+    expect(screen.getByTestId("task-history-row-step_visit").textContent).toContain("Plan");
+    expect(screen.getByTestId("task-history-row-completion_gate").textContent).toContain(
+      "Completion criterion verified",
+    );
+    expect(screen.queryByText("gate-row")).toBeNull();
+  });
+});
+
 describe("TaskHistoryPanel", () => {
   it("renders a route row with localized reason and Open for the destination", () => {
     const onOpenSession = vi.fn();
@@ -197,6 +248,7 @@ describe("TaskHistoryPanel visits and reviews", () => {
 describe("TaskHistoryPanel states", () => {
   it("reviews a document revision row and pages with the cursor", () => {
     const onReview = vi.fn();
+    const onOpenSession = vi.fn();
     const loadMore = vi.fn();
     activity.value = {
       events: [
@@ -210,6 +262,7 @@ describe("TaskHistoryPanel states", () => {
             title: "Architecture",
             author_kind: "agent",
             author_name: "Agent",
+            source_session_id: "sess-dest",
             created_at: AT,
           },
         }),
@@ -219,9 +272,14 @@ describe("TaskHistoryPanel states", () => {
       loadMore,
       reload: vi.fn(),
     };
-    render(<TaskHistoryPanel taskId="task-1" onReview={onReview} />);
+    render(<TaskHistoryPanel taskId="task-1" onReview={onReview} onOpenSession={onOpenSession} />);
     fireEvent.click(screen.getByTestId("task-history-review-architecture"));
     expect(onReview).toHaveBeenCalledWith("architecture");
+    fireEvent.click(screen.getByTestId("task-history-open-d1"));
+    expect(onOpenSession).toHaveBeenCalledWith("sess-dest");
+    expect(
+      screen.getByTestId("task-history-row-document_revision").querySelector("time")?.title,
+    ).toContain("2026");
     fireEvent.click(screen.getByTestId("task-history-load-more"));
     expect(loadMore).toHaveBeenCalled();
   });
