@@ -5,6 +5,7 @@ requirements:
   - REQ-TASKS-APPROVAL-REQUESTS-001
   - REQ-TASKS-APPROVAL-REQUESTS-002
   - REQ-TASKS-APPROVAL-REQUESTS-003
+  - REQ-TASKS-APPROVAL-REQUESTS-004
 ---
 
 # Approval Requests System Design
@@ -28,6 +29,7 @@ transport.
 | `REQ-TASKS-APPROVAL-REQUESTS-001` | [Control flow](#control-flow) |
 | `REQ-TASKS-APPROVAL-REQUESTS-002` | [Data and contracts](#data-and-contracts), [Failure and recovery](#failure-and-recovery) |
 | `REQ-TASKS-APPROVAL-REQUESTS-003` | [Control flow](#control-flow) |
+| `REQ-TASKS-APPROVAL-REQUESTS-004` | [Delegated answers](#delegated-answers) |
 
 ## Components and responsibilities
 
@@ -92,6 +94,33 @@ metadata and the outcome in the existing per-question response value.
 The resolver authorizes through the bundle's durable task id, never a
 client-supplied id. The subject version is read server-side, so a caller cannot
 forge `subject_edited`.
+
+## Delegated answers
+
+The authorization, grant ledger, audit record, and self-approval rule belong to
+[delegated approval authority](../../auth/system-design/delegated-approval-authority.md).
+This contract owns what the answer does to task records.
+
+- `Resolver.ResolveBundleWithActor` accepts an explicit answer actor: `human`
+  or `delegate`. The generic answer path supplies `human` only for an
+  authenticated human and refuses an agent principal, so
+  `answer_question_kandev` can no longer produce a plan approval receipt.
+- `CompleteActiveClarificationBundle` receives the actor and, for a delegate,
+  the delegated decision. In the same transaction it claims the bundle, writes
+  the decision, and writes the receipt, attestation, or criteria change with
+  `actor_kind` and `delegation_decision_id`.
+- Plan revisions gain recorded author session and profile, and
+  completion-criteria change metadata gains the proposing session and profile.
+  The delegated guard compares those against the answering session and profile.
+- Receipt and evidence reads treat a reversed delegated decision as absent. A
+  reversed criteria-set change is surfaced as a gate blocker instead of being
+  rolled back.
+- The delivered approval outcome gains an attribution block naming the
+  delegate profile, delegation id, and delegator. The decision fields and
+  `subject_edited` semantics are unchanged.
+
+Direct criteria writes keep the `human` actor requirement; there is no
+delegated variant of `set_task_completion_criteria_kandev`.
 
 ## Observability
 

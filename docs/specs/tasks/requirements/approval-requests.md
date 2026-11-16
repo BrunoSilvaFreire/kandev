@@ -30,6 +30,10 @@ with keep-alive, the timeout fallback, and persistence all apply unchanged.
 - **Plan comments:** Pending feedback rows attached to the current task plan.
 - **Subject edited:** The subject's current version differs from the version
   recorded when the request was created.
+- **Delegate decision:** An approval answer recorded for an agent session
+  acting under an active human grant. The grant, self-approval rule, and audit
+  ledger are owned by
+  [delegated approval authority](../../auth/requirements/delegated-approval-authority.md).
 
 ## Requirements
 
@@ -100,6 +104,38 @@ that the agent continues from my edit instead of clobbering it.
   plan comment references, and no subject edit, the system shall reject it.
 - **AC-TASKS-APPROVAL-REQUESTS-003.3:** When the user dismisses the request, the
   system shall record the decision `reject`.
+
+### REQ-TASKS-APPROVAL-REQUESTS-004: Delegated answers are attributed and constrained
+
+**Intent:** Let the approval pipeline accept a correctly authorised delegate
+without turning the generic question path into an approval bypass.
+
+**User story:** As a workspace owner, I want every approval answer to name the
+principal that made it, so that a delegated decision is never indistinguishable
+from my own.
+
+#### Acceptance criteria
+
+- **AC-TASKS-APPROVAL-REQUESTS-004.1:** When an agent principal answers an
+  approval bundle through the generic question-answering path, the system shall
+  refuse the answer and leave the bundle pending.
+- **AC-TASKS-APPROVAL-REQUESTS-004.2:** When an approval answer is accepted,
+  the system shall record the answering actor kind, `human` or `delegate`, and
+  for a delegate the delegated decision ID, on the plan approval receipt, the
+  attestation evidence, or the criteria-change history that the answer
+  produces.
+- **AC-TASKS-APPROVAL-REQUESTS-004.3:** When a delegated answer is accepted,
+  the outcome delivered to the producing session shall name the delegate
+  profile, the delegation ID, and the delegator in addition to the existing
+  decision fields.
+- **AC-TASKS-APPROVAL-REQUESTS-004.4:** When the delegation authorising an
+  answer is missing, expired, revoked, self-approving, or outside its subject
+  allowlist, the system shall leave the bundle pending and shall not change the
+  subject.
+- **AC-TASKS-APPROVAL-REQUESTS-004.5:** When a delegated plan receipt or
+  delegated criterion attestation is reversed, the system shall treat it as
+  absent for completion enrollment, minor-approval baselines, and gate
+  verification.
 
 ## Out of scope
 
