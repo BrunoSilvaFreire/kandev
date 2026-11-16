@@ -352,6 +352,7 @@ func (s *Server) setTaskCompletionCriteriaHandler() server.ToolHandlerFunc {
 		if planRevID := req.GetString("plan_revision_id", ""); planRevID != "" {
 			payload["plan_revision_id"] = planRevID
 		}
+		forwardReplacementIntent(req, payload)
 		return s.forwardToBackend(ctx, ws.ActionMCPSetTaskCompletionCriteria, payload)
 	}
 }
@@ -382,8 +383,21 @@ func (s *Server) enrollTaskPlanIncrementsHandler() server.ToolHandlerFunc {
 			"increments":        increments,
 			"sender_session_id": s.sessionID,
 		}
+		forwardReplacementIntent(req, payload)
 		return s.forwardToBackend(ctx, ws.ActionMCPEnrollTaskPlanIncrements, payload)
 	}
+}
+
+// forwardReplacementIntent copies only the caller's explicit replacement flag
+// into a completion-gate payload. An omitted flag stays omitted so the backend
+// keeps its false default, and the value is read as a boolean rather than
+// copying the argument verbatim: the tool schema rejects non-boolean input, and
+// the backend must never receive an untyped value that could decode as intent.
+func forwardReplacementIntent(req mcp.CallToolRequest, payload map[string]interface{}) {
+	if _, present := req.GetArguments()["replacement_intent"]; !present {
+		return
+	}
+	payload["replacement_intent"] = req.GetBool("replacement_intent", false)
 }
 
 func (s *Server) recordPlanMinorApprovalHandler() server.ToolHandlerFunc {
