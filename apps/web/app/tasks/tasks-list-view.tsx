@@ -16,6 +16,7 @@ import { isTaskInFlight } from "@/lib/ui/state-icons";
 import { formatRelativeTime } from "@/lib/utils";
 import { TasksPagination } from "./tasks-pagination";
 import { TaskListRowPrimaryContent } from "./rich-task-list-row";
+import { taskAuxClickProps } from "@/lib/routing/task-aux-click";
 import { PullToRefresh } from "@/components/mobile/pull-to-refresh";
 import { TasksListControls } from "./tasks-list-controls";
 import type { TasksListFilterProps } from "./tasks-list-filters";
@@ -338,6 +339,7 @@ function TaskListRow({
       data-level={level}
       className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-2 text-sm transition-colors hover:bg-muted/60 cursor-pointer"
       onClick={() => onRowClick(task)}
+      {...taskAuxClickProps(task.id)}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {

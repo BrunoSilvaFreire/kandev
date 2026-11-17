@@ -152,7 +152,8 @@ describe("moveTaskAcrossSwimlaneSteps — move failure reporting", () => {
 
   it("attaches task identity to a string rejection", async () => {
     expect(await move(PLAIN_STRING_REJECTION)).toEqual([
-      { message: PLAIN_STRING_REJECTION, taskId: TASK_ID, sessionId: null },
+      // The fork payload carries the shared failure envelope; a string rejection has none.
+      { message: PLAIN_STRING_REJECTION, taskId: TASK_ID, sessionId: null, failure: null },
     ]);
   });
 
@@ -160,7 +161,7 @@ describe("moveTaskAcrossSwimlaneSteps — move failure reporting", () => {
     // A server diagnostic is not copy: swallowing it would leave the user with a
     // generic sentence and no way to tell two failures apart.
     expect(await move(new Error("step is at its WIP limit"))).toEqual([
-      { message: "step is at its WIP limit", taskId: TASK_ID, sessionId: null },
+      { message: "step is at its WIP limit", taskId: TASK_ID, sessionId: null, failure: null },
     ]);
   });
 });

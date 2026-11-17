@@ -1,4 +1,4 @@
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { StateProvider } from "@/components/state-provider";
 import { useTaskListFacets } from "@/hooks/use-task-list-facets";
@@ -47,7 +47,7 @@ afterEach(() => {
 
 const facetKey = "facet:route-boot-proof:tags";
 
-function renderTaskBoot(sort: string, query = "") {
+async function renderTaskBoot(sort: string, query = "") {
   const timestamp = "2026-01-01T00:00:00Z";
   // SQLite NOCASE orders z before é; the browser's base collation reverses them.
   const tasks = [
@@ -74,19 +74,21 @@ function renderTaskBoot(sort: string, query = "") {
       />
     </StateProvider>,
   );
+  // The task page is a lazy route chunk, so its props arrive a tick later.
+  await waitFor(() => expect(consumer).toHaveBeenCalled());
   return { tasks, received: consumer.mock.calls.at(-1)?.[0] };
 }
 
 // @covers AC-PLUGINS-TASKLIST-FACETS-002.6
 it.each(["boot preference", "query preference"])(
   "preserves boot row order for equal facet labels from the %s",
-  (source) => {
+  async (source) => {
     pluginRegistry.forPlugin("route-boot-proof").registerTaskListFacet({
       id: "tags",
       label: "Tag",
       getValues: () => [{ value: "same", label: "Same" }],
     });
-    const { tasks, received } = renderTaskBoot(
+    const { tasks, received } = await renderTaskBoot(
       source === "boot preference" ? facetKey : "title_asc",
       source === "query preference" ? `?sort=${facetKey}` : "",
     );
@@ -98,8 +100,8 @@ it.each(["boot preference", "query preference"])(
   },
 );
 
-it("keeps the built-in boot sort for the same tied Unicode rows", () => {
-  const { tasks, received } = renderTaskBoot("title_asc");
+it("keeps the built-in boot sort for the same tied Unicode rows", async () => {
+  const { tasks, received } = await renderTaskBoot("title_asc");
 
   expect(received.initialSort).toBe("title_asc");
   expect(received.displayedTasks.map((task: Task) => task.id)).toEqual(["accent", "z"]);

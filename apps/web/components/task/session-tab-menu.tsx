@@ -170,7 +170,7 @@ function SessionCloseMenuItems({ actions }: { actions: SessionTabMenuActions }) 
 }
 
 /** Keeps restart visible while pending and disables competing actions for the same target. */
-function _SessionLifecycleMenuItems({
+function SessionLifecycleMenuItems({
   sessionState,
   actions,
   onDelete,
@@ -254,11 +254,25 @@ export function SessionContextMenuItems({
   onStartRename: () => void;
 }) {
   const { t } = useTranslation();
-  const _renameAfterCloseRef = useRef(false);
+  const renameAfterCloseRef = useRef(false);
   return (
-    <ContextMenuContent>
+    <ContextMenuContent
+      onCloseAutoFocus={(event) => {
+        // Start the inline rename only after Radix has finished restoring focus,
+        // otherwise the menu's own focus return steals it from the input.
+        if (!renameAfterCloseRef.current) return;
+        renameAfterCloseRef.current = false;
+        event.preventDefault();
+        queueMicrotask(onStartRename);
+      }}
+    >
       <SessionCloseMenuItems actions={actions} />
-      <ContextMenuItem className={MENU_ITEM_CURSOR} onSelect={onStartRename}>
+      <ContextMenuItem
+        className={MENU_ITEM_CURSOR}
+        onSelect={() => {
+          renameAfterCloseRef.current = true;
+        }}
+      >
         {t("task:rename2")}
       </ContextMenuItem>
       <ContextMenuItem
@@ -276,28 +290,11 @@ export function SessionContextMenuItems({
           associatedStepVisitID={associatedStepVisitID}
         />
       )}
-      {sessionState && isStoppable(sessionState) && (
-        <ContextMenuItem className={MENU_ITEM_CURSOR} onSelect={actions.handleStop}>
-          {t("task:stop")}
-        </ContextMenuItem>
-      )}
-      {sessionState && isResumable(sessionState) && (
-        <ContextMenuItem className={MENU_ITEM_CURSOR} onSelect={actions.handleResume}>
-          {t("task:resume")}
-        </ContextMenuItem>
-      )}
-      {sessionState && isDeletable(sessionState) && (
-        <ContextMenuItem
-          className="cursor-pointer text-destructive"
-          onSelect={(event) => {
-            // Keep the context menu mounted so the confirmation popover can stay anchored here.
-            event.preventDefault();
-            onDelete(event);
-          }}
-        >
-          {t(DELETE_LABEL_KEY)}
-        </ContextMenuItem>
-      )}
+      <SessionLifecycleMenuItems
+        sessionState={sessionState}
+        actions={actions}
+        onDelete={onDelete}
+      />
       {canShare && (
         <>
           <ContextMenuSeparator />

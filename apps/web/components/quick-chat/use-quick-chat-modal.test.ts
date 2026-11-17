@@ -247,7 +247,7 @@ describe("useQuickChatModal — persisted config lifecycle", () => {
     mockDeleteTask.mockResolvedValue(undefined);
     const { result } = renderHook(() => useQuickChatModal(WORKSPACE_ID));
 
-    act(() => result.current.handleCloseTab(configSessionId));
+    act(() => result.current.handleRequestDelete(configSessionId));
     expect(mockDeleteTask).not.toHaveBeenCalled();
 
     await act(async () => result.current.handleConfirmClose());
@@ -271,7 +271,7 @@ describe("useQuickChatModal — persisted config lifecycle", () => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { result } = renderHook(() => useQuickChatModal(WORKSPACE_ID));
 
-    act(() => result.current.handleCloseTab(configSessionId));
+    act(() => result.current.handleRequestDelete(configSessionId));
     await act(async () => result.current.handleConfirmClose());
 
     expect(mockAppState.closeQuickChatSession).not.toHaveBeenCalled();
@@ -311,7 +311,7 @@ describe("useQuickChatModal — persisted config lifecycle", () => {
 
     const { result } = renderHook(() => useQuickChatModal(WORKSPACE_ID));
 
-    act(() => result.current.handleCloseTab(SESSION_ONE_ID));
+    act(() => result.current.handleRequestDelete(SESSION_ONE_ID));
     await act(async () =>
       result.current.handleConfirmClose({
         confirmationId: "preview-1",

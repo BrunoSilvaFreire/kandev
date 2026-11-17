@@ -26,7 +26,6 @@ export const defaultFeatureFlags = {
   coordinatorPhase31: false,
   codexAppServer: false,
   agentBackgroundWork: false,
-  providerInterruptionContinuation: false,
   coldCacheAutoHandoff: false,
   opencodePlugin: false,
 } as const;

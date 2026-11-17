@@ -208,6 +208,7 @@ function buildEditorAreaProps(
   s: ContainerState,
   p: NormalizedChatInputProps,
   extras: EnhancePromptExtras = {},
+  escapeCancelsAgent = false,
 ): ChatInputEditorAreaProps {
   return {
     inputRef: s.inputRef,
@@ -242,6 +243,7 @@ function buildEditorAreaProps(
       p.showCancelAgent !== false &&
       shouldShowCancelAgent(p.isWorking, p.pendingClarification, p.sessionId),
     hasPendingClarification: Boolean(p.pendingClarification),
+    escapeCancelsAgent,
     onPlanModeChange: p.onPlanModeChange,
     taskTitle: p.taskTitle,
     taskDescription: p.taskDescription,
@@ -374,7 +376,7 @@ export const ChatInputContainer = forwardRef<ChatInputContainerHandle, ChatInput
     const { sessionId, taskId, taskTitle, taskDescription, isAgentBusy, isStarting, isSending } =
       props;
     const p = normalizeChatInputProps(props);
-    const _escapeCancelsAgent = useAppStore((state) => state.userSettings.escapeCancelsAgent);
+    const escapeCancelsAgent = useAppStore((state) => state.userSettings.escapeCancelsAgent);
     const mcpSelection = useTaskSessionMCPSelection({
       taskId,
       sessionId,
@@ -521,12 +523,17 @@ export const ChatInputContainer = forwardRef<ChatInputContainerHandle, ChatInput
                     />
                   ) : null
                 }
-                editorAreaProps={buildEditorAreaProps(s, p, {
-                  mcpSelection,
-                  onEnhancePrompt: () => promptEnhancement.setEnhancePickerOpen(true),
-                  isEnhancingPrompt: promptEnhancement.isEnhancingPrompt,
-                  isUtilityConfigured: promptEnhancement.isUtilityConfigured,
-                })}
+                editorAreaProps={buildEditorAreaProps(
+                  s,
+                  p,
+                  {
+                    mcpSelection,
+                    onEnhancePrompt: () => promptEnhancement.setEnhancePickerOpen(true),
+                    isEnhancingPrompt: promptEnhancement.isEnhancingPrompt,
+                    isUtilityConfigured: promptEnhancement.isUtilityConfigured,
+                  },
+                  escapeCancelsAgent,
+                )}
               />
             </div>
           </PopoverAnchor>

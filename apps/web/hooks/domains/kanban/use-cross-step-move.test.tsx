@@ -41,6 +41,8 @@ describe("cross-step optimistic rollback ownership", () => {
         message: "The task could not be moved. Try again.",
         taskId: "task-a",
         sessionId: ORIGINAL_SESSION,
+        // Fork payload: the shared failure envelope is null for a plain refusal.
+        failure: null,
       });
       expect(h.store.getState().taskOverview.reads).toEqual({});
     },
@@ -163,6 +165,7 @@ describe("cross-step ownership lifecycle", () => {
       message: "The task could not be moved. Try again.",
       taskId: "task-a",
       sessionId: ORIGINAL_SESSION,
+      failure: null,
     });
   });
 
@@ -219,6 +222,7 @@ describe("cross-step pending request lifetime", () => {
       message: "The task could not be moved. Try again.",
       taskId: "task-a",
       sessionId: ORIGINAL_SESSION,
+      failure: null,
     });
     expect(replacementError).not.toHaveBeenCalled();
     expect(h.store.getState().taskOverview.reads).toEqual({});

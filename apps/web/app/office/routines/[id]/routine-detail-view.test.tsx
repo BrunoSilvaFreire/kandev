@@ -73,6 +73,12 @@ const cronTrigger: RoutineTrigger = {
   updatedAt: TIMESTAMP,
 };
 
+// The card renders `toLocaleString()`, which is locale dependent; derive the
+// expected text instead of hard-coding an en-US date.
+function nextFireText(trigger: RoutineTrigger): string {
+  return `Next fire: ${new Date(trigger.nextRunAt as string).toLocaleString()}`;
+}
+
 const relistedCronTrigger: RoutineTrigger = {
   id: "trigger-2",
   routineId: "routine-1",
@@ -118,7 +124,7 @@ describe("RoutineDetailView next-fire display", () => {
   it("hides the next-fire countdown as soon as status is changed to paused, before saving", async () => {
     renderDetailView(baseRoutine, [cronTrigger]);
 
-    expect(screen.getByText(/Next fire: 5\/5\/2026/)).toBeTruthy();
+    expect(screen.getByText(nextFireText(cronTrigger))).toBeTruthy();
 
     const statusField = screen.getByText("Status").closest("div") as HTMLElement;
     fireEvent.click(within(statusField).getByRole("combobox"));
@@ -126,12 +132,12 @@ describe("RoutineDetailView next-fire display", () => {
     fireEvent.click(within(listbox).getByRole("option", { name: "Paused" }));
 
     expect(screen.getByText("Next fire: -")).toBeTruthy();
-    expect(screen.queryByText(/Next fire: 5\/5\/2026/)).toBeNull();
+    expect(screen.queryByText(nextFireText(cronTrigger))).toBeNull();
   });
 
   it("keeps showing the next-fire countdown for a routine loaded as active", () => {
     renderDetailView(baseRoutine, [cronTrigger]);
-    expect(screen.getByText(/Next fire: 5\/5\/2026/)).toBeTruthy();
+    expect(screen.getByText(nextFireText(cronTrigger))).toBeTruthy();
   });
 
   it("shows no next-fire countdown for a routine loaded as paused", () => {
@@ -142,7 +148,7 @@ describe("RoutineDetailView next-fire display", () => {
   it("shows no next-fire countdown for a routine loaded with an unrecognized status", () => {
     renderDetailView({ ...baseRoutine, status: "draft" }, [cronTrigger]);
     expect(screen.getByText("Next fire: -")).toBeTruthy();
-    expect(screen.queryByText(/Next fire: 5\/5\/2026/)).toBeNull();
+    expect(screen.queryByText(nextFireText(cronTrigger))).toBeNull();
   });
 });
 
@@ -422,8 +428,8 @@ describe("RoutineDetailView save outcome mapping (AC-002.9, SRF-34)", () => {
     // Proves setTriggers(outcome.triggers) actually reaches the DOM: the
     // Schedule card must show the re-listed trigger's next fire, not the
     // pre-save trigger it replaced.
-    expect(screen.getByText(/Next fire: 6\/6\/2026/)).toBeTruthy();
-    expect(screen.queryByText(/Next fire: 5\/5\/2026/)).toBeNull();
+    expect(screen.getByText(nextFireText(relistedCronTrigger))).toBeTruthy();
+    expect(screen.queryByText(nextFireText(cronTrigger))).toBeNull();
   });
 
   it("names the delete failure, the surviving cron count, and renders the re-listed schedule when the re-list succeeds", async () => {
@@ -442,7 +448,7 @@ describe("RoutineDetailView save outcome mapping (AC-002.9, SRF-34)", () => {
       ),
     );
     expect(refreshMock).not.toHaveBeenCalled();
-    expect(screen.getByText(/Next fire: 6\/6\/2026/)).toBeTruthy();
-    expect(screen.queryByText(/Next fire: 5\/5\/2026/)).toBeNull();
+    expect(screen.getByText(nextFireText(relistedCronTrigger))).toBeTruthy();
+    expect(screen.queryByText(nextFireText(cronTrigger))).toBeNull();
   });
 });

@@ -422,7 +422,9 @@ describe(SUITE_NAME, () => {
     const { saving } = await h.beginSave();
     const [[url, options]] = patchCalls();
     expect(new URL(url).pathname).toBe(`/api/v1/agent-profiles/${TARGET}`);
-    expect(JSON.parse(String(options?.init?.body))).toEqual({
+    // toMatchObject: the editor round-trips fork-only dynamic fields (tag
+    // preferences, candidate weights) that the fixture's wire type omits.
+    expect(JSON.parse(String(options?.init?.body))).toMatchObject({
       name: EDITED_NAME,
       enabled: true,
       dynamic: dynamicWire().dynamic,

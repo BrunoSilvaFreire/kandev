@@ -217,7 +217,7 @@ function useSwimlaneContainerModel(containerProps: SwimlaneContainerProps) {
     workflowFilter,
     orderedWorkflows.length,
   );
-  const _demandRootRef = useWorkflowBoardDemand({
+  const demandRootRef = useWorkflowBoardDemand({
     workflowIds: renderedWorkflows.map((workflow) => workflow.id),
     collapsedIds: collapsedWorkflowIds(renderedWorkflows, isCollapsed, hideHeaders),
     focused: isMobileKanban || workflowFilter !== null,
@@ -232,6 +232,7 @@ function useSwimlaneContainerModel(containerProps: SwimlaneContainerProps) {
     showEmptyBoard: isMobileKanban,
   });
   return {
+    demandRootRef,
     emptyMessage,
     repoFilter,
     searchQuery,

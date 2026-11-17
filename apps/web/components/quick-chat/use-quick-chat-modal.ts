@@ -141,6 +141,7 @@ function useQuickChatTabActions({
     taskIdToClose,
     setSessionToClose,
     handleCloseTab,
+    handleRequestDelete,
     handleConfirmClose,
     handleCloseTerminal,
   } = useQuickChatCloseActions({
@@ -219,6 +220,7 @@ function useQuickChatTabActions({
     handleSetupKindChange,
     setActiveQuickChatSession,
     handleCloseTab,
+    handleRequestDelete,
     handleCloseTerminal,
     handleConfirmClose,
     handleRename,

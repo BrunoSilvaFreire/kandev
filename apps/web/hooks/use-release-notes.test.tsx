@@ -14,7 +14,11 @@ vi.mock("@/lib/release-notes", () => ({
   getReleaseNotes: () => latest,
   hasReleaseNotes: () => true,
 }));
-vi.mock("@/lib/changelog", () => ({ getChangelog: () => [latest, previous] }));
+// The fork lazy-loads the generated changelog to keep it out of the boot graph,
+// so the mock exposes the async loader instead of a synchronous getter.
+vi.mock("@/lib/changelog", () => ({
+  loadChangelog: () => Promise.resolve([latest, previous]),
+}));
 vi.mock("@/lib/api", () => ({ updateUserSettings: persist }));
 vi.mock("@/lib/ws/connection", () => ({ getWebSocketClient: () => null }));
 
@@ -29,9 +33,9 @@ function renderNotes() {
   });
 }
 
-it("keeps the current release readable after opening and marking the notes seen", () => {
+it("keeps the current release readable after opening and marking the notes seen", async () => {
   const { result } = renderNotes();
-  act(() => result.current.notes.openDialog());
+  await act(async () => result.current.notes.openDialog());
   expect(result.current.notes.unseenEntries).toEqual([latest]);
   expect(result.current.notes.hasUnseen).toBe(false);
   expect(persist).toHaveBeenCalledWith(
@@ -43,8 +47,9 @@ it("keeps the current release readable after opening and marking the notes seen"
   expect(result.current.notes.unseenEntries).toEqual([latest]);
 });
 
-it("opens every unseen release even when notification badges are disabled", () => {
+it("opens every unseen release even when notification badges are disabled", async () => {
   const { result } = renderNotes();
+  await act(async () => {});
   act(() => {
     const state = result.current.store.getState();
     state.setUserSettings({
@@ -56,6 +61,6 @@ it("opens every unseen release even when notification badges are disabled", () =
   });
   expect(result.current.notes.showTopbarButton).toBe(false);
   expect(result.current.notes.hasNotes).toBe(true);
-  act(() => result.current.notes.openDialog());
+  await act(async () => result.current.notes.openDialog());
   expect(result.current.notes.unseenEntries).toEqual([latest, previous]);
 });

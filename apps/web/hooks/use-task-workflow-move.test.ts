@@ -31,6 +31,12 @@ vi.mock("@/components/toast-provider", () => ({
   useToast: () => ({ toast: mockToast }),
 }));
 
+// The hook records transition refusals in the app store (fork behaviour), so it
+// needs a provider around the render.
+vi.mock("@/hooks/domains/task/use-task-transition-failure", () => ({
+  useReportTransitionFailure: () => vi.fn(),
+}));
+
 vi.mock("@/lib/api", () => ({
   bulkMoveSelectedTasks: vi.fn(),
   getBulkMoveApiError: vi.fn(() => null),

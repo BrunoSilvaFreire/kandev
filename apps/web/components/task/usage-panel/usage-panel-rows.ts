@@ -191,7 +191,9 @@ function emptySessionRow(
   return {
     key: `session:${session.id}`,
     primary: sessionLabel(session, row, args.profiles, args.deletedProfile, unknown),
-    secondary: null,
+    // A session with no usage and no name is otherwise indistinguishable from every
+    // other placeholder row, so its short id rides along as the detail line.
+    secondary: session.name ? null : shortId(session.id) || null,
     title: session.name ? null : shortId(session.id) || null,
     totals,
     isSession: true,

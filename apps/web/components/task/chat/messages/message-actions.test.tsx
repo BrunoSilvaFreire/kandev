@@ -132,10 +132,13 @@ describe("MessageActions timestamp tooltip", () => {
     const timeEl = container.querySelector("time");
     expect(timeEl).not.toBeNull();
     expect(timeEl?.getAttribute("dateTime")).toBe(MESSAGE_TIMESTAMP);
+    // Regional conventions follow the resolved message-time locale, not the test
+    // host's default locale.
     expect(timeEl?.getAttribute("title")).toBe(
-      new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" }).format(
-        new Date(MESSAGE_TIMESTAMP),
-      ),
+      new Intl.DateTimeFormat(resolveMessageTimeLocale(), {
+        dateStyle: "short",
+        timeStyle: "short",
+      }).format(new Date(MESSAGE_TIMESTAMP)),
     );
   });
 
@@ -207,7 +210,7 @@ describe("MessageActions timestamp tooltip", () => {
 describe("MessageActions timestamp tooltip on touch devices", () => {
   it("exposes the full absolute time via a tap-to-open drawer instead of relying on hover-only title", () => {
     TOUCH_DRAWER.enabled = true;
-    const expectedAbsoluteTime = new Intl.DateTimeFormat(undefined, {
+    const expectedAbsoluteTime = new Intl.DateTimeFormat(resolveMessageTimeLocale(), {
       dateStyle: "short",
       timeStyle: "short",
     }).format(new Date(MESSAGE_TIMESTAMP));

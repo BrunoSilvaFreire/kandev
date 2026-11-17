@@ -78,7 +78,8 @@ function isMorePanelActive(activePanel: MobileSessionPanel): boolean {
     activePanel === "usage" ||
     activePanel === "documents" ||
     activePanel === "task-history" ||
-    activePanel === "completion-requirements"
+    activePanel === "completion-requirements" ||
+    activePanel === "background-work"
   );
 }
 
@@ -234,9 +235,7 @@ function buildTrailingNavItems(input: {
     input.hasBackgroundWork ||
     input.mobilePluginPanelsAvailable;
   return [
-    ...(showsPanels
-      ? [panelsNavItem(input.activePanel, input.onOpenPluginPicker, input.t)]
-      : []),
+    ...(showsPanels ? [panelsNavItem(input.activePanel, input.onOpenPluginPicker, input.t)] : []),
     ...(input.showStatus
       ? [
           {

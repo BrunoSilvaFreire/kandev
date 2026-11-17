@@ -10,6 +10,7 @@ const responsive = vi.hoisted(() => ({
 }));
 const EMPTY_CANDIDATES: never[] = [];
 const VIEW_PICKER_TEST_ID = "threads-view-picker";
+const LAYOUT_SELECT_TEST_ID = "threads-layout-select";
 const VIEW_SETTINGS_TEST_ID = "threads-view-settings";
 const MOBILE_VIEW_TRIGGER_TEST_ID = "threads-mobile-view-trigger";
 const DELETE_ACTION_TEST_ID = "threads-view-delete";
@@ -305,9 +306,11 @@ describe("Threads Display settings", () => {
     });
     const view = render(controls());
     expect(screen.queryByTestId("threads-layout-shortcut")).toBeNull();
-    expect(screen.queryByRole("combobox")).toBeNull();
+    // The fork keeps a workflow-group combobox in the toolbar; the layout selector
+    // itself must stay inside the configurator.
+    expect(screen.queryByTestId(LAYOUT_SELECT_TEST_ID)).toBeNull();
     fireEvent.click(screen.getByTestId(VIEW_SETTINGS_TEST_ID));
-    fireEvent.keyDown(screen.getByTestId("threads-layout-select"), { key: "ArrowDown" });
+    fireEvent.keyDown(screen.getByTestId(LAYOUT_SELECT_TEST_ID), { key: "ArrowDown" });
     fireEvent.keyDown(await screen.findByRole("option", { name: "Grid" }), { key: "Enter" });
     expect(state.updateThreadViewDraft).toHaveBeenCalledExactlyOnceWith({ layout: "grid" });
     view.rerender(controls());
@@ -327,12 +330,12 @@ describe("Threads Display settings", () => {
     render(controls());
     expect(screen.queryByTestId("threads-layout-shortcut")).toBeNull();
     fireEvent.click(screen.getByTestId(VIEW_SETTINGS_TEST_ID));
-    expect(screen.getByTestId("threads-layout-select").textContent).toBe("Grid");
+    expect(screen.getByTestId(LAYOUT_SELECT_TEST_ID).textContent).toBe("Grid");
     const toggle = screen.getByRole("switch", { name: "Auto-hide composer" });
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(toggle);
     expect(state.updateThreadViewDraft).toHaveBeenLastCalledWith({ autoHideComposer: false });
-    fireEvent.keyDown(screen.getByTestId("threads-layout-select"), { key: "ArrowDown" });
+    fireEvent.keyDown(screen.getByTestId(LAYOUT_SELECT_TEST_ID), { key: "ArrowDown" });
     fireEvent.keyDown(await screen.findByRole("option", { name: "Columns" }), { key: "Enter" });
     expect(state.updateThreadViewDraft).toHaveBeenLastCalledWith({ layout: "columns" });
     expect(screen.getByLabelText("Maximum chats")).toBeTruthy();

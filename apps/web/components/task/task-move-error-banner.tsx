@@ -10,7 +10,7 @@ import {
 } from "@/lib/tasks/transition-failure";
 import { IconX } from "@tabler/icons-react";
 import { Button } from "@kandev/ui/button";
-import { useAppStore } from "@/components/state-provider";
+import { useOptionalAppStore, useOptionalAppStoreApi } from "@/components/state-provider";
 import { useOpenTaskPlan } from "@/hooks/domains/task/use-task-transition-failure";
 import { getTaskMoveErrorDetail } from "./task-move-error-message";
 import { TransitionFailureDetails } from "./transition-failure-details";
@@ -74,8 +74,10 @@ export function TaskTransitionFailureBanner({ record }: { record: TransitionFail
  */
 export function TransitionFailureNotice() {
   const { t } = useTranslation();
-  const failure = useAppStore((state) => state.transitionFailureNotice);
-  const dismiss = useAppStore((state) => state.setTransitionFailureNotice);
+  // Rendered from the app shell, which some hosts mount without a store provider.
+  const failure = useOptionalAppStore((state) => state.transitionFailureNotice, null);
+  const storeApi = useOptionalAppStoreApi();
+  const dismiss = () => storeApi?.getState().setTransitionFailureNotice(null);
   if (!failure) return null;
   const headlineKey = transitionFailureHeadlineKey(failure.code);
   return (
@@ -93,7 +95,7 @@ export function TransitionFailureNotice() {
             size="icon"
             className="h-6 w-6 shrink-0 cursor-pointer [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
             aria-label={t("common:close")}
-            onClick={() => dismiss(null)}
+            onClick={() => dismiss()}
             data-testid="transition-failure-notice-dismiss"
           >
             <IconX className="h-4 w-4" />

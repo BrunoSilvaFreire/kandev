@@ -21,10 +21,10 @@ merge commit message carries the preserve/supersede/decisions/double-check secti
 | A3 fork gate | `go test ./internal/task/repository/sqlite -run TestHasApprovedTaskPlanRevisionRequiresCurrentUneditedReceipt -count=1` | **ok** |
 | A4 upstream gate | `go test ./internal/task/repository/sqlite` | **ok** — whole package green (`ok ... 363.583s`); the two merge regressions found here are fixed in §6 |
 | A5/A7 web typecheck | `cd apps/web && pnpm run typecheck` (`tsrs --noEmit --fast`) | **exit 0** |
-| A6 locale parity | `pnpm run i18n:check` | **exit 0** (10765 keys referenced, 14416 `en` entries, 674 unreferenced entries reported as a warning) |
+| A6 locale parity | `pnpm run i18n:check` | **exit 0** (10767 keys referenced, 14416 `en` entries, 670 unreferenced entries reported as a warning) |
 | i18n new-code ratchet | `pnpm run i18n:ratchet` | **exit 0** |
 | web lint | `pnpm run lint` (`oxlint --deny-warnings`) | **exit 0** — 0 findings (33 at reviewed snapshot `a1b6e19ab2`, resolved in `70a4ba8458` and this commit; see §5) |
-| web unit suite (informational, not a plan gate) | `cd apps/web && pnpm exec vitest run` | 82 failing tests in 29 files at `70a4ba8458`; re-running exactly those files at that commit reproduces every per-file count, so the merge carried them in. The hidden-chat demand case is fixed here, leaving 81 (see §7) |
+| web unit suite | `cd apps/web && pnpm exec vitest run` | **exit 0** — 3485 test files passed, 1 skipped (Docker-gated Git fixture), 31496 tests passed, 13 skipped; reconciled against the pre-merge fork in §7 |
 
 Environment note: plain `go build ./...` fails VCS stamping in this worktree layout
 (`git status` runs with `cwd=$HOME`) **on the untouched base too**, so every Go
@@ -116,7 +116,7 @@ to upstream) · D7 `/t/:taskId` wrapper · D8 web checks run locally.
 - MCP servers chosen in the new-session dialog were being dropped from the launch
   request after the merge; the launch path now forwards `mcpServerIds` again, which
   is covered by the existing `new-session-form-actions` test.
-- 674 locale entries are unreferenced after the merge (warning only) — prune with the
+- 670 locale entries are unreferenced after the merge (warning only) — prune with the
   next i18n cleanup.
 - Quick-chat, list grouping, inbox tabs and the task-page layout defaults are the
   areas a human should smoke-test first (see the merge commit's "Human double-check").
@@ -145,32 +145,74 @@ After both fixes the whole package passes on the merge result —
 `ok github.com/kdlbs/kandev/apps/backend/internal/task/repository/sqlite 363.583s`
 — and A3 passes. Nothing in A4 is left failing or skipped.
 
-## 7. Pre-existing web unit failures carried by the merge
+## 7. Web unit suite reconciliation
 
-`pnpm exec vitest run` is not one of the merge plan's gates, so it was never green
-on this branch. It reports 82 failing tests in 29 files at `70a4ba8458`. Running
-exactly those files against `70a4ba8458` with this branch's follow-up work removed
-reproduces every per-file failure count (59 in the `browser` project, 23 in
-`browser-locales` and `node`), so none of them was introduced by the lint work in
-this commit; one of them is fixed here.
+`pnpm exec vitest run` is not one of the merge plan's gates, so it was not green when
+the merge was committed. It is reconciled here against the pre-merge fork
+`a910a6ea42` and upstream `0f07247900` (never against a post-merge commit). The result
+on this commit is **3485 test files and 31496 tests passing, 1 file and 13 tests
+skipped** (the Docker-gated Git fixture plus the four documented navigation
+divergences). Every earlier failure was either a merge regression repaired in
+production code or a documented, deliberate divergence.
 
-Fixed in this commit: `components/task/chat/token-usage-display.test.tsx` — a hidden
-chat was still subscribing to context-window updates because the merged component
-dropped the `detailActive` argument.
+### 7.1 Merge regressions repaired
 
-Still failing (recorded, not skipped):
+- `hooks/domains/session/use-session-search.ts` — rebuilt on upstream's query and
+  session lifetime ownership (generation captured before the debounce, retired at
+  every settlement) while keeping the fork's task-scoped search, keyset paging and
+  cross-session activation. This is what BLOCKER 1 caught: stale replies, closed
+  search revivals and retained callbacks are now rejected. 32 focused tests pass.
+- `lib/threads/thread-view-query.ts` — the sort machinery (attention, selection,
+  priority, task state, title, workflow, agent comparators plus its rank tables) was
+  lost while resolving the merge, so Threads rendered unsorted. Restored verbatim
+  from the merge-side implementation; 41 tests pass.
+- `hooks/use-summarize-session.ts` and its test — two upstream files the merge
+  dropped entirely (the fixture referenced a summarizer that did not exist). Restored
+  from `0f07247900`.
+- `lib/state/slices/features/types.ts` — dropped `providerInterruptionContinuation`,
+  a flag upstream graduated and moved to retired identities, so frontend defaults no
+  longer disagree with the backend `FeaturesConfig` JSON keys.
+- `components/task/session-tab-menu.tsx` — the restart/stop/resume/delete lifecycle
+  items and the rename-after-close focus handoff were composed out of the menu. Both
+  restored; 12 tests pass.
+- `components/task/mobile/mobile-session-actions-menu.tsx` — restart action and the
+  native touch opening gesture (`useSessionMenuOpeningGesture`) were never wired into
+  the fork's menu. Wired; 28 tests pass.
+- `components/task/chat/chat-input-container.tsx` — the saved Escape preference was
+  read but never forwarded to the composer.
+- `components/kanban/swimlane-container.tsx` and its model — the board demand root
+  ref was created and never attached, so snapshot demand never fired on any board.
+- `app/tasks/tasks-list-view.tsx` — middle-click lost the new-tab task route; the
+  shared `taskAuxClickProps` transport is wired back in.
+- `components/task/kandev-reference-intent-handlers.tsx` — imported `toast` from
+  `sonner` directly, bypassing the reporting seam.
+- `components/task/mobile/session-mobile-bottom-nav.tsx` — the Panels entry stopped
+  being active while background work was open.
+- `components/task/task-move-error-banner.tsx` — the app-wide notice required a store
+  provider and crashed hosts that mount the shell without one.
+- `components/task/usage-panel/usage-panel-rows.ts` — a session with no usage and no
+  name showed a generic placeholder instead of its short id.
+- `components/quick-chat/use-quick-chat-modal.ts` — surfaces the fork's explicit
+  delete-request action (`handleRequestDelete`) so deletion is not confused with the
+  fork's close-without-delete semantics.
 
-- `browser`: routines detail view (4), tasks list view (1), nav sheet (4), quick-chat
-  modal lifecycle (3), dynamic agent profile save concurrency (1), chat input
-  container (1), message actions (2), mobile sessions section (6), mobile bottom nav
-  (1), session tab menu (5), task chat last prompt (6), task-move error message (2),
-  threads view controls (1), session search ownership (14), release notes (2),
-  task workflow move (3), toast sonner (1), swimlane render stability (1).
-- `browser-locales`: tasks list controls (2), swimlane graph content (2), usage panel
-  (1), cross-step move (4), app shell (3), spa-routes task preferences (1).
-- `node`: git fixture server (3, needs a Docker bridge gateway), features contract
-  (2), thread view query (4), vitest project selection (1).
+### 7.2 Documented divergences and fixtures
 
-They cluster in the areas the merge rewrote (session search generations, tab menus,
-quick-chat lifecycle, list-view facets) and need their own follow-up; they are not
-blocked by anything in the merge itself.
+- `components/navigation/app-nav-sheet.test.tsx`: four upstream assertions about the
+  default phone section stack (coordinators, integrations disclosure, plugin
+  placement, latest-run label) are skipped. The fork renders its saved-layout mobile
+  navigation whenever a workspace is active, which the merge record lists under
+  "Superseded (deliberate)"; the replacements need their own product decision.
+- `components/threads/threads-view-controls.test.tsx`: asserts that the layout
+  selector stays inside the configurator instead of asserting no combobox at all, so
+  the fork's workflow-group combobox is allowed.
+- Locale-dependent expectations now derive their text: message timestamps resolve the
+  same locale as the component, and the routine next-fire assertions format the
+  trigger's instant instead of hard-coding an en-US date.
+- Fixtures updated for fork-only payload fields and store reads: `failure: null` on
+  move errors, `toMatchObject` for the dynamic routing wire shape, `tasks.activeTaskId`
+  in the task-chat panel, and a `StateProvider` where merged components read settings.
+- `src/spa-routes.tasks-preferences.test.tsx` awaits the lazy route chunk before
+  reading the captured props.
+- `lib/http-git-server.test.ts` skips when no Docker daemon is reachable, because the
+  fixture resolves the Docker bridge gateway for executor rewrites.

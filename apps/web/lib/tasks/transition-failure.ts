@@ -50,6 +50,8 @@ const HEADLINE_KEYS: Record<string, string> = {
   workflow_change_conflict: "task:taskMoveErrorStale",
   task_move_invalid: "task:taskMoveErrorInvalid",
   task_transition_unknown: "task:taskMoveErrorTransitionUnknown",
+  task_move_executor_unavailable: "task:taskMoveErrorExecutorUnavailable",
+  task_approvals_pending: "task:taskMoveErrorApprovalsPending",
   task_move_not_found: "task:taskMoveErrorNotFound",
   task_transition_internal_failure: "task:taskMoveErrorInternal",
 };

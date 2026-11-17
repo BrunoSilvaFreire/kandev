@@ -29,6 +29,7 @@ import {
 } from "@/lib/api/domains/task-activity-api";
 import { useToast } from "@/components/toast-provider";
 import { MobilePickerSheet } from "./mobile-picker-sheet";
+import { useSessionMenuOpeningGesture } from "./use-session-menu-opening-gesture";
 import type { TaskSessionState } from "@/lib/types/http";
 
 function useStepVisits(taskId: string, open: boolean) {
@@ -256,9 +257,11 @@ function MobileSessionVisitSheet({
 function SessionActionsTrigger({
   triggerRef,
   label,
+  triggerProps,
 }: {
   triggerRef: RefObject<HTMLButtonElement | null>;
   label: string;
+  triggerProps: ReturnType<typeof useSessionMenuOpeningGesture>["triggerProps"];
 }) {
   return (
     <DropdownMenuTrigger asChild>
@@ -267,7 +270,7 @@ function SessionActionsTrigger({
         variant="ghost"
         size="icon-sm"
         className="cursor-pointer h-11 w-11 md:h-7 md:w-7"
-        onClick={(e) => e.stopPropagation()}
+        {...triggerProps}
         aria-label={label}
       >
         <IconDotsVertical className="h-4 w-4" />
@@ -276,33 +279,134 @@ function SessionActionsTrigger({
   );
 }
 
+/** Runs the delete confirmation after the menu has closed and restored focus. */
+function confirmDeleteAfterClose(
+  event: Event,
+  pendingDelete: React.RefObject<boolean>,
+  onAskDelete: () => void,
+): void {
+  if (!pendingDelete.current) return;
+  event.preventDefault();
+  pendingDelete.current = false;
+  onAskDelete();
+}
+
+/** Workflow-step association entry: a sheet action on touch, a submenu on desktop. */
+function SessionActionsVisitEntry({
+  isMobile,
+  visitMenuOpen,
+  setVisitMenuOpen,
+  visitProps,
+}: {
+  isMobile: boolean;
+  visitMenuOpen: boolean;
+  setVisitMenuOpen: (open: boolean) => void;
+  visitProps: React.ComponentProps<typeof SessionStepVisitMenuItems>;
+}) {
+  const { t } = useTranslation();
+  if (isMobile) {
+    return (
+      <DropdownMenuItem
+        className="[@media(pointer:coarse)]:min-h-11"
+        onSelect={() => setVisitMenuOpen(true)}
+      >
+        {t("task:associateWorkflowStep")}
+      </DropdownMenuItem>
+    );
+  }
+  return (
+    <DropdownMenuSub open={visitMenuOpen} onOpenChange={setVisitMenuOpen}>
+      <DropdownMenuSubTrigger className="[@media(pointer:coarse)]:min-h-11">
+        {t("task:associateWorkflowStep")}
+      </DropdownMenuSubTrigger>
+      <DropdownMenuSubContent className="max-h-72 w-64 overflow-y-auto">
+        <SessionStepVisitMenuItems {...visitProps} />
+      </DropdownMenuSubContent>
+    </DropdownMenuSub>
+  );
+}
+
+/** Lifecycle actions plus the handoff submenu, split out of the menu content. */
+function SessionActionsMenuFooter({
+  state,
+  onStop,
+  onResume,
+  onRestart,
+  isRestarting,
+  requestDelete,
+  hasLifecycleAction,
+  taskId,
+  onHandoffProfile,
+}: {
+  state: TaskSessionState | null;
+  onStop: () => void;
+  onResume: () => void;
+  onRestart: () => void;
+  isRestarting: boolean;
+  requestDelete: () => void;
+  hasLifecycleAction: boolean;
+  taskId: string;
+  onHandoffProfile: (profileId: string) => void;
+}) {
+  return (
+    <>
+      <DropdownMenuSeparator />
+      <SessionLifecycleMenuItems
+        state={state}
+        onStop={onStop}
+        onResume={onResume}
+        onRestart={onRestart}
+        isRestarting={isRestarting}
+        onDelete={requestDelete}
+      />
+      {hasLifecycleAction && <DropdownMenuSeparator />}
+      <HandoffDropdownMenuSub taskId={taskId} onSelectProfile={onHandoffProfile} />
+    </>
+  );
+}
+
+/** Keeps restart visible while pending and disables competing actions for the same target. */
 function SessionLifecycleMenuItems({
   state,
   onStop,
   onResume,
+  onRestart,
+  isRestarting,
   onDelete,
 }: {
   state: TaskSessionState | null;
   onStop: () => void;
   onResume: () => void;
+  onRestart: () => void;
+  isRestarting: boolean;
   onDelete: () => void;
 }) {
   const { t } = useTranslation();
   return (
     <>
       {state && isSessionStoppable(state) && (
-        <DropdownMenuItem className="cursor-pointer" onSelect={onStop}>
+        <DropdownMenuItem className="cursor-pointer" onSelect={onStop} disabled={isRestarting}>
           {t("task:stop")}
         </DropdownMenuItem>
       )}
+      {(isRestarting || (state && isSessionStoppable(state))) && (
+        <DropdownMenuItem
+          className="cursor-pointer max-md:min-h-11 [@media(pointer:coarse)]:min-h-11"
+          onSelect={onRestart}
+          disabled={isRestarting}
+        >
+          {t("task:restartSession")}
+        </DropdownMenuItem>
+      )}
       {state && isSessionResumable(state) && (
-        <DropdownMenuItem className="cursor-pointer" onSelect={onResume}>
+        <DropdownMenuItem className="cursor-pointer" onSelect={onResume} disabled={isRestarting}>
           {t("task:resume")}
         </DropdownMenuItem>
       )}
       {state && isSessionDeletable(state) && (
         <DropdownMenuItem
           className="cursor-pointer text-destructive focus:text-destructive"
+          disabled={isRestarting}
           onSelect={onDelete}
         >
           {t("task:delete")}
@@ -322,8 +426,8 @@ export function SessionActionsMenu({
   onSetPrimary,
   onStop,
   onResume,
-  onRestart: _onRestart,
-  isRestarting: _isRestarting = false,
+  onRestart,
+  isRestarting = false,
   onAskDelete,
   onHandoffProfile,
 }: {
@@ -342,6 +446,7 @@ export function SessionActionsMenu({
   onHandoffProfile: (profileId: string) => void;
 }) {
   const { isMobile } = useResponsiveBreakpoint();
+  const { open, setOpen, triggerProps } = useSessionMenuOpeningGesture();
   const pendingDelete = useRef(false);
   const [visitMenuOpen, setVisitMenuOpen] = useState(false);
   const { visits, loading: visitsLoading } = useStepVisits(taskId, visitMenuOpen);
@@ -355,6 +460,11 @@ export function SessionActionsMenu({
   return (
     <SessionActionsMenuContent
       triggerRef={triggerRef}
+      menuOpen={open}
+      onMenuOpenChange={setOpen}
+      triggerProps={triggerProps}
+      isRestarting={isRestarting}
+      onRestart={onRestart ?? (() => {})}
       isPrimary={isPrimary}
       state={state}
       isMobile={isMobile}
@@ -384,6 +494,11 @@ function sessionHasLifecycleAction(state: TaskSessionState | null): boolean {
 /** Menu + sheet markup for the session actions trigger. */
 function SessionActionsMenuContent({
   triggerRef,
+  menuOpen,
+  onMenuOpenChange,
+  triggerProps,
+  isRestarting,
+  onRestart,
   isPrimary,
   state,
   isMobile,
@@ -401,6 +516,11 @@ function SessionActionsMenuContent({
   hasLifecycleAction,
 }: {
   triggerRef: React.RefObject<HTMLButtonElement | null>;
+  menuOpen: boolean;
+  onMenuOpenChange: (open: boolean) => void;
+  triggerProps: React.ComponentProps<typeof SessionActionsTrigger>["triggerProps"];
+  isRestarting: boolean;
+  onRestart: () => void;
   isPrimary: boolean;
   state: TaskSessionState | null;
   isMobile: boolean;
@@ -420,17 +540,16 @@ function SessionActionsMenuContent({
   const { t } = useTranslation();
   return (
     <>
-      <DropdownMenu>
-        <SessionActionsTrigger triggerRef={triggerRef} label={t("task:sessionActions")} />
+      <DropdownMenu modal open={menuOpen} onOpenChange={onMenuOpenChange}>
+        <SessionActionsTrigger
+          triggerRef={triggerRef}
+          label={t("task:sessionActions")}
+          triggerProps={triggerProps}
+        />
         <DropdownMenuContent
           align="end"
           onClick={(e) => e.stopPropagation()}
-          onCloseAutoFocus={(event) => {
-            if (!pendingDelete.current) return;
-            event.preventDefault();
-            pendingDelete.current = false;
-            onAskDelete();
-          }}
+          onCloseAutoFocus={(event) => confirmDeleteAfterClose(event, pendingDelete, onAskDelete)}
         >
           <DropdownMenuItem
             className="cursor-pointer"
@@ -440,32 +559,23 @@ function SessionActionsMenuContent({
             {t("task:setAsPrimary")}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
-          {isMobile ? (
-            <DropdownMenuItem
-              className="[@media(pointer:coarse)]:min-h-11"
-              onSelect={() => setVisitMenuOpen(true)}
-            >
-              {t("task:associateWorkflowStep")}
-            </DropdownMenuItem>
-          ) : (
-            <DropdownMenuSub open={visitMenuOpen} onOpenChange={setVisitMenuOpen}>
-              <DropdownMenuSubTrigger className="[@media(pointer:coarse)]:min-h-11">
-                {t("task:associateWorkflowStep")}
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="max-h-72 w-64 overflow-y-auto">
-                <SessionStepVisitMenuItems {...visitProps} />
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          )}
-          <DropdownMenuSeparator />
-          <SessionLifecycleMenuItems
+          <SessionActionsVisitEntry
+            isMobile={isMobile}
+            visitMenuOpen={visitMenuOpen}
+            setVisitMenuOpen={setVisitMenuOpen}
+            visitProps={visitProps}
+          />
+          <SessionActionsMenuFooter
             state={state}
             onStop={onStop}
             onResume={onResume}
-            onDelete={requestDelete}
+            onRestart={onRestart}
+            isRestarting={isRestarting}
+            requestDelete={requestDelete}
+            hasLifecycleAction={hasLifecycleAction}
+            taskId={taskId}
+            onHandoffProfile={onHandoffProfile}
           />
-          {hasLifecycleAction && <DropdownMenuSeparator />}
-          <HandoffDropdownMenuSub taskId={taskId} onSelectProfile={onHandoffProfile} />
         </DropdownMenuContent>
       </DropdownMenu>
       {isMobile && (

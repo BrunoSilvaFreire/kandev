@@ -13,6 +13,7 @@ import { t } from "@/lib/i18n";
 import { selectActiveThreads, type ActiveThread } from "./active-threads";
 import type {
   ThreadGroupKey,
+  ThreadSortKey,
   ThreadSortSpec,
   ThreadView,
   ThreadViewDraft,
@@ -270,8 +271,6 @@ function compareDates(left: string | null, right: string | null): number {
   return compareNumbers(leftRank, rightRank);
 }
 
-
-
 // eslint-disable-next-line complexity -- Each supported sort key has an explicit deterministic comparison.
 
 /** The sort a view falls back to when Selection order has no task list to rank. */
@@ -285,6 +284,113 @@ export function effectiveThreadSort(
   return sort.key === "selection" && scopeMode === "all" ? ATTENTION_SORT : sort;
 }
 
+const PRIORITY_RANK: Record<string, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+const TASK_STATE_RANK: Record<string, number> = {
+  CREATED: 0,
+  SCHEDULING: 1,
+  TODO: 2,
+  IN_PROGRESS: 3,
+  WAITING_FOR_INPUT: 4,
+  BLOCKED: 5,
+  REVIEW: 6,
+  COMPLETED: 7,
+  FAILED: 8,
+  CANCELLED: 9,
+};
+
+function compareRecentDates(left: string | null, right: string | null): number {
+  const leftRank = dateRank(left);
+  const rightRank = dateRank(right);
+  if (leftRank === null) return rightRank === null ? compareStrings(left, right) : 1;
+  if (rightRank === null) return -1;
+  return compareNumbers(rightRank, leftRank);
+}
+
+function attentionRank(status: ThreadStatus): number {
+  switch (status) {
+    case "needs_action":
+      return 0;
+    case "running":
+    case "ready_for_review":
+      return 1;
+    case "waiting":
+      return 2;
+  }
+}
+
+// eslint-disable-next-line complexity -- Each supported sort key has an explicit deterministic comparison.
+function compareSortKey(
+  left: ThreadCandidate,
+  right: ThreadCandidate,
+  key: Exclude<ThreadSortKey, "selection">,
+): number {
+  switch (key) {
+    case "attention": {
+      const bucket = compareNumbers(
+        attentionRank(left.threadStatus),
+        attentionRank(right.threadStatus),
+      );
+      return bucket !== 0 ? bucket : compareRecentDates(left.lastActivityAt, right.lastActivityAt);
+    }
+    case "lastActivityAt":
+      return compareDates(left.lastActivityAt, right.lastActivityAt);
+    case "updatedAt":
+      return compareDates(left.updatedAt, right.updatedAt);
+    case "createdAt":
+      return compareDates(left.createdAt, right.createdAt);
+    case "title":
+      return left.title.localeCompare(right.title);
+    case "taskState":
+      return compareNumbers(
+        TASK_STATE_RANK[left.taskState ?? ""] ?? Number.MAX_SAFE_INTEGER,
+        TASK_STATE_RANK[right.taskState ?? ""] ?? Number.MAX_SAFE_INTEGER,
+      );
+    case "workflow": {
+      const workflow = left.workflowName.localeCompare(right.workflowName);
+      return workflow !== 0
+        ? workflow
+        : (left.stepTitle?.localeCompare(right.stepTitle ?? "") ?? 0);
+    }
+    case "priority":
+      return compareNumbers(
+        PRIORITY_RANK[left.priority ?? ""] ?? Number.MAX_SAFE_INTEGER,
+        PRIORITY_RANK[right.priority ?? ""] ?? Number.MAX_SAFE_INTEGER,
+      );
+    case "primaryAgent":
+      return compareStrings(
+        left.primaryAgentName ?? left.primaryAgentProfileId,
+        right.primaryAgentName ?? right.primaryAgentProfileId,
+      );
+  }
+}
+
+function selectionComparator(taskIds: readonly string[]) {
+  const rankByTaskId = new Map(taskIds.map((taskId, index) => [taskId, index]));
+  const rank = (candidate: ThreadCandidate) =>
+    rankByTaskId.get(candidate.taskId) ?? Number.MAX_SAFE_INTEGER;
+  return (left: ThreadCandidate, right: ThreadCandidate) => compareNumbers(rank(left), rank(right));
+}
+
+function candidateComparator(view: ThreadView) {
+  const sort = effectiveThreadSort(view.sort, view.taskScope.mode);
+  const direction = sort.direction === "desc" ? -1 : 1;
+  const sortKey = sort.key;
+  const compare =
+    sortKey === "selection"
+      ? selectionComparator(view.taskScope.taskIds)
+      : (left: ThreadCandidate, right: ThreadCandidate) => compareSortKey(left, right, sortKey);
+  return (left: ThreadCandidate, right: ThreadCandidate) => {
+    const sorted = compare(left, right);
+    if (sorted !== 0) return sorted * direction;
+    return left.taskId.localeCompare(right.taskId);
+  };
+}
 
 function cloneViewWithDraft(
   view: ThreadView,
@@ -356,7 +462,7 @@ export function queryThreadView(
     scoped,
     effectiveView.filters,
     (candidate, dimension) => threadCandidateDimensionValue(candidate, dimension, options),
-  ).sort((left, right) => compareDates(left.updatedAt ?? null, right.updatedAt ?? null));
+  ).sort(candidateComparator(effectiveView));
 
   const deepLinkCandidate = options.requestedTaskId
     ? (candidates.find((candidate) => candidate.taskId === options.requestedTaskId) ?? null)

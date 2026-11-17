@@ -49,6 +49,9 @@ const panelState = {
 };
 const state = {
   connection: { status: "disconnected" },
+  // Task-wide prompt search reads the active task id and the session activator.
+  tasks: { activeTaskId: "task" },
+  setActiveSession: vi.fn(),
   kanbanMulti: { snapshots: {} },
   kanban: { workflowId: null, tasks: [], steps: [] },
   workflows: { items: [] },

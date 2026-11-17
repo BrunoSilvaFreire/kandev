@@ -380,6 +380,7 @@ function GroupedWorkflowItems({
  */
 export function SwimlaneContainer(containerProps: SwimlaneContainerProps) {
   const {
+    demandRootRef,
     emptyMessage,
     repoFilter,
     searchQuery,
@@ -412,7 +413,7 @@ export function SwimlaneContainer(containerProps: SwimlaneContainerProps) {
       onDragEnd={handleWorkflowDragEnd}
     >
       <SortableContext items={sortableWorkflowIds} strategy={verticalListSortingStrategy}>
-        <div className={containerClass} data-testid="swimlane-container">
+        <div ref={demandRootRef} className={containerClass} data-testid="swimlane-container">
           <GroupedWorkflowItems
             outerKey={outerKey}
             outerGroups={outerGroups}
