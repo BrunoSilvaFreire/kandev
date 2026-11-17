@@ -290,7 +290,7 @@ func TestMigration_LegacyDB_DefaultsProfileMCPSelection(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate profile schema: %v", err)
 	}
-	for _, name := range []string{"mcp_selection_mode", "mcp_selected_servers"} {
+	for _, name := range []string{"mcp_selection_mode", "mcp_selected_servers", "copilot_selected_plugins"} {
 		if _, ok := columns[name]; !ok {
 			t.Errorf("agent_profiles is missing %s after migration", name)
 		}
@@ -305,6 +305,9 @@ func TestMigration_LegacyDB_DefaultsProfileMCPSelection(t *testing.T) {
 	}
 	if profile.MCPSelectedServers == nil || len(profile.MCPSelectedServers) != 0 {
 		t.Errorf("mcp_selected_servers = %#v, want empty", profile.MCPSelectedServers)
+	}
+	if profile.CopilotSelectedPlugins == nil || len(profile.CopilotSelectedPlugins) != 0 {
+		t.Errorf("copilot_selected_plugins = %#v, want empty", profile.CopilotSelectedPlugins)
 	}
 }
 
@@ -416,4 +419,30 @@ func TestMigration_Idempotent(t *testing.T) {
 		t.Fatalf("second init (idempotent): %v", err)
 	}
 	_ = repo2
+}
+
+func TestMigration_LegacyCheckRebuildPreservesProfileSortOrder(t *testing.T) {
+	db := newLegacyDB(t)
+	if _, err := db.Exec(`ALTER TABLE agent_profiles ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO agents (id, name, created_at, updated_at) VALUES ('a1', 'legacy-order', datetime('now'), datetime('now'))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO agent_profiles (id, agent_id, name, agent_display_name, model, created_at, updated_at, sort_order)
+		VALUES ('p1', 'a1', 'legacy', 'Legacy', 'model', CURRENT_TIMESTAMP, datetime('now'), 7)`); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := newSQLiteRepository(db, db, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order int
+	if err := db.Get(&order, `SELECT sort_order FROM agent_profiles WHERE id = 'p1'`); err != nil {
+		t.Fatal(err)
+	}
+	if order != 7 {
+		t.Fatalf("sort_order after table recreation = %d, want 7", order)
+	}
+	_ = repo
 }

@@ -62,7 +62,8 @@ func (r *KubernetesExecutor) reconnect(
 	return &ExecutorInstance{
 		InstanceID: req.InstanceID, TaskID: req.TaskID, SessionID: req.SessionID,
 		RuntimeName: r.Name(), Client: client, WorkspacePath: kubernetesWorkspacePath,
-		Metadata: metadata, AuthToken: token, BootstrapNonce: req.BootstrapNonce,
+		ReusedWorkspace: true,
+		Metadata:        metadata, AuthToken: token, BootstrapNonce: req.BootstrapNonce,
 	}, nil
 }
 
@@ -320,6 +321,7 @@ func (r *KubernetesExecutor) connectRestartedKubernetesAgentctl(
 		return nil, nil, "", 0, fmt.Errorf("kubernetes lifecycle: restarted nonce handshake: %w", err)
 	}
 	createRequest := buildReconnectCreateInstanceRequest(req, remoteInstanceID)
+	applyKubernetesDurableJournalPath(createRequest, req)
 	response, err := createOrReconcileKubernetesAgentctlInstance(ctx, control, createRequest)
 	if err != nil {
 		return nil, nil, "", 0, fmt.Errorf("kubernetes lifecycle: recreate agentctl instance: %w", err)

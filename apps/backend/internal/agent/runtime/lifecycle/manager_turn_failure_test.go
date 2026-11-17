@@ -254,7 +254,7 @@ func TestTransientTurnFailureRequiresCurrentEligibleRuntime(t *testing.T) {
 		{name: "automation scope", change: func(e *AgentExecution) { e.TaskScope = TaskLaunchScopeAutomation }},
 		{name: "unknown scope", change: func(e *AgentExecution) { e.TaskScope = TaskLaunchScopeUnknown }},
 		{name: "passthrough", change: func(e *AgentExecution) { e.IsPassthrough = true }},
-		{name: "unsupported provider", change: func(e *AgentExecution) { e.AgentID = "opencode-acp" }},
+		{name: "mismatched task owner", change: func(e *AgentExecution) { e.Owner.TaskID = "other-task" }},
 		{name: "utility execution", change: func(e *AgentExecution) { e.TaskID = "" }},
 		{name: "closed stream", change: func(e *AgentExecution) {
 			e.agentctlLifecycleMu.Lock()
@@ -286,6 +286,37 @@ func TestTransientTurnFailureRequiresCurrentEligibleRuntime(t *testing.T) {
 	}
 }
 
+// TestPromptErrorRetentionUsesHostAttestation proves the host trusts the typed
+// ACP disposition for any ACP identity rather than a provider-name allowlist.
+func TestPromptErrorRetentionUsesHostAttestation(t *testing.T) {
+	fixture := readyForRetainedTurnFailure(t)
+	fixture.execution.AgentID = "custom-acp"
+
+	require.True(t, fixture.manager.handleCompleteEvent(fixture.execution, &agentctl.AgentEvent{
+		Type:                     "complete",
+		SessionID:                fixture.execution.SessionID,
+		PromptGeneration:         1,
+		Error:                    "Internal error: Failed to execute statement",
+		PromptFailureDisposition: streams.PromptFailureDispositionRetainRuntime,
+		Data:                     map[string]any{"is_error": true},
+	}))
+	require.Equal(t, v1.AgentStatusReady, fixture.execution.Status)
+	require.Nil(t, fixture.execution.ExitCode)
+	require.Nil(t, fixture.execution.FinishedAt)
+
+	var turnFailed, failed bool
+	for _, event := range fixture.manager.eventBus.(*MockEventBus).PublishedEvents {
+		switch event.Type {
+		case events.AgentTurnFailed:
+			turnFailed = true
+		case events.AgentFailed:
+			failed = true
+		}
+	}
+	require.True(t, turnFailed, "an unlisted ACP identity must publish its turn-failure event")
+	require.False(t, failed, "retained turn failure must not publish terminal execution failure")
+}
+
 func TestTransientTurnFailureDuplicateDoesNotRepublish(t *testing.T) {
 	fixture := newDispatchCompletionFixture(t, false)
 	execution := fixture.execution
@@ -314,7 +345,7 @@ func TestTransientTurnFailureDoesNotOverrideRuntimeDisconnect(t *testing.T) {
 	t.Run("disconnect before error event", func(t *testing.T) {
 		fixture := readyForRetainedTurnFailure(t)
 		execution := fixture.execution
-		fixture.manager.handleStreamDisconnectWithAttempt(execution, errors.New("stream closed"), 1, "")
+		fixture.manager.handleStreamDisconnectWithAttempt(execution, errors.New("stream closed"), 1, "", nil)
 
 		require.True(t, fixture.manager.handleCompleteEvent(execution, retainedCapacityEvent(execution)))
 		require.Equal(t, v1.AgentStatusFailed, execution.Status)
@@ -328,7 +359,7 @@ func TestTransientTurnFailureDoesNotOverrideRuntimeDisconnect(t *testing.T) {
 		execution := fixture.execution
 		require.True(t, fixture.manager.handleCompleteEvent(execution, retainedCapacityEvent(execution)))
 
-		fixture.manager.handleStreamDisconnectWithAttempt(execution, errors.New("stream closed"), 1, "")
+		fixture.manager.handleStreamDisconnectWithAttempt(execution, errors.New("stream closed"), 1, "", nil)
 		require.Equal(t, v1.AgentStatusFailed, execution.Status)
 	})
 }
@@ -351,4 +382,50 @@ func retainedCapacityEvent(execution *AgentExecution) *agentctl.AgentEvent {
 		PromptFailureDisposition: streams.PromptFailureDispositionRetainRuntime,
 		Data:                     map[string]any{"is_error": true},
 	}
+}
+
+func TestCursorResourceTurnRetention(t *testing.T) {
+	fixture := newDispatchCompletionFixture(t, false)
+	execution := fixture.execution
+	execution.TaskScope = TaskLaunchScopeTask
+	execution.AgentProfileID = "profile-cursor"
+	execution.AgentID = "cursor-acp"
+	execution.setSessionInitialized(true)
+
+	accepted := fixture.manager.handleCompleteEvent(execution, &agentctl.AgentEvent{
+		Type:                     "complete",
+		SessionID:                execution.SessionID,
+		PromptGeneration:         1,
+		Error:                    "Error: RetriableError: [resource_exhausted] Error",
+		PromptFailureDisposition: streams.PromptFailureDispositionRetainRuntime,
+		Data:                     map[string]any{"is_error": true},
+		ProviderError: &streams.ProviderError{
+			Source:     streams.ProviderErrorSourceCursorACP,
+			ProviderID: "cursor-acp",
+			Message:    "Error: RetriableError: [resource_exhausted] Error",
+			OccurredAt: time.Now().UTC(),
+		},
+	})
+	require.True(t, accepted)
+	require.NotNil(t, execution.ProviderError)
+	require.True(t, execution.ProviderError.Valid())
+	require.Equal(t, "Error: RetriableError: [resource_exhausted] Error", execution.ProviderError.Message)
+	require.Equal(t, v1.AgentStatusReady, execution.Status)
+	require.Nil(t, execution.ExitCode)
+	require.Nil(t, execution.FinishedAt)
+
+	var turnFailed, failed, ready bool
+	for _, event := range fixture.manager.eventBus.(*MockEventBus).PublishedEvents {
+		switch event.Type {
+		case "agent.turn_failed":
+			turnFailed = true
+		case "agent.failed":
+			failed = true
+		case "agent.ready":
+			ready = true
+		}
+	}
+	require.True(t, turnFailed, "retained resource error must publish its distinct turn-failure event")
+	require.False(t, failed, "retained turn failure must not publish terminal execution failure")
+	require.False(t, ready, "a failed turn must not publish successful readiness")
 }

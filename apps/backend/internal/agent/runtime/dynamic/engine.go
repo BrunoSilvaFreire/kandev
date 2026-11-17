@@ -9,10 +9,11 @@ import (
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
+
 	"github.com/kandev/kandev/internal/agent/runtime/routingerr"
 	"github.com/kandev/kandev/internal/agent/runtime/routingpolicy"
 	"github.com/kandev/kandev/internal/agent/selection"
-	"go.uber.org/zap"
 )
 
 type EngineOption func(*Engine)
@@ -61,6 +62,16 @@ func WithDecisionLogger(log *zap.Logger) EngineOption {
 	}
 }
 
+// WithEngineLogger sets the logger used for routing lifecycle events, such as
+// an account-block hold and its owner release. It defaults to a no-op logger.
+func WithEngineLogger(log *zap.Logger) EngineOption {
+	return func(engine *Engine) {
+		if log != nil {
+			engine.logger = log
+		}
+	}
+}
+
 type Engine struct {
 	mu             sync.Mutex
 	now            func() time.Time
@@ -69,7 +80,8 @@ type Engine struct {
 	persistence    Persistence
 	decisionLogger *zap.Logger
 	loader         StateLoader
-	probes         map[string]ProbeLease
+	probes         map[string][]ProbeLease
+	logger         *zap.Logger
 	// retryClaims identifies retry launches owned by this process. A durable
 	// "retrying" state can survive a restart without its in-memory owner, so
 	// manual recovery may reclaim it only when this map does not contain the
@@ -82,7 +94,8 @@ func NewEngine(options ...EngineOption) *Engine {
 		now:         time.Now,
 		circuits:    NewCircuitRegistry(),
 		states:      make(map[string]RouteState),
-		probes:      make(map[string]ProbeLease),
+		probes:      make(map[string][]ProbeLease),
+		logger:      zap.NewNop(),
 		retryClaims: make(map[string]int64),
 	}
 	for _, option := range options {
@@ -92,6 +105,15 @@ func NewEngine(options ...EngineOption) *Engine {
 }
 
 func (e *Engine) Circuits() *CircuitRegistry { return e.circuits }
+
+// CircuitSnapshots exposes the live circuits for read-only surfaces. It never
+// routes, writes, or releases anything.
+func (e *Engine) CircuitSnapshots() []CircuitSnapshot {
+	if e == nil || e.circuits == nil {
+		return []CircuitSnapshot{}
+	}
+	return e.circuits.Snapshots()
+}
 
 // ContinuationPersistence exposes the durable handoff seam without exposing
 // the engine's other persistence responsibilities to the conductor.
@@ -369,17 +391,10 @@ func (e *Engine) candidateSelectable(candidate Candidate, sessionID string, gene
 	if preferredProfileID != "" && candidate.ID != preferredProfileID {
 		return false
 	}
-	if candidate.BindingKey == "" || !e.circuits.IsOpen(candidate.BindingKey, now) {
-		return true
-	}
-	lease, ok := e.circuits.AcquireProbe(candidate.BindingKey, probeLeaseDuration)
-	if !ok {
+	if e.circuits.IsHeld(accountBlockKey(candidate.ID)) {
 		return false
 	}
-	// The caller owns the generation fencing. The conductor releases this
-	// lease after the concrete launch result is known.
-	e.probes[probeKey(sessionID, generation, candidate.ID)] = lease
-	return true
+	return e.acquireCandidateProbes(candidate, sessionID, generation, now)
 }
 
 func probeKey(sessionID string, generation int64, candidateID string) string {
@@ -492,16 +507,34 @@ func (e *Engine) ActionFor(profile Profile, candidateID string, code routingerr.
 	return ActionStop
 }
 
+// ActionForFailure resolves the saved action and any admitted keyword default
+// through one path so callers cannot disagree about whether to advance.
+func (e *Engine) ActionForFailure(profile Profile, candidateID string, failure *routingerr.Error) Action {
+	if failure == nil {
+		return ActionStop
+	}
+	action := e.ActionFor(profile, candidateID, failure.Code)
+	if candidate, ok := candidateByID(profile, candidateID); ok {
+		return keywordDefaultAction(candidate, failure, action)
+	}
+	return action
+}
+
 func actionForCandidate(candidate Candidate, code routingerr.Code) Action {
 	if candidate.Policies.Version == 0 {
-		return actionForRules(candidate.Rules, code)
+		action := actionForRules(candidate.Rules, code)
+		if action == ActionRetrySame && routingerr.HoldsUntilRelease(code) {
+			// A held candidate cannot serve the retry, so it moves on.
+			return ActionTryNext
+		}
+		return action
 	}
 	class := routingerr.ClassForCode(code)
 	policy, ok := candidate.Policies.PolicyFor(class)
 	if !ok {
 		return ActionStop
 	}
-	if policy.Retry.Enabled {
+	if policy.Retry.Enabled && !routingerr.HoldsUntilRelease(code) {
 		return ActionRetrySame
 	}
 	if policy.OnExhausted == routingpolicy.OutcomeSkip {
@@ -535,12 +568,15 @@ func (e *Engine) ApplyFailureContext(
 	if failure == nil {
 		return RouteDecision{}, ErrNoEligibleCandidate
 	}
+	if err := e.requireCurrentFailureRoute(ctx, sessionID, expectedGeneration, currentCandidateID); err != nil {
+		return RouteDecision{}, err
+	}
 	e.openCircuitForFailure(profile, currentCandidateID, failure)
 	e.releaseProbeForFailure(sessionID, expectedGeneration, currentCandidateID)
 	if candidate, ok := candidateByID(profile, currentCandidateID); ok && candidate.Policies.Version != 0 {
 		return e.applyPolicyFailure(ctx, sessionID, profile, expectedGeneration, currentCandidateID, candidate, failure)
 	}
-	action := e.ActionFor(profile, currentCandidateID, failure.Code)
+	action := e.ActionForFailure(profile, currentCandidateID, failure)
 	switch action {
 	case ActionRetrySame:
 		return e.selectContext(ctx, sessionID, profile, expectedGeneration, "", currentCandidateID, "retry")
@@ -630,6 +666,13 @@ func decodePolicyState(raw string) PolicyState {
 		return PolicyState{}
 	}
 	return state
+}
+
+// CandidateUnclassifiedEnabled reports whether a candidate's repeated
+// unclassified policy is enabled with a threshold the engine will admit.
+func CandidateUnclassifiedEnabled(profile Profile, candidateID string) bool {
+	_, threshold := candidateUnclassifiedThreshold(profile, candidateID)
+	return threshold >= 2 && threshold <= 10
 }
 
 func candidateUnclassifiedThreshold(profile Profile, candidateID string) (Candidate, int64) {
@@ -1413,6 +1456,9 @@ func (e *Engine) resumePending(
 		}
 	}
 	now := e.now()
+	if e.circuits.IsHeld(accountBlockKey(state.ExecutionProfileID)) {
+		return RouteDecision{}, e.holdPendingRouteLocked(ctx, state, now)
+	}
 	if !force && policyState.Deadline != nil && now.Before(*policyState.Deadline) {
 		return RouteDecision{}, ErrRecoveryNotDue
 	}
@@ -1433,6 +1479,22 @@ func (e *Engine) resumePending(
 	}, nil
 }
 
+// holdPendingRouteLocked refuses to resume a route on a profile that another
+// failure held after the route started waiting. The route returns to manual
+// recovery so the operator can skip to another candidate or release the hold.
+func (e *Engine) holdPendingRouteLocked(ctx context.Context, state RouteState, now time.Time) error {
+	if state.Status != routeStatusActionRequired {
+		expectedStatus := state.Status
+		state.Status = routeStatusActionRequired
+		state.UpdatedAt = now
+		if err := e.persistExpectedStatus(ctx, state.Generation, expectedStatus, state); err != nil {
+			return err
+		}
+		e.states[state.SessionID] = state
+	}
+	return ErrExecutionProfileHeld
+}
+
 // ReleaseProbe closes a successful half-open resource probe or applies the
 // standard failure backoff. It is safe to call when the selected candidate did
 // not hold a probe lease.
@@ -1442,13 +1504,15 @@ func (e *Engine) ReleaseProbe(decision RouteDecision, success bool) {
 	}
 	e.mu.Lock()
 	key := probeKey(decision.SessionID, decision.Generation, decision.ExecutionProfileID)
-	lease, ok := e.probes[key]
+	leases, ok := e.probes[key]
 	if ok {
 		delete(e.probes, key)
 	}
 	e.mu.Unlock()
 	if ok {
-		e.circuits.ReleaseProbe(lease, success, circuitBackoff)
+		for _, lease := range leases {
+			e.circuits.ReleaseProbe(lease, success, circuitBackoff)
+		}
 	}
 }
 
@@ -1457,12 +1521,14 @@ func (e *Engine) discardProbe(decision RouteDecision) {
 		return
 	}
 	key := probeKey(decision.SessionID, decision.Generation, decision.ExecutionProfileID)
-	lease, ok := e.probes[key]
+	leases, ok := e.probes[key]
 	if ok {
 		delete(e.probes, key)
 	}
 	if ok {
-		e.circuits.ReleaseProbe(lease, false, 0)
+		for _, lease := range leases {
+			e.circuits.ReleaseProbe(lease, false, 0)
+		}
 	}
 }
 
@@ -1471,23 +1537,40 @@ func (e *Engine) releaseProbeForFailure(sessionID string, generation int64, cand
 }
 
 func (e *Engine) openCircuitForFailure(profile Profile, candidateID string, failure *routingerr.Error) {
-	if failure == nil || e.circuits == nil || !qualifiesForCircuit(failure.Code) {
+	if failure == nil || e.circuits == nil {
+		return
+	}
+	if routingerr.HoldsUntilRelease(failure.Code) {
+		// The restriction belongs to this execution profile's account; its
+		// credential binding and model stay available to sibling profiles.
+		// A failed save is logged and kept pending by the registry, and the
+		// hold stays in memory, so routing proceeds without the profile.
+		_ = e.HoldAccountBlock(candidateID, failure.Code)
+		return
+	}
+	if !qualifiesForCircuit(failure.Code) {
 		return
 	}
 	for _, candidate := range profile.Candidates {
 		if candidate.ID != candidateID || candidate.BindingKey == "" {
 			continue
 		}
-		until := e.now().Add(circuitBackoff)
-		if failure.ResetHint != nil && failure.ResetHint.After(until) {
-			until = *failure.ResetHint
+		failure = keywordFailureForCandidate(candidate, failure)
+		if failure.Keyword == nil {
+			e.circuits.OpenFailure(candidate.BindingKey, FailureOpen{
+				Code: failure.Code, Now: e.now(),
+				ResetHint: failure.ResetHint, ResetHintInferred: failure.ResetHintInferred,
+			})
+			return
 		}
-		e.circuits.Open(candidate.BindingKey, until, failure.Code)
+		if failure.Keyword.Action == "retry_same" && candidate.Policies.Version == 0 && len(candidate.Rules) == 0 {
+			return
+		}
+		until := keywordCircuitUntil(candidate, failure, e.now())
+		e.circuits.OpenPreservingDeadline(keywordCircuitKey(candidate, failure), until, failure.Code)
 		return
 	}
 }
-
-const circuitBackoff = time.Minute
 
 func qualifiesForCircuit(code routingerr.Code) bool {
 	switch code {

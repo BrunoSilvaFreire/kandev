@@ -21,11 +21,12 @@ const (
 	ActionWorkspaceDelete = "workspace.delete"
 
 	// Repository actions
-	ActionRepositoryList   = "repository.list"
-	ActionRepositoryCreate = "repository.create"
-	ActionRepositoryGet    = "repository.get"
-	ActionRepositoryUpdate = "repository.update"
-	ActionRepositoryDelete = "repository.delete"
+	ActionRepositoryList              = "repository.list"
+	ActionRepositoryCreate            = "repository.create"
+	ActionRepositoryGet               = "repository.get"
+	ActionRepositoryUpdate            = "repository.update"
+	ActionRepositoryDelete            = "repository.delete"
+	ActionRepositoryValidateRemoteURL = "repository.remote_url.validate"
 
 	// Repository Set actions
 	ActionRepositorySetList   = "repository_set.list"
@@ -77,6 +78,7 @@ const (
 	ActionTaskGet                   = "task.get"
 	ActionTaskUpdate                = "task.update"
 	ActionTaskRepoUpdate            = "task.repository.update"
+	ActionTaskRepoDetach            = "task.repository.detach"
 	ActionTaskDelete                = "task.delete"
 	ActionTaskMove                  = "task.move"
 	ActionTaskState                 = "task.state"
@@ -118,23 +120,31 @@ const (
 	ActionCanvasRestored                  = "canvas.restored"
 	ActionCanvasRemoved                   = "canvas.removed"
 
+	// ActionCoordinatorUpdated forwards events.CoordinatorUpdated to a
+	// coordinator's workspace subscribers.
+	ActionCoordinatorUpdated = "coordinator.updated"
+
 	ActionTaskSessionList   = "task.session.list"
 	ActionTaskSessionStatus = "task.session.status"
 	ActionTaskLaunchRecover = "task.launch.recover"
 
 	// Unified session launch
-	ActionSessionLaunch         = "session.launch"
-	ActionSessionFork           = "session.fork"
-	ActionSessionEnsure         = "session.ensure"
-	ActionSessionRecover        = "session.recover"
-	ActionSessionResetContext   = "session.reset_context"
-	ActionSessionStop           = "session.stop"
-	ActionSessionDelete         = "session.delete"
-	ActionSessionSetPrimary     = "session.set_primary"
-	ActionSessionSetStepPrimary = "session.set_step_primary"
-	ActionSessionSetPlanMode    = "session.set_plan_mode"
-	ActionSessionRename         = "session.rename"
-	ActionSessionRouteAction    = "session.route_action"
+	ActionSessionLaunch                   = "session.launch"
+	ActionSessionFork                     = "session.fork"
+	ActionSessionEnsure                   = "session.ensure"
+	ActionSessionRecoverBatch             = "session.recover_batch"
+	ActionSessionRecover                  = "session.recover"
+	ActionSessionWorkspaceRecoveryGet     = "session.workspace_recovery.get"
+	ActionSessionWorkspaceRecoveryChanged = "session.workspace_recovery.changed"
+	ActionSessionRuntimeStorageChanged    = "task_session.runtime_storage_changed"
+	ActionSessionResetContext             = "session.reset_context"
+	ActionSessionStop                     = "session.stop"
+	ActionSessionDelete                   = "session.delete"
+	ActionSessionSetPrimary               = "session.set_primary"
+	ActionSessionSetStepPrimary           = "session.set_step_primary"
+	ActionSessionSetPlanMode              = "session.set_plan_mode"
+	ActionSessionRename                   = "session.rename"
+	ActionSessionRouteAction              = "session.route_action"
 
 	// Agent actions
 	ActionAgentList   = "agent.list"
@@ -206,10 +216,11 @@ const (
 	ActionSystemMetricsUnsubscribe = "system.metrics.unsubscribe"
 
 	// Message actions
-	ActionMessageAdd    = "message.add"
-	ActionMessageGet    = "message.get"
-	ActionMessageList   = "message.list"
-	ActionMessageSearch = "message.search"
+	ActionMessageAdd                 = "message.add"
+	ActionMessageDismissGitPushError = "message.dismiss_git_push_error"
+	ActionMessageGet                 = "message.get"
+	ActionMessageList                = "message.list"
+	ActionMessageSearch              = "message.search"
 
 	// Notification actions (server -> client)
 	ActionACPProgress                    = "acp.progress"
@@ -282,6 +293,7 @@ const (
 	ActionSessionTurnStarted            = "session.turn.started"
 	ActionSessionTurnCompleted          = "session.turn.completed"
 	ActionSessionTurnRemoved            = "session.turn.removed"
+	ActionSessionTurnChangesUpdated     = "session.turn.changes.updated"
 	ActionSessionAvailableCommands      = "session.available_commands"
 	ActionSessionModeChanged            = "session.mode_changed"
 	ActionSessionAgentCapabilities      = "session.agent_capabilities"
@@ -291,6 +303,7 @@ const (
 	ActionSessionLaunchWarning          = "session.launch.warning"
 	ActionSessionMCPStatusUpdated       = "session.mcp_status_updated"
 	ActionSessionInfoUpdated            = "session.info_updated"
+	ActionSessionPromptSuggestion       = "session.prompt_suggestion"
 	ActionSessionSetMode                = "session.set_mode"
 	ActionSessionTodosUpdated           = "session.todos_updated"
 	ActionSessionPromptUsage            = "session.prompt_usage"
@@ -329,9 +342,10 @@ const (
 	ActionSystemMetricsUpdated          = "system.metrics.updated"
 	ActionUpdateAvailable               = "system.update_available"
 
-	ActionAgentProfileDeleted = "agent.profile.deleted"
-	ActionAgentProfileCreated = "agent.profile.created"
-	ActionAgentProfileUpdated = "agent.profile.updated"
+	ActionAgentProfileDeleted    = "agent.profile.deleted"
+	ActionAgentProfileCreated    = "agent.profile.created"
+	ActionAgentProfileUpdated    = "agent.profile.updated"
+	ActionAgentProfilesReordered = "agent.profiles.reordered"
 
 	// ActionAgentSettingsUpdated carries a full agent settings record
 	// (dto.AgentDTO) after a settings-side change such as a custom TUI agent's
@@ -582,6 +596,8 @@ const (
 	ActionMCPGetTaskHealth               = "mcp.get_task_health"
 	ActionMCPGetAgentProfileUtilization  = "mcp.get_agent_profile_utilization"
 	ActionMCPManageInboxItem             = "mcp.manage_inbox_item"
+	ActionMCPTransferTask                = "mcp.transfer_task"
+	ActionMCPAuditTaskTransferAttempt    = "mcp.audit_task_transfer_attempt"
 	ActionMCPDeleteTask                  = "mcp.delete_task"
 	ActionMCPArchiveTask                 = "mcp.archive_task"
 	ActionMCPUpdateTaskState             = "mcp.update_task_state"
@@ -590,6 +606,7 @@ const (
 	ActionMCPCancelStepWorker            = "mcp.cancel_step_worker"
 	ActionMCPSpawnSession                = "mcp.spawn_session"
 	ActionMCPGetTaskConversation         = "mcp.get_task_conversation"
+	ActionMCPGetTaskMessageOperation     = "mcp.get_task_message_operation"
 	ActionMCPListTaskSessions            = "mcp.list_task_sessions"
 	ActionMCPListPendingAgentPermissions = "mcp.list_pending_agent_permissions"
 	ActionMCPResolveAgentPermission      = "mcp.resolve_agent_permission"
@@ -731,6 +748,7 @@ const (
 	ActionAutomationTriggerUpdate       = "automation.trigger.update"
 	ActionAutomationTriggerDelete       = "automation.trigger.delete"
 	ActionAutomationTriggerTypes        = "automation.trigger_types"
+	ActionAutomationPluginToolOptions   = "automation.plugin_tool_options"
 	ActionAutomationWebhookRevealSecret = "automation.webhook.reveal_secret"
 	ActionAutomationRunDelete           = "automation.run.delete"
 	ActionAutomationRunStop             = "automation.run.stop"

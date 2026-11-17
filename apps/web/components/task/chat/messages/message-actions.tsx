@@ -15,8 +15,7 @@ import {
   IconGitFork,
 } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
-import { formatRelativeTime } from "@/lib/utils";
-import { parseStrictRfc3339Timestamp } from "@/lib/utils/strict-timestamp";
+import { MessageTimestamp } from "./message-timestamp";
 import { formatPromptDuration, messageTurnDurationSeconds } from "@/lib/turn-duration";
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard";
 import { useAppStore } from "@/components/state-provider";
@@ -48,6 +47,7 @@ import { useTouchDrawer } from "@/hooks/use-compact-task-chrome";
 import { useTranslation } from "react-i18next";
 import { Button } from "@kandev/ui/button";
 import { forkConversation } from "@/lib/services/session-launch-service";
+import { generateUUID } from "@/lib/uuid";
 
 const ACTION_BUTTON_SIZE = "h-5 w-5 p-1";
 const ACTION_BUTTON_HOVER = "hover:bg-muted rounded";
@@ -257,51 +257,6 @@ function MessageDebugDialog({
   );
 }
 
-function MessageTimestamp({ createdAt }: { createdAt: string }) {
-  const { t } = useTranslation();
-  const usesTouchDrawer = useTouchDrawer();
-  const [open, setOpen] = useState(false);
-  if (parseStrictRfc3339Timestamp(createdAt) === null) return null;
-  const date = new Date(createdAt);
-  const absoluteTime = date.toLocaleString();
-  const timeEl = (
-    <time
-      dateTime={createdAt}
-      title={absoluteTime}
-      className="text-[10px] text-muted-foreground/60 font-mono"
-    >
-      {formatRelativeTime(createdAt)}
-    </time>
-  );
-
-  if (!usesTouchDrawer) return timeEl;
-
-  // Native `title` tooltips never fire on touch (no hover event), so coarse
-  // pointers get a tap-to-open Drawer surfacing the same absolute time.
-  return (
-    <Drawer open={open} onOpenChange={setOpen}>
-      <DrawerTrigger asChild>
-        <button
-          type="button"
-          data-testid="message-timestamp-trigger"
-          className="cursor-pointer border-0 bg-transparent p-0 text-left"
-          aria-haspopup="dialog"
-          aria-expanded={open}
-          aria-label={t("task:showFullTimestamp", { absoluteTime })}
-        >
-          {timeEl}
-        </button>
-      </DrawerTrigger>
-      <DrawerContent data-testid="message-timestamp-drawer">
-        <DrawerHeader>
-          <DrawerTitle>{t("task:messageTime")}</DrawerTitle>
-          <DrawerDescription>{absoluteTime}</DrawerDescription>
-        </DrawerHeader>
-      </DrawerContent>
-    </Drawer>
-  );
-}
-
 /** Selects the message turn and its model-specific usage multiplier. */
 function findMessageTurn(state: AppState, message: Message): Turn | null {
   const sessionId = message.session_id;
@@ -360,7 +315,7 @@ function ForkConversationAction({ message, turn }: { message: Message; turn: Tur
 
   const handleFork = async () => {
     if (!message.session_id || !message.task_id || !turn.completed_at || pending) return;
-    requestId.current ??= crypto.randomUUID();
+    requestId.current ??= generateUUID();
     setPending(true);
     setFailed(false);
     try {

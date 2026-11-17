@@ -13,8 +13,15 @@ import {
   profileModelIsDirty,
 } from "@/components/settings/profile-capability-helpers";
 import { ModelPicker, ModePicker } from "@/components/settings/profile-model-fields";
+import { ModelDiscoveryNote } from "@/components/settings/model-discovery-note";
 import type { ProfileDiscoveryStatus } from "@/hooks/domains/settings/use-profile-model-capabilities";
-import type { CommandEntry, ModelConfig, ModeEntry, ModelEntry } from "@/lib/types/http";
+import type {
+  CommandEntry,
+  ModelConfig,
+  ModeEntry,
+  ModelEntry,
+  ModelDiscovery,
+} from "@/lib/types/http";
 import {
   SettingsFieldDescription,
   SettingsFieldLabel,
@@ -23,6 +30,7 @@ import type { ProfileFormData } from "./profile-form-fields";
 import type { useProfileFormCapabilities } from "./profile-capability-helpers";
 
 type CapabilitiesRowProps = {
+  discovery?: ModelDiscovery;
   profile: ProfileFormData;
   models: ModelEntry[];
   modes: ModeEntry[];
@@ -30,6 +38,7 @@ type CapabilitiesRowProps = {
   currentModelId: string | undefined;
   currentModeId: string | undefined;
   status: ModelConfig["status"];
+  reasonCode?: string;
   discoveryState: ProfileDiscoveryStatus;
   disableUnverifiedModels: boolean;
   onChange: (patch: Partial<ProfileFormData>) => void;
@@ -40,12 +49,22 @@ type CapabilitiesRowProps = {
   modelConfig: ModelConfig;
   configOptions: SelectConfigOption[];
   configStatus: ModelConfig["status"];
+  configReasonCode?: string;
   configError: string | null;
   configIsLoading: boolean;
   onRetryConfig: () => Promise<void>;
   agentName: string;
   baselineProfile?: ProfileFormData;
+  resolveConfigurationOptions?: ModelConfigResolver;
+  onConfigurationApply?: ModelConfigApply;
 };
+
+type ModelConfigResolver = NonNullable<
+  import("@/components/model-config-selector").ModelConfigSelectorProps["resolveConfigurationOptions"]
+>;
+type ModelConfigApply = NonNullable<
+  import("@/components/model-config-selector").ModelConfigSelectorProps["onConfigurationApply"]
+>;
 
 function CapabilitiesRow(props: CapabilitiesRowProps) {
   if (props.profile.provider_kind === "openai_compatible") {
@@ -54,49 +73,106 @@ function CapabilitiesRow(props: CapabilitiesRowProps) {
   return <CapabilitiesRowContent {...props} />;
 }
 
-function CapabilitiesRowContent({
-  profile,
-  models,
-  modes,
-  commands,
-  currentModelId,
-  currentModeId,
+function StatusOrAuthMessage({
+  agentName,
   status,
-  discoveryState,
-  onChange,
-  isCompact,
   isLoading,
   onRefresh,
   error,
-  modelConfig,
-  configOptions,
-  configStatus,
-  configError,
-  configIsLoading,
-  onRetryConfig,
-  agentName,
+  reasonCode,
+  discoveryState,
+}: {
+  agentName: string;
+  status: ModelConfig["status"];
+  isLoading: boolean;
+  onRefresh: () => Promise<void>;
+  error: string | null;
+  reasonCode?: string;
+  discoveryState: ProfileDiscoveryStatus;
+}) {
+  if (status === "auth_required" || status === "not_installed") {
+    return (
+      <NoAuthPanel
+        agentName={agentName}
+        status={status}
+        isLoading={isLoading}
+        onRefresh={onRefresh}
+        error={error}
+        rawError={null}
+      />
+    );
+  }
+  return <CapabilityStatusMessage status={discoveryState} reasonCode={reasonCode} />;
+}
+
+type ModelAndModePickersProps = {
+  discovery?: ModelDiscovery;
+  profile: ProfileFormData;
+  baselineProfile?: ProfileFormData;
+  models: ModelEntry[];
+  modes: ModeEntry[];
+  currentModelId: string | undefined;
+  currentModeId: string | undefined;
+  configOptions: SelectConfigOption[];
+  onChange: (patch: Partial<ProfileFormData>) => void;
+  disableUnverifiedModels: boolean;
+  configIsLoading: boolean;
+  supportsDynamicModels?: boolean;
+  isLoading: boolean;
+  onRefresh: () => Promise<void>;
+  error: string | null;
+  showRefresh: boolean;
+  labelCls?: string;
+  gapCls: string;
+  resolveConfigurationOptions?: ModelConfigResolver;
+  onConfigurationApply?: ModelConfigApply;
+};
+
+function ModelAndModePickers({
+  discovery,
+  profile,
   baselineProfile,
+  models,
+  modes,
+  currentModelId,
+  currentModeId,
+  configOptions,
+  onChange,
   disableUnverifiedModels,
-}: CapabilitiesRowProps) {
+  configIsLoading,
+  supportsDynamicModels,
+  isLoading,
+  onRefresh,
+  error,
+  showRefresh,
+  labelCls,
+  gapCls,
+  resolveConfigurationOptions,
+  onConfigurationApply,
+}: ModelAndModePickersProps) {
   const { t } = useTranslation();
   const hasModes = modes.length > 0;
-  const activeMode = findActiveMode(modes, profile.mode, currentModeId);
-  const labelCls = isCompact ? "text-xs" : undefined;
-  const gapCls = isCompact ? "space-y-1.5" : "space-y-2";
+  const showModePicker =
+    hasModes || Boolean(profile.mode) || Boolean(currentModeId) || !disableUnverifiedModels;
 
   return (
-    <div className={gapCls}>
-      <div
-        className="flex flex-col gap-2 sm:flex-row sm:items-end"
-        data-testid="profile-capabilities-model-row"
-      >
+    <div
+      className={
+        showModePicker
+          ? "grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
+          : "grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 md:max-w-xl"
+      }
+      data-testid="profile-capabilities-model-row"
+    >
+      <div className="min-w-0">
         <div
-          className={`${hasModes ? "flex-1" : "w-full md:max-w-xl"} min-w-0 ${gapCls}`}
+          className="flex-1 min-w-0 space-y-1.5 sm:space-y-2"
           data-settings-dirty={profileModelIsDirty(profile, baselineProfile)}
           data-settings-dirty-level="container"
         >
           <SettingsFieldLabel className={labelCls}>{t("agents:startModel")}</SettingsFieldLabel>
           <ModelPicker
+            discovery={discovery}
             profile={profile}
             models={models}
             currentModelId={currentModelId}
@@ -106,32 +182,102 @@ function CapabilitiesRowContent({
             goneModelLabel={t("settings:startModelUnavailable")}
             disabled={disableUnverifiedModels}
             configOptionsLoading={configIsLoading}
-            keepOpenOnModelChange={modelConfig.supports_dynamic_models}
+            keepOpenOnModelChange={supportsDynamicModels}
+            resolveConfigurationOptions={resolveConfigurationOptions}
+            onConfigurationApply={onConfigurationApply}
           />
         </div>
-        {hasModes && (
-          <div
-            data-testid="profile-mode-field"
-            className={`flex-1 min-w-0 ${gapCls}`}
-            data-settings-dirty={profileModeIsDirty(profile, baselineProfile)}
-            data-settings-dirty-level="container"
-          >
-            <SettingsFieldLabel className={labelCls}>{t("agents:startMode")}</SettingsFieldLabel>
-            <ModePicker
-              profile={profile}
-              modes={modes}
-              currentModeId={currentModeId}
-              onChange={onChange}
-              disabled={disableUnverifiedModels}
-            />
-          </div>
-        )}
-        {status !== "auth_required" && status !== "not_installed" && (
-          <RefreshCapabilitiesButton onRefresh={onRefresh} isLoading={isLoading} error={error} />
-        )}
       </div>
+      {showModePicker && (
+        <div
+          data-testid="profile-mode-field"
+          className={`col-span-2 row-start-2 min-w-0 md:col-span-1 md:col-start-2 md:row-start-1 ${gapCls}`}
+          data-settings-dirty={profileModeIsDirty(profile, baselineProfile)}
+          data-settings-dirty-level="container"
+        >
+          <SettingsFieldLabel className={labelCls}>{t("agents:startMode")}</SettingsFieldLabel>
+          <ModePicker
+            profile={profile}
+            modes={modes}
+            currentModeId={currentModeId}
+            onChange={onChange}
+            disabled={disableUnverifiedModels}
+          />
+        </div>
+      )}
+      {showRefresh && (
+        <div
+          className={`col-start-2 row-start-1 shrink-0 ${showModePicker ? "md:col-start-3" : ""}`}
+        >
+          <RefreshCapabilitiesButton onRefresh={onRefresh} isLoading={isLoading} error={error} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CapabilitiesRowContent({
+  discovery,
+  profile,
+  models,
+  modes,
+  commands,
+  currentModelId,
+  currentModeId,
+  status,
+  reasonCode,
+  discoveryState,
+  onChange,
+  isCompact,
+  isLoading,
+  onRefresh,
+  error,
+  modelConfig,
+  configOptions,
+  configStatus,
+  configReasonCode,
+  configError,
+  configIsLoading,
+  onRetryConfig,
+  agentName,
+  baselineProfile,
+  disableUnverifiedModels,
+  resolveConfigurationOptions,
+  onConfigurationApply,
+}: CapabilitiesRowProps) {
+  const activeMode = findActiveMode(modes, profile.mode, currentModeId);
+  const labelCls = isCompact ? "text-xs" : undefined;
+  const gapCls = isCompact ? "space-y-1.5" : "space-y-2";
+  const showRefresh = status !== "auth_required" && status !== "not_installed";
+
+  return (
+    <div className={gapCls}>
+      <ModelAndModePickers
+        discovery={discovery}
+        profile={profile}
+        baselineProfile={baselineProfile}
+        models={models}
+        modes={modes}
+        currentModelId={currentModelId}
+        currentModeId={currentModeId}
+        configOptions={configOptions}
+        onChange={onChange}
+        disableUnverifiedModels={disableUnverifiedModels}
+        configIsLoading={configIsLoading}
+        supportsDynamicModels={modelConfig.supports_dynamic_models}
+        isLoading={isLoading}
+        onRefresh={onRefresh}
+        error={status === "unsupported" && reasonCode === "policy_unverified" ? null : error}
+        showRefresh={showRefresh}
+        labelCls={labelCls}
+        gapCls={gapCls}
+        resolveConfigurationOptions={resolveConfigurationOptions}
+        onConfigurationApply={onConfigurationApply}
+      />
+      <ModelDiscoveryNote discovery={discovery} />
       <ModelConfigResolutionStatus
         status={configStatus}
+        reasonCode={configReasonCode}
         error={configError}
         isLoading={configIsLoading}
         onRetry={onRetryConfig}
@@ -140,18 +286,15 @@ function CapabilitiesRowContent({
         <SettingsFieldDescription>{activeMode.description}</SettingsFieldDescription>
       )}
       {commands.length > 0 && <CommandsButton commands={commands} />}
-      {status === "auth_required" || status === "not_installed" ? (
-        <NoAuthPanel
-          agentName={agentName}
-          status={status}
-          isLoading={isLoading}
-          onRefresh={onRefresh}
-          error={error}
-          rawError={null}
-        />
-      ) : (
-        <CapabilityStatusMessage status={discoveryState} />
-      )}
+      <StatusOrAuthMessage
+        agentName={agentName}
+        status={status}
+        isLoading={isLoading}
+        onRefresh={onRefresh}
+        error={error}
+        reasonCode={reasonCode}
+        discoveryState={discoveryState}
+      />
     </div>
   );
 }
@@ -164,6 +307,8 @@ type ProfileCapabilitiesSectionProps = {
   agentName: string;
   isCompact: boolean;
   result: ReturnType<typeof useProfileFormCapabilities>;
+  resolveConfigurationOptions?: ModelConfigResolver;
+  onConfigurationApply?: ModelConfigApply;
 };
 
 export function ProfileCapabilitiesSection({
@@ -174,6 +319,8 @@ export function ProfileCapabilitiesSection({
   agentName,
   isCompact,
   result,
+  resolveConfigurationOptions,
+  onConfigurationApply,
 }: ProfileCapabilitiesSectionProps) {
   const {
     capabilities,
@@ -189,11 +336,13 @@ export function ProfileCapabilitiesSection({
     <CapabilitiesRow
       profile={profile}
       models={capabilities.models}
+      discovery={capabilities.discovery}
       modes={capabilities.modes}
       commands={capabilities.commands}
       currentModelId={capabilities.currentModelId}
       currentModeId={capabilities.currentModeId}
       status={capabilities.status}
+      reasonCode={capabilities.reasonCode}
       discoveryState={discoveryState}
       disableUnverifiedModels={discoveryState !== "ready"}
       agentName={agentName}
@@ -205,10 +354,13 @@ export function ProfileCapabilitiesSection({
       modelConfig={modelConfig}
       configOptions={configOptions}
       configStatus={configStatus}
+      configReasonCode={result.configReasonCode}
       configError={configError}
       configIsLoading={configIsLoading}
       onRetryConfig={refreshModelConfig}
       baselineProfile={baselineProfile}
+      resolveConfigurationOptions={resolveConfigurationOptions}
+      onConfigurationApply={onConfigurationApply}
     />
   );
 }

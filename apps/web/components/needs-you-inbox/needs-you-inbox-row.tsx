@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, type RefObject } from "react";
 import {
   IconChevronDown,
   IconChevronRight,
@@ -176,6 +176,7 @@ function taskHrefForBundle(bundle: ClarificationInboxBundle): string {
 // eslint-disable-next-line max-lines-per-function -- the row keeps its responsive actions and inline panel together.
 export function NeedsYouInboxRow({
   bundle,
+  allocationRef,
   onLateAnswer,
   lateAnswerState,
   selected = false,
@@ -183,6 +184,7 @@ export function NeedsYouInboxRow({
   onToggleSelected,
 }: {
   bundle: ClarificationInboxBundle;
+  allocationRef?: RefObject<HTMLElement | null>;
   onLateAnswer?: (snapshot: LateClarificationSnapshot) => Promise<MessageAdmissionOutcome>;
   lateAnswerState?: LateClarificationState;
   selected?: boolean;
@@ -192,6 +194,8 @@ export function NeedsYouInboxRow({
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
+  const rowHeaderRef = useRef<HTMLDivElement>(null);
+  const reservedSiblingRefs = useMemo(() => [rowHeaderRef], []);
   const bumpRefreshTick = useAppStore((s) => s.bumpNeedsYouInboxRefreshTick);
 
   const primaryText = rowPrimaryText(bundle, t("needsYouInbox:questionFromAgent"));
@@ -227,7 +231,7 @@ export function NeedsYouInboxRow({
       data-focused={focused ? "true" : undefined}
       className={focused ? "ring-1 ring-inset ring-ring" : undefined}
     >
-      <div className="flex items-center gap-3 px-4 py-2.5">
+      <div ref={rowHeaderRef} className="flex items-center gap-3 px-4 py-2.5">
         {onToggleSelected && (
           <Checkbox
             checked={selected}
@@ -315,7 +319,10 @@ export function NeedsYouInboxRow({
           onLateAnswer={onLateAnswer}
           lateAnswerState={lateAnswerState}
           shortcutScopeRef={rowRef}
-          maxHeightVh={50}
+          initialMaxHeightVh={50}
+          allocationRef={allocationRef}
+          anchorRef={rowRef}
+          reservedSiblingRefs={reservedSiblingRefs}
         />
       )}
     </div>

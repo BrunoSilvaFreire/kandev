@@ -6,6 +6,7 @@ import { useCallback, useMemo, useState } from "react";
 import { useAppStore, useAppStoreApi } from "@/components/state-provider";
 import { linkToTask } from "@/lib/links";
 import { useRouter } from "@/lib/routing/client-router";
+import { mapWorkflowItem } from "@/lib/routing/route-bootstrap";
 import { fetchWorkflowSnapshot, listWorkflows } from "@/lib/api";
 import { useWorkspaceSidebarTasks } from "@/hooks/domains/kanban/use-workspace-sidebar-tasks";
 import {
@@ -15,7 +16,11 @@ import {
 } from "@/hooks/use-task-actions";
 import { useTaskDetachDialog } from "@/hooks/use-detach-task";
 import { useNestTaskByDrag } from "@/hooks/use-nest-task";
-import { useTaskRemoval, useTaskRemovalSuccessNotifier } from "@/hooks/use-task-removal";
+import {
+  usePendingTaskRemovalIds,
+  useTaskRemoval,
+  useTaskRemovalSuccessNotifier,
+} from "@/hooks/use-task-removal";
 import { workspaceModeFromMetadata } from "@/lib/kanban/map-task";
 import { type Repository, type SidebarTaskPageResponse, type Task } from "@/lib/types/http";
 import type { KanbanState } from "@/lib/state/slices";
@@ -67,6 +72,7 @@ function buildSheetItems(params: {
   acknowledgedAgentErrors: Record<string, string>;
   dismissedAgentErrors: Record<string, string>;
   automaticColorSettings: SheetItemCtx["automaticColorSettings"];
+  manualColors: SheetItemCtx["manualColors"];
   pendingRemovalTaskIds: ReadonlySet<string>;
   workspaceContextAccessDenied: boolean;
 }): TaskSwitcherItem[] {
@@ -81,6 +87,7 @@ function buildSheetItems(params: {
     acknowledgedAgentErrors,
     dismissedAgentErrors,
     automaticColorSettings,
+    manualColors,
     pendingRemovalTaskIds,
     workspaceContextAccessDenied,
   } = params;
@@ -112,6 +119,7 @@ function buildSheetItems(params: {
     repositoriesById,
     stepColorById,
     automaticColorSettings,
+    manualColors,
     pendingRemovalTaskIds,
   };
   return allTasks.map((task) => toSheetItem(task, context));
@@ -143,6 +151,7 @@ export function useSheetData(workspaceId: string | null) {
   const automaticColorSettings = useAppStore(
     (state) => state.userSettings.sidebarTaskColorAutomation,
   );
+  const manualColors = useAppStore((state) => state.userSettings.sidebarTaskColors);
   const acknowledgedAgentErrors = useAppStore((state) => state.acknowledgedAgentErrors);
   const dismissedAgentErrors = useAppStore((state) => state.dismissedAgentErrors);
 
@@ -161,6 +170,7 @@ export function useSheetData(workspaceId: string | null) {
         acknowledgedAgentErrors,
         dismissedAgentErrors,
         automaticColorSettings,
+        manualColors,
         pendingRemovalTaskIds,
         workspaceContextAccessDenied,
       }),
@@ -175,6 +185,7 @@ export function useSheetData(workspaceId: string | null) {
       dismissedAgentErrors,
       wipQueueByTaskId,
       automaticColorSettings,
+      manualColors,
       pendingRemovalTaskIds,
       workspaceContextAccessDenied,
     ],
@@ -192,6 +203,7 @@ export function useSheetData(workspaceId: string | null) {
   );
 
   return {
+    allTasks,
     activeTaskId,
     selectedTaskId,
     workspaces,
@@ -313,12 +325,7 @@ async function switchWorkspace(newWorkspaceId: string, opts: SheetNavOptions) {
           ...state.workflows.items.filter(
             (w: { workspaceId: string }) => w.workspaceId !== newWorkspaceId,
           ),
-          ...newWorkspaceWorkflows.map((w) => ({
-            id: w.id,
-            workspaceId: w.workspace_id,
-            name: w.name,
-            hidden: w.hidden,
-          })),
+          ...newWorkspaceWorkflows.map(mapWorkflowItem),
         ],
         activeId: firstWorkflow.id,
         taskWorkflowCoverage,
@@ -623,13 +630,14 @@ function useSheetDeleteActions(
  * Re-parent via drag: runs the same composite nest operation the context menu
  * uses, resolving the workflow from the snapshot keys.
  */
-function useSheetNestTask() {
-  return useNestTaskByDrag();
+function useSheetNestTask(pageTasks: readonly TaskSwitcherItem[]) {
+  return useNestTaskByDrag(pageTasks);
 }
 
 export function useSheetArchiveActions(
   store: ReturnType<typeof useAppStoreApi>,
   archiveAndSwitch: ReturnType<typeof useArchiveAndSwitchTask>,
+  workspaceId: string | null,
 ) {
   const { t } = useTranslation();
   const [archivingTask, setArchivingTask] = useState<{
@@ -637,20 +645,18 @@ export function useSheetArchiveActions(
     title: string;
     executorType?: string | null;
   } | null>(null);
-  const [isArchiving, setIsArchiving] = useState(false);
-  const [archivingTaskId, setArchivingTaskId] = useState<string | null>(null);
+  const pendingRemovalTaskIds = usePendingTaskRemovalIds(store, workspaceId);
+  // Each confirmation target reads its own accepted operation, so finishing
+  // another archive cannot clear this dialog's busy state.
+  const isArchiving = archivingTask !== null && pendingRemovalTaskIds.has(archivingTask.id);
 
   const runArchive = useCallback(
     async (taskId: string, opts?: TaskActionOptions) => {
-      setIsArchiving(true);
-      setArchivingTaskId(taskId);
       try {
         await archiveAndSwitch(taskId, opts);
       } catch (error) {
         console.error("Failed to archive task:", error);
       } finally {
-        setIsArchiving(false);
-        setArchivingTaskId((current) => (current === taskId ? null : current));
         setArchivingTask((current) => (current?.id === taskId ? null : current));
       }
     },
@@ -684,7 +690,6 @@ export function useSheetArchiveActions(
   return {
     handleArchiveTask,
     archivingTask,
-    archivingTaskId,
     setArchivingTask,
     isArchiving,
     handleArchiveConfirm,
@@ -696,6 +701,7 @@ export function useSheetActions(
   onOpenChange: (open: boolean) => void,
   selection: TaskSheetSelectionController,
   navigate?: (taskId: string, sessionId?: string) => void,
+  pageTasks: readonly TaskSwitcherItem[] = [],
 ) {
   const router = useRouter();
   const navigateTask = useCallback(
@@ -712,15 +718,15 @@ export function useSheetActions(
   const setActiveSession = useAppStore((state) => state.setActiveSession);
   const store = useAppStoreApi();
   const archiveAndSwitch = useArchiveAndSwitchTask();
-  const archiveActions = useSheetArchiveActions(store, archiveAndSwitch);
+  const archiveActions = useSheetArchiveActions(store, archiveAndSwitch, workspaceId);
   const notifySuccess = useTaskRemovalSuccessNotifier();
   const { runTaskRemoval, loadTaskSessionsForTask } = useTaskRemoval({
     store,
     notifySuccess,
   });
   const deleteActions = useSheetDeleteActions(store, runTaskRemoval);
-  const detachActions = useTaskDetachDialog(store);
-  const handleNestTask = useSheetNestTask();
+  const detachActions = useTaskDetachDialog(store, pageTasks);
+  const handleNestTask = useSheetNestTask(pageTasks);
   const handleSelectTask = useCallback(
     (taskId: string) => {
       const state = store.getState();

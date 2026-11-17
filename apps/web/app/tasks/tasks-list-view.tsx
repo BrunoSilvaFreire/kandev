@@ -1,8 +1,8 @@
 "use client";
 
-import { useAppStore } from "@/components/state-provider";
-import { useKanbanDisplaySettings } from "@/hooks/use-kanban-display-settings";
-import { useRepositorySets } from "@/hooks/domains/workspace/use-repository-sets";
+import type { TasksListArchiveMode } from "@/lib/tasks/tasks-list-query";
+import type { DeleteTaskParams } from "@/lib/api/domains/kanban-api";
+
 import { useMemo, useRef, useState } from "react";
 import type { PaginationState } from "@tanstack/react-table";
 import { Button } from "@kandev/ui/button";
@@ -13,20 +13,19 @@ import { cleanupSharesParentWorkspace } from "@/components/task/task-cleanup-sum
 import { TaskDeleteConfirmDialog } from "@/components/task/task-delete-confirm-dialog";
 import { type Repository, type Task } from "@/lib/types/http";
 import { isTaskInFlight } from "@/lib/ui/state-icons";
-import { taskAuxClickProps } from "@/lib/routing/task-aux-click";
 import { formatRelativeTime } from "@/lib/utils";
 import { TasksPagination } from "./tasks-pagination";
 import { TaskListRowPrimaryContent } from "./rich-task-list-row";
 import { PullToRefresh } from "@/components/mobile/pull-to-refresh";
 import { TasksListControls } from "./tasks-list-controls";
+import type { TasksListFilterProps } from "./tasks-list-filters";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import { useResponsiveBreakpoint } from "@/hooks/use-responsive-breakpoint";
-import { useRepositoryGroups } from "@/hooks/use-repository-groups";
 import type { TaskListFacetValue } from "@/lib/plugins/types";
 import { workspaceModeFromMetadata } from "@/lib/kanban/map-task";
 
 import {
-  buildNestedTaskSections,
   buildTaskSections,
   type TaskTreeNode,
   type TaskListSection,
@@ -34,10 +33,19 @@ import {
   type TaskListWorkflow,
 } from "@/lib/tasks/task-list-sections";
 
-export type TasksListViewProps = {
+import {
+  TaskListResultAnnouncement,
+  TaskListResultBoundary,
+  type TasksListReadFeedbackProps,
+} from "./tasks-list-read-feedback";
+
+export type { TasksListReadFeedbackProps } from "./tasks-list-read-feedback";
+
+export type TasksListViewProps = TasksListReadFeedbackProps & {
+  filters?: TasksListFilterProps;
   total: number;
-  showArchived: boolean;
-  setShowArchived: (show: boolean) => void;
+  archiveMode: TasksListArchiveMode;
+  setArchiveMode: (mode: TasksListArchiveMode) => void;
   tasksListSort: string;
   onTasksListSortChange: (sort: string) => void;
   tasksListGroup: string;
@@ -57,17 +65,18 @@ export type TasksListViewProps = {
   deletingTaskId: string | null;
   handleArchive: (taskId: string, opts?: { cascade?: boolean }) => Promise<void>;
   handleUnarchive: (taskId: string) => Promise<void>;
-  handleDelete: (
-    taskId: string,
-    opts?: { cascade?: boolean; discardWorktreeChanges?: boolean },
-  ) => Promise<void>;
+  handleDelete: (taskId: string, opts?: DeleteTaskParams) => Promise<void>;
   onRefresh?: () => void | Promise<void>;
 };
 
 export function TasksListView({
   total,
-  showArchived,
-  setShowArchived,
+  filters,
+  readError,
+  unavailableFilter,
+  onRetry,
+  archiveMode,
+  setArchiveMode,
   tasksListSort,
   onTasksListSortChange,
   tasksListGroup,
@@ -87,50 +96,82 @@ export function TasksListView({
   handleDelete,
   onRefresh,
   facetOptions,
-  facetValues,
-  workflowStepPreviews,
+  facetValues = {},
+  workflowStepPreviews = {},
 }: TasksListViewProps) {
+  const { t } = useTranslation();
+  const hasFilters = hasListFilters(filters);
+  const issue = readError || unavailableFilter;
   // Not a <main>: AppShell owns that landmark, one per page.
   const content = (
-    <div className="flex-1 overflow-auto px-4 py-4 sm:px-6 sm:py-6">
+    <div className="flex-1 overflow-auto px-4 py-4 sm:px-6 sm:py-6" data-testid="tasks-list-view">
       <div className="space-y-4">
+        <TaskListResultAnnouncement busy={isLoading} issue={Boolean(issue)} total={total} />
         <TasksListControls
-          showArchived={showArchived}
-          onShowArchivedChange={setShowArchived}
+          filters={filters}
+          total={total}
+          isLoading={isLoading || Boolean(issue)}
+          archiveMode={archiveMode}
+          onArchiveModeChange={setArchiveMode}
           tasksListSort={tasksListSort}
           onTasksListSortChange={onTasksListSortChange}
           tasksListGroup={tasksListGroup}
           onTasksListGroupChange={onTasksListGroupChange}
           facetOptions={facetOptions}
         />
-        <TaskRows
-          tasks={tasks}
-          workflows={workflows}
-          repositories={repositories}
-          showTaskDetails={showTaskDetails}
-          tasksListGroup={tasksListGroup}
-          isLoading={isLoading}
-          deletingTaskId={deletingTaskId}
-          onArchive={handleArchive}
-          onUnarchive={handleUnarchive}
-          onDelete={handleDelete}
-          onRowClick={handleRowClick}
-          facetValues={facetValues}
-          workflowStepPreviews={workflowStepPreviews}
-        />
-        <TasksPagination
-          total={total}
-          pageCount={pageCount}
-          pagination={pagination}
-          onPaginationChange={setPagination}
-        />
+        <TaskListResultBoundary
+          readError={readError}
+          unavailableFilter={unavailableFilter}
+          onRetry={onRetry}
+          onClearFilters={filters?.onClearFilters}
+        >
+          <TaskRows
+            emptyMessage={listEmptyMessage(t, hasFilters, archiveMode)}
+            onClearFilters={hasFilters ? filters?.onClearFilters : undefined}
+            tasks={tasks}
+            workflows={workflows}
+            repositories={repositories}
+            showTaskDetails={showTaskDetails}
+            tasksListGroup={tasksListGroup}
+            isLoading={isLoading}
+            deletingTaskId={deletingTaskId}
+            onArchive={handleArchive}
+            onUnarchive={handleUnarchive}
+            onDelete={handleDelete}
+            onRowClick={handleRowClick}
+            facetValues={facetValues}
+            workflowStepPreviews={workflowStepPreviews}
+          />
+        </TaskListResultBoundary>
+        {!isLoading && !issue && (
+          <TasksPagination
+            total={total}
+            pageCount={pageCount}
+            pagination={pagination}
+            onPaginationChange={setPagination}
+          />
+        )}
       </div>
     </div>
   );
   return onRefresh ? <PullToRefresh onRefresh={onRefresh}>{content}</PullToRefresh> : content;
 }
 
+function hasListFilters(filters?: TasksListFilterProps) {
+  return Boolean(
+    filters &&
+    (filters.searchQuery || filters.workflowId !== null || filters.repositoryId !== null),
+  );
+}
+
+function listEmptyMessage(t: TFunction, filtered: boolean, mode: TasksListArchiveMode) {
+  if (filtered) return t("tasks:noMatchingTasks");
+  return t(mode === "archived" ? "tasks:noArchivedTasks" : "tasks:noTasksFound");
+}
+
 function TaskRows({
+  emptyMessage,
+  onClearFilters,
   tasks,
   workflows,
   repositories,
@@ -145,6 +186,8 @@ function TaskRows({
   facetValues = {},
   workflowStepPreviews = {},
 }: {
+  emptyMessage: string;
+  onClearFilters?: () => void;
   tasks: Task[];
   workflows: TaskListWorkflow[];
   repositories: Repository[];
@@ -154,62 +197,43 @@ function TaskRows({
   deletingTaskId: string | null;
   onArchive: (taskId: string, opts?: { cascade?: boolean }) => Promise<void>;
   onUnarchive: (taskId: string) => Promise<void>;
-  onDelete: (
-    taskId: string,
-    opts?: { cascade?: boolean; discardWorktreeChanges?: boolean; confirmationId?: string },
-  ) => Promise<void>;
+  onDelete: (taskId: string, opts?: DeleteTaskParams) => Promise<void>;
   onRowClick: (task: Task) => void;
   facetValues?: Record<string, readonly TaskListFacetValue[]>;
   workflowStepPreviews?: TaskListStepPreviews;
 }) {
-  const { t, i18n } = useTranslation();
-  // Same reason as the board: the group catalog is not hydrated on every route.
-  useRepositorySets(useAppStore((state) => state.workspaces?.activeId ?? null));
-  const repositoryGroups = useRepositoryGroups();
-  const workflowMap = useMemo(() => new Map(workflows.map((w) => [w.id, w.name])), [workflows]);
-  const repoMap = useMemo(() => new Map(repositories.map((r) => [r.id, r.name])), [repositories]);
-  // Section headings resolve from the active locale even when the tasks do not change.
-  // The shared ordered grouping wins when set; otherwise the list keeps its
-  // own grouping preference.
-  const { groups: sharedGroups } = useKanbanDisplaySettings();
-  const sections = useMemo(
-    () =>
-      sharedGroups[0] !== "none"
-        ? buildNestedTaskSections(tasks, sharedGroups, { workflowMap, repoMap, repositoryGroups })
-        : buildTaskSections(tasks, {
-            groupBy: tasksListGroup,
-            workflowMap,
-            repoMap,
-            facetValues,
-            workflows,
-            workflowStepPreviews,
-            repositoryGroups,
-          }),
-    [
-      sharedGroups,
-      facetValues,
-      repoMap,
-      repositoryGroups,
-      tasks,
-      tasksListGroup,
-      workflowMap,
-      workflows,
-      workflowStepPreviews,
-      i18n.language,
-    ],
-  );
+  const { t } = useTranslation();
+  const sections = useTaskListSections({
+    tasks,
+    workflows,
+    repositories,
+    tasksListGroup,
+    facetValues,
+    workflowStepPreviews,
+  });
 
   if (isLoading) {
     return (
-      <div className="rounded-lg border border-border p-8 text-center text-sm text-muted-foreground">
+      <div
+        role="status"
+        className="rounded-lg border border-border p-8 text-center text-sm text-muted-foreground"
+      >
         {t("tasks:loadingTasks")}
       </div>
     );
   }
   if (tasks.length === 0) {
     return (
-      <div className="rounded-lg border border-border p-8 text-center text-sm text-muted-foreground">
-        {t("tasks:noTasksFound")}
+      <div
+        role="status"
+        className="rounded-lg border border-border p-8 text-center text-sm text-muted-foreground"
+      >
+        <p>{emptyMessage}</p>
+        {onClearFilters && (
+          <Button variant="ghost" className="mt-3 cursor-pointer" onClick={onClearFilters}>
+            {t("tasks:clearFilters")}
+          </Button>
+        )}
       </div>
     );
   }
@@ -232,6 +256,46 @@ function TaskRows({
       ))}
     </div>
   );
+}
+
+function useTaskListSections({
+  tasks,
+  workflows,
+  repositories,
+  tasksListGroup,
+  facetValues = {},
+  workflowStepPreviews = {},
+}: Pick<
+  TasksListViewProps,
+  "tasks" | "workflows" | "repositories" | "tasksListGroup" | "facetValues" | "workflowStepPreviews"
+>) {
+  const { i18n } = useTranslation();
+  const workflowMap = useMemo(() => new Map(workflows.map((w) => [w.id, w.name])), [workflows]);
+  const repoMap = useMemo(() => new Map(repositories.map((r) => [r.id, r.name])), [repositories]);
+  // Section headings resolve from the active locale even when the tasks do not change.
+  const sections = useMemo(
+    () =>
+      buildTaskSections(tasks, {
+        groupBy: tasksListGroup,
+        workflowMap,
+        repoMap,
+        facetValues,
+        workflows,
+        workflowStepPreviews,
+      }),
+    [
+      facetValues,
+      repoMap,
+      tasks,
+      tasksListGroup,
+      workflowMap,
+      workflows,
+      workflowStepPreviews,
+      i18n.language,
+    ],
+  );
+
+  return sections;
 }
 
 function flattenTaskTree(nodes: TaskTreeNode[]): TaskTreeNode[] {
@@ -258,10 +322,7 @@ function TaskListRow({
   deletingTaskId: string | null;
   onArchive: (taskId: string, opts?: { cascade?: boolean }) => Promise<void>;
   onUnarchive: (taskId: string) => Promise<void>;
-  onDelete: (
-    taskId: string,
-    opts?: { cascade?: boolean; discardWorktreeChanges?: boolean; confirmationId?: string },
-  ) => Promise<void>;
+  onDelete: (taskId: string, opts?: DeleteTaskParams) => Promise<void>;
   onRowClick: (task: Task) => void;
 }) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -277,7 +338,6 @@ function TaskListRow({
       data-level={level}
       className="grid min-h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-2 text-sm transition-colors hover:bg-muted/60 cursor-pointer"
       onClick={() => onRowClick(task)}
-      {...taskAuxClickProps(task.id)}
       onKeyDown={(event) => {
         if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
@@ -332,21 +392,12 @@ function TaskListSectionView({
   deletingTaskId: string | null;
   onArchive: (taskId: string, opts?: { cascade?: boolean }) => Promise<void>;
   onUnarchive: (taskId: string) => Promise<void>;
-  onDelete: (
-    taskId: string,
-    opts?: { cascade?: boolean; discardWorktreeChanges?: boolean; confirmationId?: string },
-  ) => Promise<void>;
+  onDelete: (taskId: string, opts?: DeleteTaskParams) => Promise<void>;
   onRowClick: (task: Task) => void;
 }) {
   const rows = flattenTaskTree(section.nodes);
-  const headingOnly = section.count !== undefined;
   return (
-    <section
-      className="space-y-2"
-      style={section.level ? { marginLeft: `${section.level}rem` } : undefined}
-      data-testid="tasks-list-section"
-      data-section-level={section.level ?? 0}
-    >
+    <section className="space-y-2" data-testid="tasks-list-section">
       {section.title && (
         <div className="flex items-center gap-2 px-1 text-xs font-semibold uppercase tracking-normal text-muted-foreground">
           {section.color && (
@@ -356,28 +407,26 @@ function TaskListSectionView({
             />
           )}
           <span>{section.title}</span>
-          <span className="text-muted-foreground/70">{section.count ?? rows.length}</span>
+          <span className="text-muted-foreground/70">{rows.length}</span>
         </div>
       )}
-      {headingOnly ? null : (
-        <div className="rounded-lg border border-border divide-y divide-border overflow-hidden">
-          {rows.map(({ task, level }) => (
-            <TaskListRow
-              key={task.id}
-              task={task}
-              level={level}
-              repositories={repositories}
-              parentTasks={parentTasks}
-              showTaskDetails={showTaskDetails}
-              deletingTaskId={deletingTaskId}
-              onArchive={onArchive}
-              onUnarchive={onUnarchive}
-              onDelete={onDelete}
-              onRowClick={onRowClick}
-            />
-          ))}
-        </div>
-      )}
+      <div className="rounded-lg border border-border divide-y divide-border overflow-hidden">
+        {rows.map(({ task, level }) => (
+          <TaskListRow
+            key={task.id}
+            task={task}
+            level={level}
+            repositories={repositories}
+            parentTasks={parentTasks}
+            showTaskDetails={showTaskDetails}
+            deletingTaskId={deletingTaskId}
+            onArchive={onArchive}
+            onUnarchive={onUnarchive}
+            onDelete={onDelete}
+            onRowClick={onRowClick}
+          />
+        ))}
+      </div>
     </section>
   );
 }
@@ -447,10 +496,7 @@ function TaskRowActions({
   onArchiveOpenChange: (open: boolean) => void;
   onArchive: (taskId: string, opts?: { cascade?: boolean }) => Promise<void>;
   onUnarchive: (taskId: string) => Promise<void>;
-  onDelete: (
-    taskId: string,
-    opts?: { cascade?: boolean; discardWorktreeChanges?: boolean; confirmationId?: string },
-  ) => Promise<void>;
+  onDelete: (taskId: string, opts?: DeleteTaskParams) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const workspaceMode = workspaceModeFromMetadata(task.metadata);
@@ -509,9 +555,7 @@ function TaskRowActions({
         executorType={task.primary_executor_type}
         sharesParentWorkspace={cleanupSharesParentWorkspace(workspaceMode)}
         isDeleting={isDeleting}
-        onConfirm={({ cascade, discardWorktreeChanges, confirmationId }) =>
-          onDelete(task.id, { cascade, discardWorktreeChanges, confirmationId })
-        }
+        onConfirm={(options) => onDelete(task.id, options)}
       />
       <TaskArchiveConfirmation
         open={showArchiveConfirm}

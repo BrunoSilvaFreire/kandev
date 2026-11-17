@@ -35,6 +35,7 @@ const UTILITY_AGENT_IDS: Record<GeneratorType, string> = {
 
 type UseUtilityAgentGeneratorOptions = {
   sessionId: string | null;
+  detailActive?: boolean;
   taskTitle?: string;
   taskDescription?: string;
 };
@@ -87,6 +88,7 @@ function useGenerationPhases() {
 
 export function useUtilityAgentGenerator({
   sessionId,
+  detailActive = true,
   taskTitle,
   taskDescription,
 }: UseUtilityAgentGeneratorOptions) {
@@ -94,7 +96,7 @@ export function useUtilityAgentGenerator({
   const { phases, setPhase, clearPhase } = useGenerationPhases();
   const { t } = useTranslation();
   const { toast } = useToast();
-  const gitStatus = useSessionGitStatus(sessionId);
+  const gitStatus = useSessionGitStatus(sessionId, { detailActive });
 
   const collectGitContext = useCallback(() => {
     const changedFiles = gitStatus?.files ? Object.keys(gitStatus.files) : [];

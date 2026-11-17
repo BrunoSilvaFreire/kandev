@@ -72,7 +72,7 @@ export {
 export { preserveNewerProfileDraft } from "@/components/settings/agent-profile-page-state";
 
 function toProfileFormData(
-  profile: AgentProfile,
+  profile: AgentProfile & { devinSandboxInherited?: boolean },
   permissionSettings: Record<string, PermissionSetting>,
 ): ProfileFormData {
   const pv = profilePermissionValues(profile, permissionSettings);
@@ -91,8 +91,10 @@ function toProfileFormData(
     cursor_plugins_mcp_enabled: profile.cursorPluginsMcpEnabled ?? true,
     mcp_selection_mode: profile.mcpSelectionMode ?? "inherit",
     mcp_selected_servers: profile.mcpSelectedServers ?? [],
+    copilot_selected_plugins: profile.copilotSelectedPlugins ?? [],
     cli_flags: profile.cliFlags ?? [],
     env_vars: profile.envVars ?? [],
+    devin_sandbox_inherited: profile.devinSandboxInherited,
     command_prefix: profile.commandPrefix ?? "",
     provider_kind: profile.providerKind ?? "",
   };
@@ -210,6 +212,7 @@ function ProfileSettingsCard({
           permissionSettings={permissionSettings}
           passthroughConfig={passthroughConfig}
           agentName={agent.name}
+          agentId={agent.id}
           capabilityProfileId={savedProfile?.id}
           cursorMcpAuthSupported={
             agent.name === "cursor-acp" || agent.tui_config?.mcp_strategy === "cursor"
@@ -314,6 +317,7 @@ function ProfileEditorBody({
         cliPassthrough={draft.cliPassthrough}
         cliFlags={draft.cliFlags ?? []}
         commandPrefix={draft.commandPrefix}
+        copilotSelectedPlugins={draft.copilotSelectedPlugins}
         envVars={draft.envVars}
         secrets={secrets}
         discoveryTargetId={agentProfileDiscoveryTarget(draft.id, "command-preview")}
@@ -321,6 +325,7 @@ function ProfileEditorBody({
 
       <ProfileMcpConfigCard
         profileId={draft.id}
+        workspaceId={agent.workspace_id}
         supportsMcp={agent.supports_mcp}
         cliPassthrough={draft.cliPassthrough}
         mcpInjection={passthroughConfig?.mcp_injection}
@@ -388,8 +393,6 @@ function ProfileEditor({
     setSaveStatus,
     markProfileSubmitted,
     acceptProfileSaveResponse,
-    settingsAgents,
-    syncAgentsToStore,
     toast,
     onUtilityConflict: setUtilityConflict,
   });

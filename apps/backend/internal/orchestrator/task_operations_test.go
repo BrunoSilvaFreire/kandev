@@ -655,7 +655,7 @@ func newCoordinatorStopTestService(
 	agentManager executor.AgentManagerClient,
 ) *Service {
 	log := testLogger()
-	exec := executor.NewExecutor(agentManager, repo, log, executor.ExecutorConfig{})
+	exec := withTestCapabilities(executor.NewExecutor(agentManager, repo, log, executor.ExecutorConfig{}))
 	svc := &Service{
 		logger:       log,
 		repo:         repo,
@@ -836,7 +836,7 @@ func TestPromptTask_WaitsForStartingSessionBeforePrompt(t *testing.T) {
 	taskRepo := newMockTaskRepo()
 	taskRepo.tasks["task1"] = &v1.Task{ID: "task1", State: v1.TaskStateInProgress}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	done := make(chan struct {
 		result *PromptResult
@@ -912,7 +912,7 @@ func TestTrySwitchModelUpdatesRuntimeModelCache(t *testing.T) {
 		setSessionModelSupported: true,
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateWaitingForInput)
 	session, err := repo.GetTaskSession(context.Background(), "session1")
@@ -959,7 +959,7 @@ func TestPromptTask_TransientErrorDoesNotMoveTaskToReview(t *testing.T) {
 		promptErr:      errors.New("agent stream disconnected: read tcp [::1]:56463->[::1]:10002: use of closed network connection"),
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateWaitingForInput)
 	session, err := repo.GetTaskSession(context.Background(), "session1")
@@ -1004,7 +1004,7 @@ func TestPromptTask_CancelEscalatedDoesNotMoveTaskToReview(t *testing.T) {
 		promptErr:      fmt.Errorf("agent error: cancel escalated: agent did not complete turn within timeout: %w", lifecycle.ErrCancelEscalated),
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateWaitingForInput)
 	session, err := repo.GetTaskSession(context.Background(), "session1")
@@ -1045,7 +1045,7 @@ func TestPromptTask_ExecutionNotFoundRevertsStateAndBroadcasts(t *testing.T) {
 	}
 	eb := &recordingEventBus{}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	svc.eventBus = eb
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateWaitingForInput)
@@ -1189,7 +1189,7 @@ func TestPromptTask_PlanModeInjectsPrefix(t *testing.T) {
 		isAgentRunning: true,
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateWaitingForInput)
 	session, err := repo.GetTaskSession(context.Background(), "session1")
@@ -1222,7 +1222,7 @@ func TestPromptTask_NoPlanModeDoesNotInjectPrefix(t *testing.T) {
 		isAgentRunning: true,
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateWaitingForInput)
 	session, err := repo.GetTaskSession(context.Background(), "session1")
@@ -1253,7 +1253,7 @@ func TestPromptTask_ResetInProgressReturnsSentinelError(t *testing.T) {
 	taskRepo := newMockTaskRepo()
 	agentMgr := &mockAgentManager{repoForExecutionLookup: repo}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateWaitingForInput)
 	svc.setSessionResetInProgress("session1", true)
@@ -1833,6 +1833,12 @@ func TestCancelAgent_DeduplicatesConcurrentCalls(t *testing.T) {
 		cancelAgentBlock:   make(chan struct{}),
 		cancelAgentEntered: make(chan struct{}, 1),
 	}
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			close(agentMgr.cancelAgentBlock)
+		}
+	})
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateRunning)
@@ -1849,32 +1855,46 @@ func TestCancelAgent_DeduplicatesConcurrentCalls(t *testing.T) {
 	// don't depend on real subprocess timing.
 	<-agentMgr.cancelAgentEntered
 
-	// Fire several duplicates while the first is still parked. Each joins the
-	// owner operation and waits for its result rather than invoking the manager.
-	const duplicates = 5
-	duplicateDone := make(chan error, duplicates)
-	for i := 0; i < duplicates; i++ {
-		go func() {
-			duplicateDone <- svc.CancelAgent(context.Background(), "session1")
-		}()
+	// Fire a duplicate while the first is still parked. Wait until it joins the
+	// owned operation before releasing the first call, so scheduling cannot turn
+	// a late duplicate into a new cancellation.
+	svc.cancellationOperationsMu.Lock()
+	operation := svc.cancellationOperations["session1"]
+	svc.cancellationOperationsMu.Unlock()
+	if operation == nil {
+		t.Fatal("expected in-flight cancellation operation")
+	}
+	duplicateDone := make(chan error, 1)
+	go func() {
+		duplicateDone <- svc.CancelAgent(context.Background(), "session1")
+	}()
+	select {
+	case <-operation.joined:
+	case <-time.After(5 * time.Second):
+		t.Fatal("duplicate cancel did not join the in-flight operation")
 	}
 	if got := agentMgr.cancelAgentCalls.Load(); got != 1 {
 		t.Fatalf("expected exactly 1 agentManager.CancelAgent call while first is in flight, got %d", got)
 	}
 
-	// Release the first call. The owner and all joiners observe the same result;
+	// Release the first call. The owner and its duplicate observe the same result;
 	// after the operation clears, a fresh cancel is allowed through.
+	released = true
 	close(agentMgr.cancelAgentBlock)
 	if err := <-firstDone; err != nil {
 		t.Fatalf("first CancelAgent returned error: %v", err)
 	}
-	for i := 0; i < duplicates; i++ {
-		if err := <-duplicateDone; err != nil {
-			t.Fatalf("duplicate cancel %d returned error: %v", i, err)
-		}
+	if err := <-duplicateDone; err != nil {
+		t.Fatalf("duplicate cancel returned error: %v", err)
 	}
 
 	agentMgr.cancelAgentBlock = nil // unblock subsequent calls
+	// The first cancellation settled the turn, so the session is idle now. A
+	// fresh cancel must be allowed through once the operation clears, but it is
+	// only a real target again while a turn is live.
+	require.NoError(t, repo.UpdateTaskSessionState(
+		context.Background(), "session1", models.TaskSessionStateRunning, "",
+	))
 	if err := svc.CancelAgent(context.Background(), "session1"); err != nil {
 		t.Fatalf("post-release CancelAgent returned error: %v", err)
 	}
@@ -2370,7 +2390,7 @@ func TestCancelAgent_QueuedMessageRunsAfterExplicitDrain(t *testing.T) {
 		promptDone:             promptDone,
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	agentMgr.promptAgentFunc = func(context.Context, string, string, []v1.MessageAttachment, bool) (*executor.PromptResult, error) {
 		if svc.isCancelInFlight("session1") {
 			return nil, fmt.Errorf("prompt abandoned after cancel: %w", lifecycle.ErrCancelEscalated)
@@ -2458,7 +2478,7 @@ func TestQueueAndInterruptForPeerMessage_DeliversQueuedMessageWithoutUserCancelS
 	agentMgr := &mockAgentManager{isAgentRunning: true, repoForExecutionLookup: repo, promptDone: make(chan struct{})}
 	taskRepo := newMockTaskRepo()
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	msgCreator := &mockMessageCreator{}
 	svc.messageCreator = msgCreator
 
@@ -2636,7 +2656,7 @@ func TestQueueAndInterruptForPeerMessage_DeliversTargetedEntryAheadOfOlderQueued
 	agentMgr := &mockAgentManager{isAgentRunning: true, repoForExecutionLookup: repo, promptDone: make(chan struct{})}
 	taskRepo := newMockTaskRepo()
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateRunning)
 	seedExecutorRunning(t, repo, "session1", "task1", "exec-1")
@@ -2696,7 +2716,7 @@ func TestQueueAndInterruptForPeerMessage_WaitsForConcurrentHolderThenDelivers(t 
 	}
 	taskRepo := newMockTaskRepo()
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateRunning)
 	seedExecutorRunning(t, repo, "session1", "task1", "exec-1")
@@ -2916,6 +2936,11 @@ func TestQueueAndInterruptForPeerMessageRejectsReplacementIncarnationWhileWaitin
 	coordinatorStopWaitForGuardRefs(t, svc, original.ID, 2)
 
 	require.NoError(t, repo.DeleteTaskSession(ctx, original))
+	_, err = repo.DB().ExecContext(ctx, `
+		DELETE FROM agent_delivery_cleanup_jobs
+		WHERE session_id = ? AND incarnation_id = ?
+	`, original.ID, original.QueueIncarnationID)
+	require.NoError(t, err)
 	replacement := &models.TaskSession{
 		ID: original.ID, TaskID: original.TaskID, State: models.TaskSessionStateRunning,
 		StartedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
@@ -2999,7 +3024,7 @@ func TestQueueAndInterruptForPeerMessage_ClosesStaleEarlyCheckRace(t *testing.T)
 	}
 	taskRepo := newMockTaskRepo()
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	svc.turnService = &repoTurnService{repo: repo}
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateRunning)
@@ -3168,7 +3193,7 @@ func TestQueueAndInterruptForPeerMessage_CancelFailureDoesNotStrandMessageWhenRe
 	}
 	taskRepo := newMockTaskRepo()
 	svc := createTestServiceWithAgent(repo, stepGetter, taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	svc.turnService = &repoTurnService{repo: repo}
 
 	// step1 has no on_turn_complete actions, so handleAgentReady's
@@ -3308,7 +3333,7 @@ func TestQueueAndInterruptForPeerMessage_CancelFailureLeavesMessageQueuedWhenSti
 	}
 	taskRepo := newMockTaskRepo()
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateRunning)
 	seedExecutorRunning(t, repo, "session1", "task1", "exec-1")
@@ -3354,7 +3379,7 @@ func TestQueueAndInterruptForPeerMessage_DoesNotCancelUnrelatedSuccessorTurn(t *
 	agentMgr := &mockAgentManager{isAgentRunning: true, repoForExecutionLookup: repo}
 	taskRepo := newMockTaskRepo()
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateRunning)
 	seedExecutorRunning(t, repo, "session1", "task1", "exec-1")
@@ -3440,7 +3465,7 @@ func TestQueueAndInterruptForPeerMessage_RacesManualDrainForSameSession(t *testi
 	}
 	taskRepo := newMockTaskRepo()
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateRunning)
 	seedExecutorRunning(t, repo, "session1", "task1", "exec-1")
@@ -3536,7 +3561,7 @@ func TestQueueAndInterruptForPeerMessage_RacesClarificationTimeoutRecovery(t *te
 	}
 	taskRepo := newMockTaskRepo()
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateRunning)
 	seedExecutorRunning(t, repo, "session1", "task1", "exec-1")
@@ -3666,7 +3691,7 @@ func TestClarificationRecovery_ReleasesGuardAfterRetryDispatch(t *testing.T) {
 		promptEntries:    []<-chan struct{}{retryAccepted},
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateRunning)
 	seedExecutorRunning(t, repo, "session1", "task1", "exec-1")
@@ -3771,7 +3796,7 @@ func TestCancelAgent_RacesHandleAgentReady_QueuedMessageStaysParked(t *testing.T
 	}
 	taskRepo := newMockTaskRepo()
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateRunning)
 	seedExecutorRunning(t, repo, "session1", "task1", "exec-1")
@@ -4069,7 +4094,7 @@ func TestPrepareTaskSession_WorkspaceLaunchFailureRecovery(t *testing.T) {
 		taskRepo := newMockTaskRepo()
 		taskRepo.tasks[taskID] = newTask()
 		agentMgr := &mockAgentManager{}
-		exec := executor.NewExecutor(agentMgr, failureRepo, testLogger(), executor.ExecutorConfig{})
+		exec := withTestCapabilities(executor.NewExecutor(agentMgr, failureRepo, testLogger(), executor.ExecutorConfig{}))
 		svc := &Service{
 			logger:             testLogger(),
 			repo:               failureRepo,
@@ -4117,7 +4142,7 @@ func TestPrepareTaskSession_WorkspaceLaunchFailureRecovery(t *testing.T) {
 		taskRepo := newMockTaskRepo()
 		taskRepo.tasks[taskID] = newTask()
 		agentMgr := &mockAgentManager{}
-		exec := executor.NewExecutor(agentMgr, failureRepo, testLogger(), executor.ExecutorConfig{})
+		exec := withTestCapabilities(executor.NewExecutor(agentMgr, failureRepo, testLogger(), executor.ExecutorConfig{}))
 		svc := &Service{
 			logger:             testLogger(),
 			repo:               failureRepo,
@@ -4378,7 +4403,7 @@ func TestStartCreatedSession_PersistsEarlyCredentialFailure(t *testing.T) {
 		Title: "Test Task", Description: "start", State: v1.TaskStateScheduling,
 	}
 	agentMgr := &mockAgentManager{}
-	exec := executor.NewExecutor(agentMgr, failureRepo, testLogger(), executor.ExecutorConfig{})
+	exec := withTestCapabilities(executor.NewExecutor(agentMgr, failureRepo, testLogger(), executor.ExecutorConfig{}))
 	svc := &Service{
 		logger:             testLogger(),
 		repo:               failureRepo,
@@ -4954,6 +4979,7 @@ type mockMessageCreator struct {
 	sessionMessageOnce        sync.Once
 	sessionMessageErr         error
 	idempotentSessionMessages map[string]struct{}
+	sessionMessageCreatedAt   map[string]time.Time
 	agentMessages             []mockAgentMessage
 	agentMessageWrites        int
 	agentStreamWrites         int
@@ -4969,13 +4995,17 @@ type mockMessageCreator struct {
 	lastAgentPlanContent      string
 	userMessageErr            error
 	idempotentUserMessages    map[string]struct{}
+	userMessageStatuses       map[string]string
+	userMessageStatusFn       func(messageID, sessionID, status string) (bool, error)
 	permissionClaimFn         func(context.Context, models.PermissionResolutionClaimRequest) (*models.PermissionResolutionClaimResult, error)
 	permissionFinishFn        func(context.Context, models.PermissionResolutionFinalizeRequest) (*models.PermissionResolutionFinalizeResult, error)
 	permissionAuditFn         func(context.Context, string, string, string, string) (*models.PermissionResolutionAudit, error)
 	permissionUpdateFn        func(context.Context, string, string, string, string, models.PermissionStatus) error
+	permissionPresentationFn  func(context.Context, models.PermissionPresentationUpdate) (*models.Message, bool, error)
 	permissionMessageDecision *models.PermissionDecision
+	permissionMessageOptions  models.PermissionRequestMessageOptions
 	permissionMessageWrites   int
-	permissionMessageCreateFn func(context.Context, string, string, string, string, string, string, string, []map[string]interface{}, string, map[string]interface{}, *models.PermissionDecision) (string, error)
+	permissionMessageCreateFn func(context.Context, string, string, string, string, string, string, string, []map[string]interface{}, string, map[string]interface{}, models.PermissionRequestMessageOptions) (string, error)
 }
 
 type mockUserMessage struct {
@@ -4984,6 +5014,7 @@ type mockUserMessage struct {
 }
 
 type mockSessionMessage struct {
+	id                                              string
 	taskID, content, sessionID, messageType, turnID string
 	metadata                                        map[string]interface{}
 	requestsInput                                   bool
@@ -5019,6 +5050,46 @@ func (m *mockMessageCreator) CreateUserMessageIdempotent(
 	}
 	m.idempotentUserMessages[messageID] = struct{}{}
 	m.userMessages = append(m.userMessages, mockUserMessage{taskID, content, sessionID, turnID, metadata})
+	return nil
+}
+
+func (m *mockMessageCreator) SetUserMessageDeliveryStatus(
+	_ context.Context,
+	messageID, sessionID, status string,
+) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.userMessageStatusFn != nil {
+		return m.userMessageStatusFn(messageID, sessionID, status)
+	}
+	if _, exists := m.idempotentUserMessages[messageID]; !exists {
+		return false, nil
+	}
+	if m.userMessageStatuses == nil {
+		m.userMessageStatuses = make(map[string]string)
+	}
+	m.userMessageStatuses[messageID] = status
+	return true, nil
+}
+
+func (m *mockMessageCreator) CreateCompletedUserMessageIdempotent(
+	_ context.Context,
+	messageID, taskID, content, sessionID string,
+	metadata map[string]interface{},
+) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.userMessageErr != nil {
+		return m.userMessageErr
+	}
+	if m.idempotentUserMessages == nil {
+		m.idempotentUserMessages = make(map[string]struct{})
+	}
+	if _, exists := m.idempotentUserMessages[messageID]; exists {
+		return nil
+	}
+	m.idempotentUserMessages[messageID] = struct{}{}
+	m.userMessages = append(m.userMessages, mockUserMessage{taskID, content, sessionID, "", metadata})
 	return nil
 }
 
@@ -5091,7 +5162,13 @@ func (m *mockMessageCreator) CreateSessionMessageIdempotent(_ context.Context, m
 		return nil
 	}
 	m.idempotentSessionMessages[messageID] = struct{}{}
+	if m.sessionMessageCreatedAt != nil {
+		if _, recorded := m.sessionMessageCreatedAt[messageID]; !recorded {
+			m.sessionMessageCreatedAt[messageID] = time.Now().UTC()
+		}
+	}
 	m.sessionMessages = append(m.sessionMessages, mockSessionMessage{
+		id:            messageID,
 		taskID:        taskID,
 		content:       content,
 		sessionID:     sessionID,
@@ -5104,6 +5181,13 @@ func (m *mockMessageCreator) CreateSessionMessageIdempotent(_ context.Context, m
 		m.sessionMessageOnce.Do(func() { close(m.sessionMessageDone) })
 	}
 	return nil
+}
+
+func (m *mockMessageCreator) SessionMessageCreatedAt(_ context.Context, messageID string) (time.Time, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	createdAt, ok := m.sessionMessageCreatedAt[messageID]
+	return createdAt, ok
 }
 
 func (m *mockMessageCreator) CreateLifecycleSessionMessage(_ context.Context, taskID, content, sessionID, messageType string, metadata map[string]interface{}) error {
@@ -5123,11 +5207,12 @@ func (m *mockMessageCreator) CreateLifecycleSessionMessage(_ context.Context, ta
 	return nil
 }
 
-func (m *mockMessageCreator) CreatePermissionRequestMessage(ctx context.Context, taskID, sessionID, requestID, pendingID, toolCallID, title, turnID string, options []map[string]interface{}, actionType string, actionDetails map[string]interface{}, decision *models.PermissionDecision) (string, error) {
-	m.permissionMessageDecision = decision
+func (m *mockMessageCreator) CreatePermissionRequestMessage(ctx context.Context, taskID, sessionID, requestID, pendingID, toolCallID, title, turnID string, options []map[string]interface{}, actionType string, actionDetails map[string]interface{}, messageOptions models.PermissionRequestMessageOptions) (string, error) {
+	m.permissionMessageDecision = messageOptions.Decision
+	m.permissionMessageOptions = messageOptions
 	m.permissionMessageWrites++
 	if m.permissionMessageCreateFn != nil {
-		return m.permissionMessageCreateFn(ctx, taskID, sessionID, requestID, pendingID, toolCallID, title, turnID, options, actionType, actionDetails, decision)
+		return m.permissionMessageCreateFn(ctx, taskID, sessionID, requestID, pendingID, toolCallID, title, turnID, options, actionType, actionDetails, messageOptions)
 	}
 	return "", nil
 }
@@ -5137,6 +5222,13 @@ func (m *mockMessageCreator) UpdatePermissionMessage(ctx context.Context, taskID
 		return m.permissionUpdateFn(ctx, taskID, sessionID, requestID, pendingID, status)
 	}
 	return nil
+}
+
+func (m *mockMessageCreator) UpdatePermissionPresentation(ctx context.Context, request models.PermissionPresentationUpdate) (*models.Message, bool, error) {
+	if m.permissionPresentationFn != nil {
+		return m.permissionPresentationFn(ctx, request)
+	}
+	return nil, false, nil
 }
 
 func (m *mockMessageCreator) ClaimPermissionResolution(ctx context.Context, request models.PermissionResolutionClaimRequest) (*models.PermissionResolutionClaimResult, error) {
@@ -5692,6 +5784,58 @@ func TestStartTask_OfficeWithoutRuntimeEnvFailsClosed(t *testing.T) {
 	assert.False(t, launchCalled)
 }
 
+func TestStartTask_OfficeRecoveryBlockStopsAutonomousLaunch(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateRunning)
+
+	task, err := repo.GetTask(ctx, "task1")
+	require.NoError(t, err)
+	task.ProjectID = "office-project"
+	require.NoError(t, repo.UpdateTask(ctx, task))
+	session, err := repo.GetTaskSession(ctx, "session1")
+	require.NoError(t, err)
+	session.AgentProfileID = "office-runner"
+	require.NoError(t, repo.UpdateTaskSession(ctx, session))
+	incarnationID := session.QueueIncarnationID
+	if incarnationID == "" {
+		incarnationID = session.ID
+	}
+	require.NoError(t, repo.UpsertSessionRecoveryBlock(ctx, &models.SessionRecoveryBlock{
+		ID:                 "block-1",
+		SessionID:          "session1",
+		IncarnationID:      incarnationID,
+		ExpectedGeneration: 0,
+		Reason:             "native_state_missing",
+		State:              models.RecoveryBlockOpen,
+	}))
+
+	taskRepo := newMockTaskRepo()
+	taskRepo.tasks["task1"] = &v1.Task{
+		ID: "task1", Title: "Office task", State: v1.TaskStateInProgress,
+	}
+	launchCalled := false
+	agentMgr := &mockAgentManager{
+		launchAgentFunc: func(_ context.Context, _ *executor.LaunchAgentRequest) (*executor.LaunchAgentResponse, error) {
+			launchCalled = true
+			return &executor.LaunchAgentResponse{AgentExecutionID: "exec-1"}, nil
+		},
+	}
+	svc := createTestServiceWithScheduler(repo, newMockStepGetter(), taskRepo, agentMgr)
+
+	_, err = svc.StartTaskWithEnv(
+		ctx, "task1", "office-runner", "", "", "", "Do the work",
+		"", false, false, nil, validOfficeRuntimeEnv(),
+	)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrSessionRecoveryRequired)
+	assert.False(t, launchCalled)
+
+	block, err := repo.GetOpenSessionRecoveryBlock(ctx, "session1", incarnationID, 0)
+	require.NoError(t, err)
+	assert.Equal(t, "block-1", block.ID)
+}
+
 func TestStartTaskPublishesCreatedSessionBeforeLaunch(t *testing.T) {
 	ctx := context.Background()
 	repo := setupTestRepo(t)
@@ -5733,6 +5877,32 @@ func TestStartTaskPublishesCreatedSessionBeforeLaunch(t *testing.T) {
 	)
 	require.NoError(t, err)
 	assert.True(t, publishedBeforeLaunch, "created session event must arrive before the runtime starts")
+}
+
+func TestStartTaskWithLaunchContextPassesCausingRunID(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedTaskAndSession(t, repo, "task-cause", "session-cause", models.TaskSessionStateCompleted)
+	task, err := repo.GetTask(ctx, "task-cause")
+	require.NoError(t, err)
+	taskRepo := newMockTaskRepo()
+	taskRepo.tasks[task.ID] = task.ToAPI()
+
+	var launchReq *executor.LaunchAgentRequest
+	agentMgr := &mockAgentManager{
+		launchAgentFunc: func(_ context.Context, req *executor.LaunchAgentRequest) (*executor.LaunchAgentResponse, error) {
+			launchReq = req
+			return &executor.LaunchAgentResponse{AgentExecutionID: "exec-cause"}, nil
+		},
+	}
+	svc := createTestServiceWithScheduler(repo, newMockStepGetter(), taskRepo, agentMgr)
+	_, err = svc.StartTaskWithLaunchContext(ctx, task.ID, "profile-1", executor.LaunchContext{
+		CausingRunID: "office-run-1",
+		Prompt:       "Run the Office step",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, launchReq)
+	require.Equal(t, "office-run-1", launchReq.CausingRunID)
 }
 
 func TestStartTaskRecordsDirectWorkflowSourceBindingBeforeLaunch(t *testing.T) {
@@ -5998,7 +6168,7 @@ func TestResumeTaskSession_DynamicRouteActionOwnsRecovery(t *testing.T) {
 		},
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	_, err = svc.ResumeTaskSession(ctx, "task1", "session1")
 	var blocked *sessionOpenRecoveryBlockedError
@@ -6040,7 +6210,7 @@ func TestResumeTaskSession_OfficeWithoutSchedulerFailsClosed(t *testing.T) {
 		},
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	_, err = svc.ResumeTaskSession(ctx, "task1", "session1")
 	if err == nil || !strings.Contains(err.Error(), "office tasks must be resumed through Office") {
@@ -6070,7 +6240,7 @@ func TestResumeTaskSession_ArchivedTaskSkipsFailedState(t *testing.T) {
 	taskRepo := newMockTaskRepo()
 	agentMgr := &mockAgentManager{repoForExecutionLookup: repo}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateWaitingForInput)
 
@@ -6113,7 +6283,7 @@ func TestResumeTaskSession_ArchivedDuringLaunch(t *testing.T) {
 		},
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	now := time.Now().UTC()
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateWaitingForInput)
@@ -6158,7 +6328,7 @@ func TestResumeTaskSession_FailureTaskWriteIsConditionalOnFailedSession(t *testi
 		},
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateWaitingForInput)
 	session, err := repo.GetTaskSession(ctx, "session1")
 	if err != nil {
@@ -6228,7 +6398,7 @@ func TestResumeTaskSession_FailedKeepsResumeToken(t *testing.T) {
 		onStartCalled: &startAgentProcessCalled,
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateFailed)
 	session, _ := repo.GetTaskSession(ctx, "session1")
@@ -6285,7 +6455,7 @@ func TestRecoverSession_ResumeNewBranchPreservesSessionAndProviderIdentity(t *te
 		onStartCalled: &startAgentProcessCalled,
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	seedTaskAndSession(t, repo, "task-recover-new-branch", "session-recover-new-branch", models.TaskSessionStateFailed)
 	now := time.Now().UTC()
@@ -6391,7 +6561,7 @@ func TestRecoverSessionDirtyCloneRefusalPreservesResumeTokenAndStampsRepairActio
 	taskRepo := newMockTaskRepo()
 	agentMgr := &mockAgentManager{}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	seedTaskAndSession(t, repo, "task-dirty-recovery", "session-dirty-recovery", models.TaskSessionStateFailed)
 	now := time.Now().UTC()
 	require.NoError(t, repo.CreateRepository(ctx, &models.Repository{
@@ -6499,7 +6669,7 @@ func TestResumeTaskSession_ArchiveCancelledSessionResumesSuccessfully(t *testing
 		onStartCalled: &startAgentProcessCalled,
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	// Session was cancelled by an archive; the task has since been unarchived
 	// (seedTaskAndSession's task is never archived), leaving exactly the state
@@ -6611,7 +6781,7 @@ func TestResumeTaskSession_FailedStateWriteSurvivesCancelledCallerCtx(t *testing
 		},
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), mockTR, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	// Override with the ctx-aware wrapper so we can detect ctx-canceled
 	// writes — the bare mockTaskRepo ignores ctx entirely.
 	svc.taskRepo = taskRepo
@@ -6660,7 +6830,7 @@ func TestResumeTaskSession_AlreadyFailedMissingRemoteRefCreatesNeutralRecoveryMe
 		},
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	svc.messageCreator = &mockMessageCreator{}
 
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateFailed)
@@ -6749,7 +6919,7 @@ func TestResumeTaskSession_PersistsBranchRecoveryWarningWhenPreparationFailsLate
 		},
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	messages := &mockMessageCreator{}
 	svc.messageCreator = messages
 
@@ -6778,7 +6948,7 @@ func TestResumeTaskSession_UnrelatedLaunchFailureDoesNotCreateRecoveryMessage(t 
 		},
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	messageCreator := &mockMessageCreator{}
 	svc.messageCreator = messageCreator
 
@@ -6807,7 +6977,7 @@ func TestCompleteTask_UpdatesTaskState(t *testing.T) {
 	repo := setupTestRepo(t)
 	taskRepo := newMockTaskRepo()
 	agentMgr := &mockAgentManager{repoForExecutionLookup: repo}
-	exec := executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	exec := withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
 	svc.executor = exec
 
@@ -6933,7 +7103,7 @@ func TestGetTaskSessionStatus_ReportsEmbeddedVscodeCapability(t *testing.T) {
 	}
 
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), &mockAgentManager{})
-	svc.executor = executor.NewExecutor(svc.agentManager, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(svc.agentManager, repo, testLogger(), executor.ExecutorConfig{}))
 
 	resp, err := svc.GetTaskSessionStatus(ctx, "task1", "session1")
 	if err != nil {
@@ -6957,7 +7127,7 @@ func TestGetTaskSessionStatus_FailsClosedWithoutExecutorCapability(t *testing.T)
 	seedTaskAndSession(t, repo, "task1", "session1", models.TaskSessionStateWaitingForInput)
 
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), &mockAgentManager{})
-	svc.executor = executor.NewExecutor(svc.agentManager, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(svc.agentManager, repo, testLogger(), executor.ExecutorConfig{}))
 
 	resp, err := svc.GetTaskSessionStatus(ctx, "task1", "session1")
 	if err != nil {
@@ -7002,7 +7172,7 @@ func TestGetTaskSessionStatus_HealsStuckStartingSession(t *testing.T) {
 	taskRepo.tasks["task1"] = &v1.Task{ID: "task1", State: v1.TaskStateInProgress}
 	agentMgr := &mockAgentManager{repoForExecutionLookup: repo}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	resp, err := svc.GetTaskSessionStatus(ctx, "task1", "session1")
 	if err != nil {
@@ -7067,7 +7237,7 @@ func TestGetTaskSessionStatus_UsesTaskEnvironmentBranchForDocker(t *testing.T) {
 
 	agentMgr := &mockAgentManager{}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	resp, err := svc.GetTaskSessionStatus(ctx, "task1", "session1")
 	if err != nil {
 		t.Fatalf("GetTaskSessionStatus returned error: %v", err)
@@ -7769,7 +7939,7 @@ func TestEnsureSessionRunning_OfficeWithoutRuntimeEnvFailsClosed(t *testing.T) {
 	}
 
 	log := testLogger()
-	exec := executor.NewExecutor(wrappedMgr, repo, log, executor.ExecutorConfig{})
+	exec := withTestCapabilities(executor.NewExecutor(wrappedMgr, repo, log, executor.ExecutorConfig{}))
 	sched := scheduler.NewScheduler(queue.NewTaskQueue(100), exec, taskRepo, log, scheduler.DefaultSchedulerConfig())
 
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, wrappedMgr)
@@ -7806,7 +7976,7 @@ func TestEnsureSessionRunning_OfficeWaitingForInputFailsClosed(t *testing.T) {
 		},
 	}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	session, err := repo.GetTaskSession(ctx, "session1")
 	require.NoError(t, err)
@@ -7865,7 +8035,7 @@ func TestEnsureSessionRunning_WaitingForInputUsesResumePath(t *testing.T) {
 
 	agentMgr := &mockAgentManager{isAgentRunning: false}
 	log := testLogger()
-	exec := executor.NewExecutor(agentMgr, repo, log, executor.ExecutorConfig{})
+	exec := withTestCapabilities(executor.NewExecutor(agentMgr, repo, log, executor.ExecutorConfig{}))
 
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
 	svc.executor = exec
@@ -7895,7 +8065,7 @@ func TestEnsureSessionRunning_CreatedWithoutExecutionUsesResumePath(t *testing.T
 
 	agentMgr := &mockAgentManager{isAgentRunning: false}
 	log := testLogger()
-	exec := executor.NewExecutor(agentMgr, repo, log, executor.ExecutorConfig{})
+	exec := withTestCapabilities(executor.NewExecutor(agentMgr, repo, log, executor.ExecutorConfig{}))
 
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
 	svc.executor = exec
@@ -7985,7 +8155,7 @@ func TestGetTaskSessionStatus_NeedsWorkspaceRestore_TerminalWithWorktree(t *test
 	taskRepo := newMockTaskRepo()
 	agentMgr := &mockAgentManager{repoForExecutionLookup: repo}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	resp, err := svc.GetTaskSessionStatus(ctx, "task1", "session1")
 	if err != nil {
@@ -8008,7 +8178,7 @@ func TestGetTaskSessionStatus_NeedsWorkspaceRestore_TerminalWithoutWorktree(t *t
 	taskRepo := newMockTaskRepo()
 	agentMgr := &mockAgentManager{repoForExecutionLookup: repo}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	resp, err := svc.GetTaskSessionStatus(ctx, "task1", "session1")
 	if err != nil {
@@ -8034,7 +8204,7 @@ func TestGetTaskSessionStatus_NeedsWorkspaceRestore_RepositorylessEnvironment(t 
 	taskRepo := newMockTaskRepo()
 	agentMgr := &mockAgentManager{repoForExecutionLookup: repo}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), taskRepo, agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 
 	resp, err := svc.GetTaskSessionStatus(ctx, "task1", "session1")
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -78,6 +79,11 @@ func (a *Adapter) sendPrompt(
 	promptGeneration uint64,
 	steer bool,
 ) error {
+	// Validate attachments before a steer can transfer the generating turn.
+	contentBlocks, contentErr := a.buildPromptContentBlocks(message, attachments)
+	if contentErr != nil {
+		return contentErr
+	}
 	humanPrompt := expectSession == ""
 	promptCtx, turn := newPromptTurnState(
 		ctx,
@@ -140,8 +146,13 @@ func (a *Adapter) sendPrompt(
 			zap.Int("context_length", len(pendingContext)))
 	}
 	a.beginPromptTurn(sessionID)
+	// Every prompt-ending path must close the honest inspection window for a
+	// launch whose provider ends delivery with this prompt. Success settles
+	// before the complete event below; this covers error and cancel returns.
+	defer a.settleUnverifiedOpenCodeBackgroundWork(sessionID)
+	a.markPromptSentForSuggestion(turn)
 
-	contentBlocks := a.buildPromptContentBlocks(finalMessage, attachments)
+	contentBlocks[0] = acp.TextBlock(finalMessage)
 
 	// Start prompt span — notification spans become children via getPromptTraceCtx()
 	traceCtx, promptSpan := shared.TraceProtocolRequest(
@@ -173,6 +184,11 @@ func (a *Adapter) sendPrompt(
 		zap.String("session_id", sessionID),
 		zap.Int("content_blocks", len(contentBlocks)),
 		zap.Int("image_attachments", len(attachments)))
+
+	var antigravityBoundary *antigravityOutcomeBoundary
+	if expectSession == "" && !isAntigravityNonModelCommand(finalMessage) {
+		antigravityBoundary = a.captureAntigravityOutcomeBoundary(sessionID)
+	}
 
 	var resp acp.PromptResponse
 	var err error
@@ -218,40 +234,61 @@ func (a *Adapter) sendPrompt(
 		// agent_message_chunk cannot be overtaken by the terminal failure event.
 		notificationsDrained := a.syncNotifQueue()
 		if a.dialect.continuationError != nil && a.dialect.continuationError(err) {
-			if snapshot := a.continuationSafetySnapshot(turn); snapshot != nil {
-				a.cancelAsyncTurnComplete(sessionID)
-				a.sendUpdate(AgentEvent{Type: streams.EventTypeError, SessionID: sessionID,
-					PromptGeneration: promptGeneration, Error: "peer disconnected before response", ContinuationSafety: snapshot,
-					PromptFailureDisposition: a.promptFailureDisposition(
-						conn, sessionID, turn, promptGeneration, notificationsDrained,
-					),
-				})
-				return nil
+			if a.dialect.continuationSupportForError != nil {
+				if support := a.dialect.continuationSupportForError(err); support != "" {
+					turn.evidenceMu.Lock()
+					turn.continuationSupportOverride = support
+					turn.evidenceMu.Unlock()
+				}
 			}
+			// Recognized interruptions follow queued output regardless of continuation eligibility.
+			snapshot := a.continuationSafetySnapshot(turn)
+			a.cancelAsyncTurnComplete(sessionID)
+			failure := AgentEvent{Type: streams.EventTypeError, SessionID: sessionID,
+				PromptGeneration: promptGeneration, Error: "peer disconnected before response", ContinuationSafety: snapshot,
+			}
+			if snapshot != nil {
+				failure.PromptFailureDisposition = a.promptFailureDisposition(
+					conn, sessionID, turn, promptGeneration, notificationsDrained,
+				)
+			}
+			a.sendUpdate(failure)
+			return nil
 		}
 		normalizedErr := normalizePromptErrorAfterCancel(traceCtx, err)
+		disposition := a.promptFailureDisposition(
+			conn, sessionID, turn, promptGeneration, notificationsDrained,
+		)
+		if providerError, ok := a.antigravityPromptProviderError(normalizedErr); ok && disposition != "" {
+			a.sendRetainedPromptError(
+				sessionID, promptGeneration, turn, notificationsDrained, disposition, providerError,
+			)
+			return nil
+		}
 		if a.agentID == codexAgentID &&
 			!errors.Is(normalizedErr, errPromptAbandonedAfterCancel) &&
 			isGenericCodexPromptError(err) {
 			if providerError, ok := turn.codexUsageLimitFailure(); ok {
+				// Retention requires the peer's response, not just quota stream
+				// evidence: a local deadline or undecodable reply can follow the
+				// same notifications. Preserve the richer quota diagnostic on
+				// the conservative failure path when provenance is absent.
+				_, remote := remotePromptRequestError(normalizedErr)
+				if remote && disposition != "" {
+					mergeAllowlistedProviderErrorMetadata(providerError, err, a.agentID, "")
+					a.sendRetainedPromptError(
+						sessionID, promptGeneration, turn, notificationsDrained, disposition, providerError,
+					)
+					return nil
+				}
 				return &providerPromptError{ProviderError: *providerError, cause: normalizedErr}
 			}
 		}
-		if providerError, ok := a.retainableACPApplicationError(normalizedErr); ok {
-			if disposition := a.promptFailureDisposition(
-				conn, sessionID, turn, promptGeneration, notificationsDrained,
-			); disposition != "" {
-				a.cancelAsyncTurnComplete(sessionID)
-				a.sendUpdate(AgentEvent{
-					Type:                     streams.EventTypeError,
-					SessionID:                sessionID,
-					PromptGeneration:         promptGeneration,
-					Error:                    providerError.Message,
-					ProviderError:            providerError,
-					PromptFailureDisposition: disposition,
-				})
-				return nil
-			}
+		if providerError, ok := a.retainedACPApplicationError(normalizedErr); ok && disposition != "" {
+			a.sendRetainedPromptError(
+				sessionID, promptGeneration, turn, notificationsDrained, disposition, providerError,
+			)
+			return nil
 		}
 		return normalizedErr
 	}
@@ -270,10 +307,16 @@ func (a *Adapter) sendPrompt(
 	//     so the downstream buffer flush yields empty and the turn persists as
 	//     had_output=false even when the agent did produce text.
 	notificationsDrained := a.syncNotifQueue()
+	a.settleClaudeSubagents(sessionID, promptGeneration, stopReason, a.promptTurnWasHandedOff(turn))
 
 	// Cancel any tool calls still in-flight (e.g. a denied permission leaves the
 	// tool_call without a terminal status update from the agent).
 	continuationSafety := a.continuationSafetySnapshot(turn)
+	capacityContinuation := a.capacityContinuationSnapshot(turn, notificationsDrained)
+	// Retained launches whose provider ends delivery with this prompt become
+	// unknown before the generic sweep: no later terminal frame can arrive, so
+	// they must neither be reported as cancelled nor keep fencing new prompts.
+	a.settleUnverifiedOpenCodeBackgroundWork(sessionID)
 	a.cancelPromptEndToolCalls(sessionID)
 
 	// Mark any tracked Monitors as ended. They live longer than a typical tool
@@ -286,12 +329,37 @@ func (a *Adapter) sendPrompt(
 	// a subagent tool_call this turn.
 	a.sweepCursorTaskMetaOnPromptEnd(sessionID)
 
-	if cursorRetriable, occurredAt := turn.cursorRetriableFailureAt(); cursorRetriable {
-		const safeMessage = cursorRetriableStreamResetMessage
+	if antigravityBoundary != nil {
+		failure, unverified := a.checkAntigravityOutcome(antigravityBoundary, stopReason)
+		if failure == nil && unverified != "" {
+			failure = a.antigravityOutcomeUnverifiedFailure(unverified)
+		}
+		if failure != nil {
+			a.logger.Info("antigravity prompt ended with a current-turn failure",
+				zap.String("session_id", sessionID),
+				zap.Uint64("prompt_generation", promptGeneration),
+				zap.String("routing_code", string(failure.code)))
+			a.cancelAsyncTurnComplete(sessionID)
+			a.sendUpdate(AgentEvent{
+				Type:               streams.EventTypeError,
+				SessionID:          sessionID,
+				PromptGeneration:   promptGeneration,
+				Error:              failure.message,
+				ContinuationSafety: continuationSafety,
+				PromptFailureDisposition: a.promptFailureDisposition(
+					conn, sessionID, turn, promptGeneration, notificationsDrained,
+				),
+				ProviderError: failure.providerError,
+			})
+			return nil
+		}
+	}
+
+	if cursorRetriable, safeMessage, occurredAt, identityComplete := turn.cursorRetriableFailureDetails(); cursorRetriable {
 		if occurredAt.IsZero() {
 			occurredAt = time.Now().UTC()
 		}
-		a.logger.Info("cursor prompt ended with retriable stream-reset evidence",
+		a.logger.Info("cursor prompt ended with retriable provider-error evidence",
 			zap.String("session_id", sessionID),
 			zap.Uint64("prompt_generation", promptGeneration))
 		a.cancelAsyncTurnComplete(sessionID)
@@ -305,10 +373,11 @@ func (a *Adapter) sendPrompt(
 				conn, sessionID, turn, promptGeneration, notificationsDrained,
 			),
 			ProviderError: &streams.ProviderError{
-				Source:     streams.ProviderErrorSourceCursorACP,
-				ProviderID: acpcompat.CursorAgentID,
-				Message:    safeMessage,
-				OccurredAt: occurredAt,
+				Source:                     streams.ProviderErrorSourceCursorACP,
+				ProviderID:                 acpcompat.CursorAgentID,
+				Message:                    safeMessage,
+				OccurredAt:                 occurredAt,
+				DiagnosticIdentityComplete: identityComplete,
 			},
 		})
 		return nil
@@ -321,10 +390,11 @@ func (a *Adapter) sendPrompt(
 			zap.Uint64("prompt_generation", promptGeneration))
 		a.cancelAsyncTurnComplete(sessionID)
 		a.sendUpdate(AgentEvent{
-			Type:             streams.EventTypeError,
-			SessionID:        sessionID,
-			PromptGeneration: promptGeneration,
-			Error:            safeMessage,
+			Type:                 streams.EventTypeError,
+			SessionID:            sessionID,
+			PromptGeneration:     promptGeneration,
+			Error:                safeMessage,
+			CapacityContinuation: capacityContinuation,
 			PromptFailureDisposition: a.promptFailureDisposition(
 				conn, sessionID, turn, promptGeneration, notificationsDrained,
 			),
@@ -425,10 +495,18 @@ func isGenericCodexPromptError(err error) bool {
 		requestErr.Code == -32603 && requestErr.Message == "Internal error"
 }
 
-func (a *Adapter) buildPromptContentBlocks(message string, attachments []v1.MessageAttachment) []acp.ContentBlock {
+func (a *Adapter) buildPromptContentBlocks(message string, attachments []v1.MessageAttachment) ([]acp.ContentBlock, error) {
 	contentBlocks := []acp.ContentBlock{acp.TextBlock(message)}
 
 	for _, att := range attachments {
+		if att.AttachmentID != "" && att.Data == "" {
+			block, err := a.materializedAttachmentBlock(att)
+			if err != nil {
+				return nil, err
+			}
+			contentBlocks = append(contentBlocks, block)
+			continue
+		}
 		if att.DeliveryMode == "path" {
 			saved, saveErr := a.attachMgr.SaveAttachments([]v1.MessageAttachment{att})
 			if saveErr != nil || len(saved) == 0 {
@@ -440,20 +518,6 @@ func (a *Adapter) buildPromptContentBlocks(message string, attachments []v1.Mess
 			contentBlocks = append(contentBlocks, acp.TextBlock(shared.BuildAttachmentPrompt(saved, true)))
 			continue
 		}
-		if att.AttachmentID != "" && att.Data == "" && (att.Type == contentTypeImage || att.Type == contentTypeAudio) {
-			data, saved, ok := a.loadMaterializedAttachmentData(att)
-			switch {
-			case ok:
-				att.Data = data
-			case len(saved) > 0:
-				contentBlocks = append(contentBlocks, acp.TextBlock(shared.BuildAttachmentPrompt(saved, false)))
-				continue
-			default:
-				a.logger.Warn("failed to load materialized prompt attachment",
-					zap.String("attachment_id", att.AttachmentID), zap.String("name", att.Name))
-			}
-		}
-
 		switch att.Type {
 		case contentTypeImage:
 			contentBlocks = append(contentBlocks, acp.ImageBlock(att.Data, att.MimeType))
@@ -476,26 +540,53 @@ func (a *Adapter) buildPromptContentBlocks(message string, attachments []v1.Mess
 		}
 	}
 
-	return contentBlocks
+	return contentBlocks, nil
 }
 
-func (a *Adapter) loadMaterializedAttachmentData(att v1.MessageAttachment) (string, []shared.SavedAttachment, bool) {
+func (a *Adapter) materializedAttachmentBlock(att v1.MessageAttachment) (acp.ContentBlock, error) {
+	unavailable := fmt.Errorf("attachment %q could not be loaded for delivery", att.AttachmentID)
 	if a.attachMgr == nil {
-		return "", nil, false
+		return acp.ContentBlock{}, unavailable
 	}
 	saved, err := a.attachMgr.SaveAttachments([]v1.MessageAttachment{att})
 	if err != nil || len(saved) == 0 {
-		return "", nil, false
+		return acp.ContentBlock{}, unavailable
 	}
-	info, err := os.Stat(saved[0].AbsPath)
-	if err != nil || info.Size() > maxNativeAttachmentBytes {
-		return "", saved, false
-	}
-	data, err := os.ReadFile(saved[0].AbsPath)
+	file, err := os.Open(saved[0].AbsPath)
 	if err != nil {
-		return "", saved, false
+		return acp.ContentBlock{}, unavailable
 	}
-	return base64.StdEncoding.EncodeToString(data), saved, true
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+		return acp.ContentBlock{}, unavailable
+	}
+	if att.DeliveryMode == "path" || info.Size() > maxNativeAttachmentBytes ||
+		(att.Type == contentTypeResource && !a.capabilities.PromptCapabilities.EmbeddedContext) {
+		return acp.TextBlock(shared.BuildAttachmentPrompt(saved, att.DeliveryMode == "path")), nil
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxNativeAttachmentBytes+1))
+	if err != nil {
+		return acp.ContentBlock{}, unavailable
+	}
+	if int64(len(data)) != info.Size() {
+		return acp.ContentBlock{}, unavailable
+	}
+	att.Data = base64.StdEncoding.EncodeToString(data)
+	return buildNativeAttachmentBlock(att)
+}
+
+func buildNativeAttachmentBlock(att v1.MessageAttachment) (acp.ContentBlock, error) {
+	switch att.Type {
+	case contentTypeImage:
+		return acp.ImageBlock(att.Data, att.MimeType), nil
+	case contentTypeAudio:
+		return acp.AudioBlock(att.Data, att.MimeType), nil
+	case contentTypeResource:
+		return buildResourceBlock(att), nil
+	default:
+		return acp.ContentBlock{}, fmt.Errorf("attachment %q has unsupported type %q", att.AttachmentID, att.Type)
+	}
 }
 
 func buildAttachmentFallbackBlock(att v1.MessageAttachment) acp.ContentBlock {
@@ -624,6 +715,9 @@ func (a *Adapter) Cancel(ctx context.Context) error {
 
 	a.logger.Info("cancelling session", zap.String("session_id", sessionID))
 
+	// Settle retained launches whose provider cannot report a later outcome
+	// before the generic cancel sweep can turn them into cancelled tools.
+	a.prepareSessionCancel(sessionID)
 	// Mark all active tool calls as cancelled before sending cancel to agent.
 	a.cancelActiveToolCalls(sessionID)
 
@@ -651,6 +745,13 @@ func (a *Adapter) Cancel(ctx context.Context) error {
 	a.logger.Info("cancel acknowledged by in-flight prompt",
 		zap.String("session_id", sessionID))
 	return nil
+}
+
+// prepareSessionCancel settles launches whose provider ends delivery with the
+// session. It runs before the generic cancel sweep so an identified launch
+// becomes unknown instead of a cancelled tool with running background work.
+func (a *Adapter) prepareSessionCancel(sessionID string) {
+	a.settleUnverifiedOpenCodeBackgroundWork(sessionID)
 }
 
 // cancelActiveToolCalls emits cancelled tool_update events for all in-flight tool calls
@@ -698,6 +799,11 @@ func (a *Adapter) cancelActiveToolCallsPreservingHandoff(
 		case preserveHandoff && a.isPromptHandoffToolProtectedLocked(tcID):
 			preserved[tcID] = payload
 		case monitorToolCallIDs[tcID]:
+			preserved[tcID] = payload
+		case preserveHandoff && a.preservesVerifiedClaudeBackgroundShell(payload):
+			// Prompt-end cleanup keeps the verified bridge's shell binding so a
+			// later tool-scoped frame can settle the exact job. Explicit
+			// cancellation still terminates the card.
 			preserved[tcID] = payload
 		case payload != nil && payload.Kind() == streams.ToolKindSubagentTask:
 			preserved[tcID] = payload

@@ -41,7 +41,7 @@ export function createGitEnrichmentGate(tmpDir: string) {
 
   return {
     arm() {
-      for (const file of [startedFile, releaseFile]) {
+      for (const file of [`${delayFile}.command`, startedFile, releaseFile]) {
         if (fs.existsSync(file)) fs.unlinkSync(file);
       }
       fs.writeFileSync(
@@ -53,6 +53,7 @@ export function createGitEnrichmentGate(tmpDir: string) {
           releaseFile,
         }),
       );
+      fs.writeFileSync(`${delayFile}.command`, "diff\n");
     },
     async waitUntilStarted() {
       await expect
@@ -67,7 +68,7 @@ export function createGitEnrichmentGate(tmpDir: string) {
     },
     dispose() {
       fs.writeFileSync(releaseFile, "release");
-      for (const file of [delayFile, startedFile, releaseFile]) {
+      for (const file of [`${delayFile}.command`, delayFile, startedFile, releaseFile]) {
         if (fs.existsSync(file)) fs.unlinkSync(file);
       }
     },
@@ -111,15 +112,20 @@ type GitRefreshBridgeState = {
   requests: string[];
   responses: GitRefreshTrace[];
   pendingEventsDropped: GitStatusSnapshot[];
+  pendingNotifications: GitStatusSnapshot[];
   readyNotifications: GitStatusSnapshot[];
+  holdReadyNotifications: boolean;
+  heldReadyNotifications: Array<{ frame: string; socket: BridgeSocket }>;
   forcedFailureModes: Set<string>;
   failureEnvironmentId: string;
   holdFreshGitRefreshRequests: boolean;
-  heldFreshGitRefreshRequests: Array<{ frame: string; server: BridgeSocket }>;
+  holdFreshGitRefreshSessionId: string;
+  heldFreshGitRefreshRequests: Array<{ frame: string; server: BridgeSocket; sessionId: string }>;
   holdCommitDiffRequests: boolean;
   commitDiffRequestCount: number;
   commitDiffResponseCount: number;
   heldCommitDiffRequests: Array<{ frame: string; server: BridgeSocket }>;
+  dropPendingStatusEvents: boolean;
 };
 
 function holdCommitDiffRequest(
@@ -180,8 +186,17 @@ function handleGitRefreshRequest(
   const payload = recordValue(frame.payload);
   const mode = typeof payload?.mode === "string" ? payload.mode : "fresh";
   state.requests.push(mode);
-  if (mode === "fresh" && state.holdFreshGitRefreshRequests) {
-    state.heldFreshGitRefreshRequests.push({ frame: part.trim(), server });
+  if (
+    mode === "fresh" &&
+    state.holdFreshGitRefreshRequests &&
+    (!state.holdFreshGitRefreshSessionId ||
+      state.holdFreshGitRefreshSessionId === payload?.session_id)
+  ) {
+    state.heldFreshGitRefreshRequests.push({
+      frame: part.trim(),
+      server,
+      sessionId: typeof payload?.session_id === "string" ? payload.session_id : "",
+    });
     return true;
   }
   return failGitRefreshRequest(frame, payload, mode, socket, state);
@@ -208,6 +223,8 @@ function recordRefreshResponse(
   state: GitRefreshBridgeState,
 ) {
   if (frame?.type !== "response" || frame.action !== "session.git.refresh" || !payload) return;
+  if (payload.success !== true)
+    console.error("Git refresh returned success=false", JSON.stringify(frame));
   const snapshots = Array.isArray(payload.snapshots)
     ? (payload.snapshots as GitStatusSnapshot[])
     : [];
@@ -232,8 +249,11 @@ function consumeServerFrame(part: string, state: GitRefreshBridgeState): boolean
   const event = frame ? statusEvent(frame) : null;
   const detailState = event?.payload?.status?.detail_state;
   if (detailState === "pending" && event) {
-    state.pendingEventsDropped.push(event);
-    return false;
+    state.pendingNotifications.push(event);
+    if (state.dropPendingStatusEvents) {
+      state.pendingEventsDropped.push(event);
+      return false;
+    }
   }
   if (detailState === "ready" && event) state.readyNotifications.push(event);
   return true;
@@ -265,7 +285,19 @@ function forwardServerMessage(
     socket.send(message);
     return;
   }
-  const forwarded = message.split("\n").filter((part) => consumeServerFrame(part, state));
+  const forwarded = message.split("\n").filter((part) => {
+    const forward = consumeServerFrame(part, state);
+    const event = statusEvent(parseFrame(part.trim()) ?? {});
+    if (
+      forward &&
+      state.holdReadyNotifications &&
+      event?.payload?.status?.detail_state === "ready"
+    ) {
+      state.heldReadyNotifications.push({ frame: part, socket });
+      return false;
+    }
+    return forward;
+  });
   const output = forwarded.join("\n");
   if (output.trim()) socket.send(output);
 }
@@ -276,25 +308,42 @@ function connectGitRefreshBridge(socket: ClientBridgeSocket, state: GitRefreshBr
   server.onMessage((message) => forwardServerMessage(message, socket, state));
 }
 
-export async function routeGitStatusRefresh(page: Page) {
+export async function routeGitStatusRefresh(
+  page: Page,
+  {
+    holdReadyNotifications = false,
+    dropPendingStatusEvents = true,
+  }: { holdReadyNotifications?: boolean; dropPendingStatusEvents?: boolean } = {},
+) {
   const state: GitRefreshBridgeState = {
     requests: [],
     responses: [],
     pendingEventsDropped: [],
+    pendingNotifications: [],
     readyNotifications: [],
+    holdReadyNotifications,
+    heldReadyNotifications: [],
     forcedFailureModes: new Set(),
     failureEnvironmentId: "",
     holdFreshGitRefreshRequests: false,
+    holdFreshGitRefreshSessionId: "",
     heldFreshGitRefreshRequests: [],
     holdCommitDiffRequests: false,
     commitDiffRequestCount: 0,
     commitDiffResponseCount: 0,
     heldCommitDiffRequests: [],
+    dropPendingStatusEvents,
   };
 
   await page.routeWebSocket(/\/ws$/, (socket) => connectGitRefreshBridge(socket, state));
 
   return {
+    releaseReadyGitStatusNotifications() {
+      state.holdReadyNotifications = false;
+      for (const { frame, socket } of state.heldReadyNotifications.splice(0)) {
+        socket.send(frame);
+      }
+    },
     setFailureEnvironmentId(environmentId: string) {
       state.failureEnvironmentId = environmentId;
     },
@@ -304,15 +353,26 @@ export async function routeGitStatusRefresh(page: Page) {
     allowResponses() {
       state.forcedFailureModes = new Set();
     },
-    holdFreshGitRefreshRequests() {
+    holdFreshGitRefreshRequests(sessionId?: string) {
       state.holdFreshGitRefreshRequests = true;
+      state.holdFreshGitRefreshSessionId = sessionId ?? "";
     },
-    async waitForHeldFreshGitRefreshRequests(count: number) {
+    async waitForHeldFreshGitRefreshRequests(count: number, sessionId?: string) {
       await expect
-        .poll(() => state.heldFreshGitRefreshRequests.length, {
-          timeout: 30_000,
-          message: "the expected fresh Git refresh request should be held",
-        })
+        .poll(
+          () =>
+            state.heldFreshGitRefreshRequests.filter(({ frame }) => {
+              if (!sessionId) return true;
+              const payload = recordValue(parseFrame(frame)?.payload);
+              return payload?.session_id === sessionId;
+            }).length,
+          {
+            timeout: 30_000,
+            message: sessionId
+              ? `a fresh Git refresh request for session ${sessionId} should be held`
+              : "the expected fresh Git refresh request should be held",
+          },
+        )
         .toBeGreaterThanOrEqual(count);
     },
     releaseFreshGitRefreshRequests() {
@@ -354,23 +414,35 @@ export async function routeGitStatusRefresh(page: Page) {
     requestCount(mode: string) {
       return state.requests.filter((candidate) => candidate === mode).length;
     },
-    responseCount(mode: string) {
-      return state.responses.filter((candidate) => candidate.mode === mode).length;
+    responseCount(mode: string, sessionId?: string) {
+      return state.responses.filter(
+        (candidate) => candidate.mode === mode && (!sessionId || candidate.sessionId === sessionId),
+      ).length;
     },
     droppedPendingCount() {
       return state.pendingEventsDropped.length;
     },
-    readyNotificationCount() {
-      return state.readyNotifications.length;
+    pendingNotificationCount() {
+      return state.pendingNotifications.length;
     },
-    async waitForResponse(mode: string, afterCount = 0) {
+    readyNotificationCount(sessionId?: string) {
+      return state.readyNotifications.filter(
+        ({ payload }) => !sessionId || payload?.session_id === sessionId,
+      ).length;
+    },
+    async waitForResponse(mode: string, afterCount = 0, sessionId?: string) {
+      const matchingResponses = () =>
+        state.responses.filter(
+          (candidate) =>
+            candidate.mode === mode && (!sessionId || candidate.sessionId === sessionId),
+        );
       await expect
-        .poll(() => state.responses.filter((candidate) => candidate.mode === mode).length, {
+        .poll(() => matchingResponses().length, {
           timeout: 30_000,
-          message: `the correlated ${mode} Git refresh response should arrive`,
+          message: `the correlated ${mode} Git refresh response should arrive${sessionId ? ` for session ${sessionId}` : ""}`,
         })
         .toBeGreaterThan(afterCount);
-      return state.responses.filter((candidate) => candidate.mode === mode).at(-1)!;
+      return matchingResponses().at(-1)!;
     },
     async waitForDroppedPendingStatus() {
       await expect
@@ -380,6 +452,15 @@ export async function routeGitStatusRefresh(page: Page) {
         })
         .toBeGreaterThan(0);
     },
+    async waitForPendingStatus(afterCount = 0) {
+      await expect
+        .poll(() => state.pendingNotifications.length, {
+          timeout: 30_000,
+          message: "the tracker should publish its pending Git status without bridge suppression",
+        })
+        .toBeGreaterThan(afterCount);
+      return state.pendingNotifications.at(-1)!;
+    },
     async waitForReadyNotification() {
       await expect
         .poll(() => state.readyNotifications.length, {
@@ -388,17 +469,19 @@ export async function routeGitStatusRefresh(page: Page) {
         })
         .toBeGreaterThan(0);
     },
-    responseIncludesFile(mode: string, filePath: string) {
+    responseIncludesFile(mode: string, filePath: string, sessionId?: string) {
       return state.responses.some(
         (response) =>
           response.mode === mode &&
+          (!sessionId || response.sessionId === sessionId) &&
           response.snapshots.some((snapshot) => snapshotContainsPath(snapshot, filePath)),
       );
     },
-    responseHasPendingDetails(mode: string, filePath: string) {
+    responseHasPendingDetails(mode: string, filePath: string, sessionId?: string) {
       return state.responses.some(
         (response) =>
           response.mode === mode &&
+          (!sessionId || response.sessionId === sessionId) &&
           response.snapshots.some(
             (snapshot) =>
               snapshotContainsPath(snapshot, filePath) &&

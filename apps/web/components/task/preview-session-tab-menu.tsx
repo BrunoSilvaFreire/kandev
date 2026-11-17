@@ -33,7 +33,7 @@ export function PreviewSessionTabMenu({
   onShareRequested: (sessionId: string) => void;
   onHandoff: (sessionId: string, profileId: string) => void;
 }) {
-  const { setPrimary, stop, resume, remove } = useSessionActions({
+  const { setPrimary, stop, resume, remove, restart, isRestarting } = useSessionActions({
     sessionId: session.id,
     taskId,
     onDeleted: () => onSessionRemoved(session.id),
@@ -47,7 +47,13 @@ export function PreviewSessionTabMenu({
       taskId={taskId}
       sessionId={session.id}
       associatedStepVisitID={session.associated_step_visit_id}
-      actions={{ handleSetPrimary: setPrimary, handleStop: stop, handleResume: resume }}
+      actions={{
+        handleSetPrimary: setPrimary,
+        handleStop: stop,
+        handleResume: resume,
+        handleRestart: restart,
+        isRestarting,
+      }}
       onDelete={(event) => onRequestDelete(session.id, event, () => remove({ feedback: "toast" }))}
       onShare={() => onShareRequested(session.id)}
       onHandoffProfile={(profileId) => onHandoff(session.id, profileId)}

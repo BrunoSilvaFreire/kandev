@@ -308,6 +308,7 @@
   "portableConfigBundleGeneric": "Àĝēńţ ćōńƒĩĝũŕàţĩōń ({{id}})",
   "portableConfigBundleMockSettings": "Ćōƥŷ ḿōćķ-àĝēńţ śēţţĩńĝś",
   "portableConfigBundleOpenCodeConfig": "Ćōƥŷ ŌƥēńĆōďē ćōńƒĩĝũŕàţĩōń",
+  "portableConfigBundlePiConfig": "Ćōƥŷ Ƥĩ śēţţĩńĝś àńď ḿōďēĺś",
   "portableConfigFileMapping": "{{source}} ţō {{target}}",
   "portableConfigInfoCopyTiming": "Ķàńďēv ćōƥĩēś śēĺēćţēď ƒĩĺēś ŵĩţĥōũţ ćĥàńĝēś ōńĺŷ ďũŕĩńĝ ƒŕēśĥ ƥŕōvĩśĩōńĩńĝ ōŕ ēńvĩŕōńḿēńţ ŕēśēţ. À ƒŕēśĥ ćōƥŷ ćàń ŕēƥĺàćē àń ēxĩśţĩńĝ ţàŕĝēţ ƒĩĺē. Ŵàŕḿ ŕēśũḿēś ķēēƥ ţĥē ēxĩśţĩńĝ ēńvĩŕōńḿēńţ.",
   "portableConfigInfoErrors": "Ḿĩśśĩńĝ ōŕ ũńŕēàďàƀĺē ōƥţĩōńàĺ ƒĩĺēś àŕē śķĩƥƥēď ŵĩţĥ à ŵàŕńĩńĝ àńď ďō ńōţ ƀĺōćķ ĺàũńćĥ. Ƒĩĺēś ćàń ćōńţàĩń śēćŕēţś ōŕ ēńvĩŕōńḿēńţ vàĺũēś.",
@@ -512,5 +513,12 @@
   "user": "Ũśēŕ",
   "usesTheLocalDockerDaemonOn": "Ũśēś ţĥē ĺōćàĺ Ďōćķēŕ ďàēḿōń ōń ţĥĩś ḿàćĥĩńē.",
   "value": "Vàĺũē",
-  "verifyingConnection": "Vēŕĩƒŷĩńĝ ćōńńēćţĩōń..."
+  "verifyingConnection": "Vēŕĩƒŷĩńĝ ćōńńēćţĩōń...",
+  "ownershipProfile": "Ƥŕōƒĩĺē àććēśś",
+  "ownershipExecutor": "Ēxēćũţōŕ àććēśś",
+  "ownershipShared": "Śĥàŕēď",
+  "ownershipMe": "Ōńĺŷ ḿē",
+  "ownershipDescription": "Ōńĺŷ ţĥē ōŵńēŕ àńď àďḿĩńĩśţŕàţōŕś ćàń vĩēŵ ōŕ ũśē ƥŕĩvàţē ćōḿƥũţē. Śĥàŕēď àććēśś ƥŕēśēŕvēś ēxĩśţĩńĝ ƥēŕḿĩśśĩōńś.",
+  "ownershipInherited": "Ţĥē ēxēćũţōŕ ĩś ƥŕĩvàţē. Ĩţś ōŵńēŕ àńď àďḿĩńĩśţŕàţōŕś ŕēţàĩń àććēśś ēvēń ŵĥēń ţĥĩś ƥŕōƒĩĺē ĩś śĥàŕēď.",
+  "ownershipUnavailable": "Ţĥĩś ēxēćũţōŕ ƥŕōƒĩĺē ĩś ũńàvàĩĺàƀĺē. Ćĥōōśē àń àććēśśĩƀĺē ƥŕōƒĩĺē ƀēƒōŕē śţàŕţĩńĝ."
 }

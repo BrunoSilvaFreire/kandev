@@ -38,6 +38,8 @@ import {
   MobileSidebarLayoutNavigation,
 } from "./mobile-sidebar-layout-navigation";
 import { useHasSavedSidebarLayout } from "@/hooks/domains/sidebar/use-sidebar-layout-navigation";
+import { useInOffice } from "@/hooks/use-in-office";
+import { MobileNewTaskRow } from "./mobile-new-task-row";
 import { SIDEBAR_LAYOUT_TAB_HREF } from "@/lib/settings-discovery/catalog/preferences";
 
 /**
@@ -134,7 +136,7 @@ type AppNavSectionsProps = {
   pluginActions?: ReactNode;
   pluginWorkspaceContext?: MobilePluginWorkspaceContext;
   resources?: ReactNode;
-  afterPrimary?: ReactNode;
+  taskNavigation?: ReactNode;
   quickActions?: ReactNode;
   phoneNavigation?: boolean;
   controls: AppNavDialogControls;
@@ -154,7 +156,7 @@ export function AppNavSections({
   pluginActions,
   pluginWorkspaceContext,
   resources,
-  afterPrimary,
+  taskNavigation,
   quickActions,
   phoneNavigation = false,
   controls,
@@ -171,7 +173,6 @@ export function AppNavSections({
           omitDestinations={omitDestinations}
           quickActions={quickActions}
           homeCoversListings={phoneNavigation}
-          afterPrimary={afterPrimary}
         />
       ) : (
         !omit.has("primary") && (
@@ -193,7 +194,6 @@ export function AppNavSections({
           {t("sidebar:taskViews")}
         </Button>
       )}
-      {!hasSavedSidebarLayout && afterPrimary}
       {workspaceActions}
       {!omit.has("plugins") && (
         <MobilePluginNavSection
@@ -210,11 +210,13 @@ export function AppNavSections({
           collapsible={phoneNavigation}
         />
       )}
+      {taskNavigation}
       {resources}
       <UtilityNavSection
         onNavigate={onNavigate}
         controls={controls}
         phoneNavigation={phoneNavigation}
+        layoutOwnsPluginDestinations={hasSavedSidebarLayout}
       />
     </>
   );
@@ -231,6 +233,7 @@ function PrimaryNavSection({
   phoneNavigation: boolean;
   quickActions?: ReactNode;
 }) {
+  const inOffice = useInOffice();
   const all = useStaticDestinations("mobileMenu", "primary");
   const destinations = all.filter((destination) => !omitDestinations.includes(destination.id));
   return (
@@ -247,6 +250,15 @@ function PrimaryNavSection({
         />
       )}
       <MobileInboxNavRow onNavigate={onNavigate} />
+      {phoneNavigation && !inOffice && !omitDestinations.includes("new_task") && (
+        <MobileNewTaskRow onNavigate={onNavigate} />
+      )}
+      <DestinationRows
+        destinations={destinations}
+        onNavigate={onNavigate}
+        homeCoversListings={phoneNavigation}
+        className="gap-3 px-3 text-sm aria-[current=page]:bg-primary/10"
+      />
       {quickActions}
     </div>
   );
@@ -256,13 +268,18 @@ function UtilityNavSection({
   onNavigate,
   controls,
   phoneNavigation,
+  layoutOwnsPluginDestinations,
 }: {
   phoneNavigation: boolean;
   onNavigate: () => void;
   controls: AppNavDialogControls;
+  layoutOwnsPluginDestinations: boolean;
 }) {
   const { t } = useTranslation();
-  const allDestinations = useStaticDestinations("mobileMenu", MOBILE_MENU_UTILITY_SECTIONS);
+  // Workspace layout rows already include plugin insights.
+  const allDestinations = useStaticDestinations("mobileMenu", MOBILE_MENU_UTILITY_SECTIONS).filter(
+    (destination) => !layoutOwnsPluginDestinations || destination.source !== "plugin",
+  );
   const destinations = phoneNavigation
     ? [
         ...allDestinations.filter((item) => item.id === "settings"),

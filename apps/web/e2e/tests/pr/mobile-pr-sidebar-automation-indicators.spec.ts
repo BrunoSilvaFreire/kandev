@@ -4,6 +4,7 @@ import type { ApiClient } from "../../helpers/api-client";
 import { waitForFiniteAnimations } from "../../helpers/animations";
 import { assertNoDocumentHorizontalOverflow } from "../../helpers/layout-assertions";
 import { installNewerNegativePRProjectionFixture } from "../../helpers/pr-negative-projection-fixture";
+import { expectConflictCornerGeometry } from "../../helpers/pr-badge-geometry";
 
 const OWNER = "testorg";
 const REPO = "testrepo";
@@ -93,6 +94,54 @@ async function seedSidebarAutomation(
 }
 
 test.describe("Mobile sidebar PR automation indicators", () => {
+  test("shows pending settings then omits disabled automation in the drawer", async ({
+    testPage,
+    apiClient,
+    seedData,
+    prCapture,
+  }) => {
+    const { navigationTaskId, targetTaskId } = await seedSidebarAutomation(apiClient, seedData);
+    await apiClient.updateTaskCIAutomationOptions(targetTaskId, {
+      repository_id: seedData.repositoryId,
+      pr_number: PR_NUMBER,
+      auto_fix_enabled: false,
+      auto_merge_enabled: false,
+    });
+    await testPage.goto(`/t/${navigationTaskId}`);
+    await new SessionPage(testPage).waitForLoad();
+
+    let releaseOptions!: () => void;
+    const pendingOptions = new Promise<void>((resolve) => {
+      releaseOptions = resolve;
+    });
+    await testPage.route(`**/api/v1/github/tasks/${targetTaskId}/ci-options`, async (route) => {
+      const response = await route.fetch();
+      await pendingOptions;
+      await route.fulfill({ response });
+    });
+    try {
+      await testPage.getByTestId("mobile-task-picker-trigger").tap();
+      const picker = testPage.getByRole("dialog", { name: "Tasks" });
+      const row = picker.locator(`[data-task-row-id="${targetTaskId}"]`);
+      await row.getByTestId(`pr-task-icon-${targetTaskId}`).tap();
+      const drawer = testPage.getByTestId(`pr-task-automation-drawer-${targetTaskId}`);
+      await expect(drawer).toBeVisible();
+      const automation = drawer.getByTestId("pr-task-automation-details");
+      await expect(automation).toContainText("Loading pull request details");
+      await waitForFiniteAnimations(drawer);
+      await prCapture.screenshot("sidebar-pr-automation-loading-mobile", {
+        caption:
+          "Phone PR drawer shows pending automation settings before hiding disabled actions.",
+      });
+      releaseOptions();
+      await expect(drawer.getByTestId("pr-task-status-number")).toHaveText(`PR #${PR_NUMBER}`);
+      await expect(automation).toHaveCount(0);
+    } finally {
+      releaseOptions();
+      await testPage.unrouteAll({ behavior: "wait" });
+    }
+  });
+
   // @covers AC-UI-PR-TASK-STATUS-SUMMARY-001.2/.3/.17/.24
   // @covers AC-INTEGRATIONS-GITHUB-WORKFLOW-ATTENTION-003.4/.8
   test("shows merged PR details in the drawer after a newer negative approval projection", async ({
@@ -291,12 +340,12 @@ test.describe("Mobile sidebar PR automation indicators", () => {
     await expect(icon.getByTestId("pr-task-automation-auto-merge")).toBeVisible();
     await expect(icon).toHaveAttribute("aria-label", /Awaiting maintainer approval/);
     await expect(icon).not.toHaveAttribute("aria-label", /Conflicts/);
-    const approvalWarning = icon.getByTestId("pr-workflow-approval-warning");
+    const approvalWarning = icon.getByTestId("pr-ci-bubble-approval-required");
     await expect(approvalWarning).toBeVisible();
     await expect(icon.getByTestId("pr-merge-conflict-warning")).toHaveCount(0);
     const approvalContainment = await targetRow.evaluate((row) => {
       const warning = row.querySelector<HTMLElement>(
-        '[data-testid="pr-workflow-approval-warning"]',
+        '[data-testid="pr-ci-bubble-approval-required"]',
       );
       if (!warning) return null;
       const rowBox = row.getBoundingClientRect();
@@ -408,12 +457,13 @@ test.describe("Mobile sidebar PR automation indicators", () => {
       )
       .toEqual({ hasMergeConflicts: true, workflowApprovalRequired: true });
 
-    await expect(icon.getByTestId("pr-workflow-approval-warning")).toHaveCount(0);
+    await expect(icon.getByTestId("pr-ci-bubble-approval-required")).toHaveCount(0);
     await expect(icon.getByTestId("pr-merge-conflict-warning")).toBeVisible();
     await expect(icon).toHaveAttribute("aria-label", /Conflicts/);
     await expect(icon).toHaveAttribute("aria-label", /Awaiting maintainer approval/);
-    await prCapture.screenshot("sidebar-workflow-conflict-priority-badge-mobile", {
-      caption: "Phone task picker gives the red conflict warning priority over the approval lock.",
+    await expectConflictCornerGeometry(icon, 14);
+    await prCapture.screenshot("sidebar-workflow-conflict-and-approval-badge-mobile", {
+      caption: "Phone task picker gives the corner to conflicts while retaining approval details.",
     });
 
     await icon.tap();
@@ -470,7 +520,7 @@ test.describe("Mobile sidebar PR automation indicators", () => {
     await expect(icon.getByTestId("pr-task-automation-auto-fix")).toHaveCount(0);
     await expect(icon.getByTestId("pr-task-automation-auto-merge")).toHaveCount(0);
     await expect(icon.getByTestId("pr-merge-conflict-warning")).toHaveCount(0);
-    await expect(icon.getByTestId("pr-workflow-approval-warning")).toHaveCount(0);
+    await expect(icon.getByTestId("pr-ci-bubble-approval-required")).toHaveCount(0);
   });
 
   // @covers AC-UI-PR-TASK-STATUS-SUMMARY-001.23

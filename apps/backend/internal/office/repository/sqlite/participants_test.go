@@ -16,6 +16,7 @@ func TestListAllTaskParticipants_PrefersPerTaskParticipant(t *testing.T) {
 			review_entry_origin TEXT NOT NULL DEFAULT '',
 			id TEXT PRIMARY KEY,
 			workspace_id TEXT DEFAULT '',
+			workflow_id TEXT DEFAULT '',
 			workflow_step_id TEXT DEFAULT ''
 		)
 	`); err != nil {

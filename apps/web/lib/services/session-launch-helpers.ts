@@ -25,6 +25,7 @@ export function buildStartRequest(
     profileExplicit?: boolean;
     attachments?: MessageAttachment[];
     activationSource?: LaunchActivationSource;
+    mcpServerIds?: string[];
   },
 ): BuildResult {
   return {
@@ -41,6 +42,9 @@ export function buildStartRequest(
       attachments: opts?.attachments,
       ...(opts?.profileExplicit !== undefined ? { profile_explicit: opts.profileExplicit } : {}),
       ...(opts?.activationSource !== undefined ? { activation_source: opts.activationSource } : {}),
+      ...(opts?.mcpServerIds && opts.mcpServerIds.length > 0
+        ? { mcp_server_ids: opts.mcpServerIds }
+        : {}),
     },
     layout: opts?.planMode ? "plan" : "default",
   };

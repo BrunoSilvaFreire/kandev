@@ -1,10 +1,25 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/lib/api/client";
 import { createAppStore } from "@/lib/state/store";
+import { toKanbanTask } from "@/lib/kanban/map-task";
 import { querySidebarTasks } from "@/lib/api/domains/kanban-api";
+import { updateUserSettings } from "@/lib/api/domains/settings-api";
 import type { SidebarTaskPageResponse, SidebarTaskQuery } from "@/lib/types/http";
-import { SidebarTaskPageCache } from "./sidebar-task-page-cache";
+import type { BackendMessageMap } from "@/lib/types/backend";
+import type { AppState } from "@/lib/state/store";
+import { registerUsersHandlers } from "@/lib/ws/handlers/users";
+import { toApiSidebarDraft, toApiSidebarView } from "@/lib/state/slices/ui/sidebar-view-wire";
+import {
+  SidebarTaskPageCache,
+  sidebarTaskPageRankingKey,
+  sidebarTaskPageScope,
+} from "./sidebar-task-page-cache";
 
 vi.mock("@/lib/api/domains/kanban-api", () => ({ querySidebarTasks: vi.fn() }));
+vi.mock("@/lib/api/domains/settings-api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/domains/settings-api")>();
+  return { ...actual, updateUserSettings: vi.fn() };
+});
 const query: SidebarTaskQuery = {
   filters: [],
   collapsed_group_keys: [],
@@ -37,8 +52,20 @@ async function load(cache: SidebarTaskPageCache, key: string, result = page(key)
   await request.promise;
   request.release();
 }
+function settingsMessage(
+  payload: Partial<BackendMessageMap["user.settings.updated"]["payload"]>,
+): BackendMessageMap["user.settings.updated"] {
+  return {
+    type: "notification",
+    action: "user.settings.updated",
+    payload: { user_id: "user", workspace_id: "ws", repository_ids: [], ...payload },
+  };
+}
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(updateUserSettings).mockResolvedValue({ settings: { revision: 1 } } as Awaited<
+    ReturnType<typeof updateUserSettings>
+  >);
   vi.useFakeTimers();
 });
 afterEach(() => vi.useRealTimers());
@@ -107,7 +134,7 @@ it("shares pending reads until the final consumer releases, and ignores late abo
   b.release();
   expect(signal?.aborted).toBe(true);
   resolve(page());
-  await b.promise;
+  await b.promise.catch(() => undefined);
   expect(cache.get("a")).toBeNull();
 });
 
@@ -125,6 +152,97 @@ it("clears retained rows on logout even when the workspace generation stays the 
   await load(cache, "a");
   store.getState().clearAuthenticated();
   expect(cache.get("a")).toBeNull();
+});
+
+it("keeps view identity stable while invalidating a page after a color change", async () => {
+  const { store, cache } = setup();
+  await load(cache, "before-color-change");
+  const before = sidebarTaskPageScope(store.getState());
+  store.setState((state) => {
+    state.userSettings.sidebarTaskColors = { "task-red": "red" };
+  });
+  expect(sidebarTaskPageScope(store.getState())).toBe(before);
+  expect(cache.get("before-color-change")).toBeNull();
+});
+
+it("reuses the ranking key when unrelated state updates keep ranking inputs stable", () => {
+  const { store } = setup();
+  const state = store.getState();
+  let snapshotEnumerations = 0;
+  const snapshots = new Proxy(state.kanbanMulti.snapshots, {
+    ownKeys(target) {
+      snapshotEnumerations++;
+      return Reflect.ownKeys(target);
+    },
+  });
+  const rankingState = {
+    ...state,
+    kanbanMulti: { ...state.kanbanMulti, snapshots },
+  } as AppState;
+
+  const firstKey = sidebarTaskPageRankingKey(rankingState);
+  const countAfterFirstCalculation = snapshotEnumerations;
+  const secondKey = sidebarTaskPageRankingKey({
+    ...rankingState,
+    workspaceContextGeneration: rankingState.workspaceContextGeneration + 1,
+  });
+
+  expect(secondKey).toBe(firstKey);
+  expect(snapshotEnumerations).toBe(countAfterFirstCalculation);
+});
+
+it("keeps cached pages after a semantically equal full settings event", async () => {
+  const { store, cache } = setup();
+  await load(cache, "equal-settings");
+  const before = sidebarTaskPageScope(store.getState());
+  const settings = store.getState().userSettings;
+  registerUsersHandlers(store)["user.settings.updated"]?.(
+    settingsMessage({
+      revision: 1,
+      sidebar_task_colors: structuredClone(settings.sidebarTaskColors),
+      sidebar_task_color_automation: structuredClone(settings.sidebarTaskColorAutomation),
+    }),
+  );
+  expect(sidebarTaskPageScope(store.getState())).toBe(before);
+  expect(cache.get("equal-settings")).not.toBeNull();
+});
+
+it("keeps the current page after a group-indent write and its full settings acknowledgement", async () => {
+  const { store, cache } = setup();
+  await load(cache, "group-indent");
+  const before = sidebarTaskPageScope(store.getState());
+  store.getState().updateSidebarDraft({ groupIndent: false });
+  const local = store.getState().sidebarViewsByWorkspace.ws;
+  expect(local.draft?.groupIndent).toBe(false);
+  expect(updateUserSettings).toHaveBeenCalledWith(
+    expect.objectContaining({
+      sidebar_view_state: expect.objectContaining({
+        workspace_id: "ws",
+        draft: expect.objectContaining({ group_indent: false }),
+      }),
+    }),
+  );
+
+  const userSettings = store.getState().userSettings;
+  registerUsersHandlers(store)["user.settings.updated"]?.(
+    settingsMessage({
+      revision: 2,
+      sidebar_views_by_workspace: {
+        ws: {
+          views: local.views.map(toApiSidebarView),
+          active_view_id: local.activeViewId,
+          draft: local.draft ? toApiSidebarDraft(local.draft) : null,
+        },
+      },
+      sidebar_task_colors: structuredClone(userSettings.sidebarTaskColors),
+      sidebar_task_color_automation: structuredClone(userSettings.sidebarTaskColorAutomation),
+    }),
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(store.getState().sidebarViewsByWorkspace.ws.draft?.groupIndent).toBe(false);
+  expect(sidebarTaskPageScope(store.getState())).toBe(before);
+  expect(cache.get("group-indent")).not.toBeNull();
 });
 
 it("evicts by aggregate serialized bytes before the entry-count limit", async () => {
@@ -208,7 +326,7 @@ it("keeps lookups read-only and treats committed workspace changes as hard barri
   store.setState({ workspaceContextGeneration: 1 });
   expect(cache.get("a")).toBeNull();
   resolve(page("b"));
-  await request.promise;
+  await request.promise.catch(() => undefined);
   request.release();
   expect(cache.get("b")).toBeNull();
 });
@@ -238,4 +356,171 @@ it("invalidates cached pages without restarting reads on deletion and unsubscrib
   expect((await request.promise).provisional).toBe(true);
   expect(cache.get("b")).toBeNull();
   request.release();
+});
+
+// @covers AC-TASKS-KANBAN-TASK-REORDERING-001.13
+it("journals admitted sidebar stages without granting authority to cache reuse or stale rows", async () => {
+  const { store, cache } = setup();
+  const { taskId, workflowId, workspaceId } = await import("@/lib/types/ids");
+  const task = {
+    id: taskId("task-stage"),
+    workspace_id: workspaceId("ws"),
+    workflow_id: workflowId("flow"),
+    workflow_step_id: "optimistic",
+    position: 7,
+    title: "Current",
+    description: "",
+    state: "TODO" as const,
+    priority: "medium" as const,
+    created_at: "2026-10-22T10:00:00Z",
+    updated_at: "2026-10-22T10:00:00Z",
+  };
+  store.getState().retainTaskOverviews("sidebar:display", [toKanbanTask(task)]);
+  const canonical = store.getState().taskOverview.byId[task.id];
+  const pendingMove = store.getState().beginTaskOverviewRead();
+  await load(cache, "equal-stage", { ...page(), entries: [{ kind: "task", task }] });
+  expect(store.getState().taskOverview.byId[task.id]).toBe(canonical);
+  expect(store.getState().taskOverview.reads[pendingMove].changes[task.id]).toEqual({
+    id: task.id,
+    workflowStepId: "optimistic",
+  });
+  store.getState().finishTaskOverviewRead(pendingMove);
+
+  const laterMove = store.getState().beginTaskOverviewRead();
+  expect(cache.get("equal-stage")).not.toBeNull();
+  expect(store.getState().taskOverview.reads[laterMove].changes).toEqual({});
+  await load(cache, "stale-stage", {
+    ...page(),
+    entries: [
+      {
+        kind: "task",
+        task: { ...task, workflow_step_id: "stale", updated_at: "2026-10-22T09:00:00Z" },
+      },
+    ],
+  });
+  expect(store.getState().taskOverview.byId[task.id].workflowStepId).toBe("optimistic");
+  expect(store.getState().taskOverview.reads[laterMove].changes).toEqual({});
+  store.getState().finishTaskOverviewRead(laterMove);
+  expect(store.getState().taskOverview.reads).toEqual({});
+});
+
+describe("sidebar page recovery", () => {
+  const busy = () => new ApiError("busy", 503, { code: "persistence_unavailable" });
+
+  it("shares one bounded cycle and latches exhaustion for background triggers", async () => {
+    const { cache } = setup();
+    vi.mocked(querySidebarTasks).mockRejectedValue(busy());
+    const first = cache.request("ws", query, "view");
+    const second = cache.request("ws", query, "view");
+    const firstError = first.promise.catch((error: unknown) => error);
+    const secondError = second.promise.catch((error: unknown) => error);
+    expect(querySidebarTasks).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(firstError).resolves.toMatchObject({ status: 503 });
+    await expect(secondError).resolves.toMatchObject({ status: 503 });
+    expect(querySidebarTasks).toHaveBeenCalledTimes(5);
+
+    const latched = cache.request("ws", query, "view");
+    const latchedError = latched.promise.catch((error: unknown) => error);
+    await expect(latchedError).resolves.toMatchObject({ status: 503 });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(querySidebarTasks).toHaveBeenCalledTimes(5);
+
+    const manual = cache.request("ws", query, "view", { manualRetry: true });
+    const manualError = manual.promise.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(querySidebarTasks).toHaveBeenCalledTimes(6);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(manualError).resolves.toMatchObject({ status: 503 });
+    expect(querySidebarTasks).toHaveBeenCalledTimes(10);
+    first.release();
+    second.release();
+    latched.release();
+    manual.release();
+  });
+
+  it("starts one new cycle per foreground episode after exhaustion", async () => {
+    const { cache } = setup();
+    vi.mocked(querySidebarTasks).mockRejectedValue(busy());
+    const initial = cache.request("ws", query, "view");
+    const initialError = initial.promise.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(initialError).resolves.toMatchObject({ status: 503 });
+    expect(querySidebarTasks).toHaveBeenCalledTimes(5);
+
+    const episode = {};
+    const foreground = cache.request("ws", query, "view", { foregroundRecoveryEpisode: episode });
+    const foregroundError = foreground.promise.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(querySidebarTasks).toHaveBeenCalledTimes(6);
+    const repeated = cache.request("ws", query, "view", {
+      foregroundRecoveryEpisode: episode,
+    });
+    const repeatedError = repeated.promise.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(querySidebarTasks).toHaveBeenCalledTimes(6);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(foregroundError).resolves.toMatchObject({ status: 503 });
+    await expect(repeatedError).resolves.toMatchObject({ status: 503 });
+    expect(querySidebarTasks).toHaveBeenCalledTimes(10);
+    initial.release();
+    foreground.release();
+    repeated.release();
+  });
+
+  it("keeps the terminal record until the final consumer releases", async () => {
+    const { cache } = setup();
+    vi.mocked(querySidebarTasks).mockRejectedValue(busy());
+    const first = cache.request("ws", query, "view");
+    const firstError = first.promise.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(firstError).resolves.toMatchObject({ status: 503 });
+
+    const latched = cache.request("ws", query, "view");
+    const latchedError = latched.promise.catch((error: unknown) => error);
+    await expect(latchedError).resolves.toMatchObject({ status: 503 });
+    expect(querySidebarTasks).toHaveBeenCalledTimes(5);
+
+    first.release();
+    latched.release();
+    vi.mocked(querySidebarTasks).mockResolvedValueOnce(page());
+    const fresh = cache.request("ws", query, "view");
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(fresh.promise).resolves.toMatchObject({ page: 1 });
+    expect(querySidebarTasks).toHaveBeenCalledTimes(6);
+    fresh.release();
+  });
+});
+
+// @covers AC-PLATFORM-INTERACTIVE-READS-007.3, AC-PLATFORM-INTERACTIVE-READS-007.4
+it("does not re-admit a foreground episode claimed by the active cycle", async () => {
+  const { cache } = setup();
+  vi.mocked(querySidebarTasks).mockRejectedValue(
+    new ApiError("busy", 503, { code: "persistence_unavailable" }),
+  );
+  const episode = {};
+  const lease = cache.request("ws", query, "view");
+  lease.claimForegroundEpisode(episode);
+  const firstError = lease.promise.catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect(firstError).resolves.toMatchObject({ status: 503 });
+  expect(querySidebarTasks).toHaveBeenCalledTimes(5);
+
+  const replay = cache.request("ws", query, "view", { foregroundRecoveryEpisode: episode });
+  const replayError = replay.promise.catch((error: unknown) => error);
+  await expect(replayError).resolves.toMatchObject({ status: 503 });
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(querySidebarTasks).toHaveBeenCalledTimes(5);
+
+  const later = cache.request("ws", query, "view", { foregroundRecoveryEpisode: {} });
+  const laterError = later.promise.catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(querySidebarTasks).toHaveBeenCalledTimes(6);
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect(laterError).resolves.toMatchObject({ status: 503 });
+  lease.release();
+  replay.release();
+  later.release();
 });

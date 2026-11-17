@@ -3,6 +3,7 @@ package config
 import (
 	"net"
 	"net/http"
+	"runtime"
 	"strconv"
 	"testing"
 )
@@ -25,6 +26,9 @@ func TestMCPReachableHostUsesMatchingLoopbackForWildcardListeners(t *testing.T) 
 }
 
 func TestNewInstanceConfigMCPURLsReachConfiguredListener(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a non-loopback test listener prompts for Windows Firewall access from each temporary test binary")
+	}
 	listener := listenOnNonLoopbackIPv4(t)
 	host, portText, err := net.SplitHostPort(listener.Addr().String())
 	if err != nil {
@@ -41,7 +45,10 @@ func TestNewInstanceConfigMCPURLsReachConfiguredListener(t *testing.T) {
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(func() { _ = server.Close() })
 
-	instance := (&Config{AuthToken: "test-token", ListenHostOverride: host}).NewInstanceConfig(port, nil)
+	instance, err := (&Config{AuthToken: "test-token", ListenHostOverride: host}).NewInstanceConfig(port, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
 	for _, mcpServer := range instance.McpServers {
 		response, err := client.Get(mcpServer.URL)

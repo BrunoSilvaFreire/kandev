@@ -89,6 +89,7 @@ function useThreadDeck(
   requestedTaskId: string | null,
   repositoryGroups: readonly RepositoryGroup[],
   repositoryNames: ReadonlyMap<string, string>,
+  initialSnapshotsReady: boolean,
 ) {
   const removals = useAppStore((state) => state.taskRemoval.operationsByToken);
   const storedThreadViews = useAppStore((state) => state.threadViews);
@@ -128,14 +129,17 @@ function useThreadDeck(
   );
   // Ranking decides where a column first appears; after that the slot is the
   // reader's, so replying to a thread cannot slide it across the deck.
-  const threads = useStableThreadOrder(
-    query.stableCandidates,
-    `${query.fingerprint}:${requestedTaskId ?? ""}:${threadViews.orderResetGeneration}`,
-    {
-      resetThreads: query.admittedCandidates,
-      maxItems: query.effectiveView.maxColumns,
-    },
-  );
+  const orderResetKey = [
+    workspaceId ?? "",
+    query.fingerprint,
+    requestedTaskId ?? "",
+    threadViews.orderResetGeneration,
+    initialSnapshotsReady ? "ready" : "loading",
+  ].join(":");
+  const threads = useStableThreadOrder(query.stableCandidates, orderResetKey, {
+    resetThreads: query.admittedCandidates,
+    maxItems: query.effectiveView.maxColumns,
+  });
   return { query, threads };
 }
 
@@ -173,7 +177,7 @@ export function ThreadsPageClient() {
     requestedWorkspaceId && (workspaces.length === 0 || requestedWorkspaceIsKnown)
       ? requestedWorkspaceId
       : activeWorkspaceId;
-  useAllWorkflowSnapshots(scopedWorkspaceId);
+  const { initialSnapshotsReady } = useAllWorkflowSnapshots(scopedWorkspaceId);
 
   const scopedSnapshots = useMemo(
     () => scopeSnapshotsToWorkspace(snapshots, workflows, scopedWorkspaceId),
@@ -203,6 +207,7 @@ export function ThreadsPageClient() {
     requestedTaskId,
     repositoryGroups,
     repositoryNames,
+    initialSnapshotsReady,
   );
 
   const handleOpenTask = useCallback((taskId: string) => router.push(linkToTask(taskId)), [router]);

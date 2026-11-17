@@ -183,7 +183,17 @@ type Answer struct {
 	// attached to an approval decision. Only valid on an approval bundle
 	// whose subject is a task plan.
 	PlanCommentRefs []taskmodels.TaskPlanCommentRef `json:"plan_comment_refs,omitempty"`
+	// Attachments and Annotations carry file-backed and image-region answer
+	// evidence introduced upstream.
+	Attachments []AnswerAttachment `json:"attachments,omitempty"`
+	Annotations []AnswerAnnotation `json:"annotations,omitempty"`
 }
+
+// AnswerAttachment is the wire type for one file attached to an answer.
+type AnswerAttachment = protocol.AnswerAttachment
+
+// AnswerAnnotation is the wire type for one marked region on a question image.
+type AnswerAnnotation = protocol.AnswerAnnotation
 
 // Response represents the user's response to a clarification request.
 // On success, Answers has exactly one entry per question in the request.

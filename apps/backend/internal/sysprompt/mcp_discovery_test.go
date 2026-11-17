@@ -39,8 +39,18 @@ func TestFormatKandevContext_CanvasGuidanceFollowsCapability(t *testing.T) {
 	assert.Contains(t, withCanvas, "Report publication status, including failures.")
 	assert.Contains(t, withCanvas, "Local files or a successful build do not publish a canvas.")
 	assert.NotContains(t, withCanvas, "Create the draft in Kandev before writing application files.")
-	assert.Contains(t, withCanvas, "Get the schema and examples from tool discovery.")
+	assert.Contains(t, withCanvas, "discover schema/examples.")
 	assert.NotContains(t, withCanvas, `"chart_type":"bar"`)
+}
+
+func TestFormatKandevContext_WorktreeAdoptionFollowsCapability(t *testing.T) {
+	without := FormatKandevContextWithOptions("task", "session", KandevContextOptions{})
+	assert.NotContains(t, without, "add_branch_to_task_kandev with worktree_path")
+
+	with := FormatKandevContextWithOptions("task", "session", KandevContextOptions{IncludeWorktreeAdoption: true})
+	assert.Contains(t, with, "create it inside the task workspace")
+	assert.Contains(t, with, "add_branch_to_task_kandev with worktree_path")
+	assert.Contains(t, with, "Kandev creates the worktree")
 }
 
 func TestKandevContextTemplate_IsCompactEnoughForEveryTask(t *testing.T) {

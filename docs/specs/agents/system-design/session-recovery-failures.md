@@ -2,7 +2,7 @@
 status: current
 system: agents
 created: 2026-09-11
-updated: 2026-09-30
+updated: 2026-10-06
 requirements:
   - REQ-AGENTS-AGENT-RESUME-RUNTIME-RECOVERY-005
   - REQ-AGENTS-AGENT-RESUME-RUNTIME-RECOVERY-006
@@ -57,8 +57,8 @@ sandbox. No autonomous Git or prompt operation runs as part of restoration.
 Extend the existing task/session launch-error ownership boundary instead of
 creating a second error store. The
 [task launch projection](../../tasks/system-design/task-launch-failure-recovery.md)
-owns durable bootstrap failures. Recovery request state contributes pending
-actions and the separately labeled resume/restore results.
+owns durable bootstrap failures. [Request guidance](session-recovery-guidance.md)
+defines cross-entry-point hints; resume/restore results remain separate.
 
 Correlate by task, session, execution/attempt identity, and durable error stamp.
 Carry an optional error stamp in recovery error details so the client can match
@@ -204,10 +204,10 @@ Reuse existing lifecycle and cancellation guards instead of a parallel dispatch
 queue. Keep provider execution generation distinct from startup attempt identity:
 one execution can be reused across multiple attempts.
 
-The operation context survives request disconnects but remains cancellable by
+The operation context survives request disconnects but stays cancellable by
 explicit cancellation and service shutdown. Derive it from the service lifetime
-and carry required request values. Do not use an uncancellable context for the
-whole operation. Bounded detached contexts remain valid for owned cleanup.
+and carry required request values. Coalesced startup retains this ownership.
+Bounded detached contexts serve owned cleanup.
 
 `CancelAgent` invalidates the captured attempt under the existing cancellation
 guard before runtime cancellation. It cancels startup and readiness waits, then
@@ -311,12 +311,10 @@ It does not roll back an accepted claim, decorate it as recovery failure, or
 call `cleanupCancelledResumeAttempt`. Apply the same rule to model-switch paths
 that bypass the ordinary prompt callback.
 
-Retain normal deferred attempt completion so outer compound calls can finish
-without treating the successful transfer as a missing registry owner.
-Successful tombstones continue to authorize matching execution callbacks.
-Both direct and identity-based startup cleanup reject accepted attempts.
-Old cancelled attempts remain fenced, including reused execution IDs and retries.
-Do not weaken execution generation checks or accept unknown callback identities.
+Keep deferred completion and successful tombstones across compound calls. Direct
+and identity-based cleanup reject accepted attempts. Fence old cancelled
+attempts and reused execution IDs; preserve generation checks and reject unknown
+callbacks.
 
 ### Entry points and failure boundaries
 
@@ -332,20 +330,24 @@ A provider that cannot settle cancellation retains the existing bounded escalati
 policy. Archive, workflow parking, explicit stop, crash, and backend restart
 remain independent reasons for runtime removal or recovery.
 
+Cancelled startup teardown has one owner per exact execution for service
+cancellation and late `StartAgentProcess` results. Revalidate the attempt and
+claim under the session guard; release only that claim on failed stop and
+complete it on success or exact absence. Publish a per-session in-flight fence
+atomically with the claim. Resume admission waits outside the guard for the
+fence to settle, then retries; guard-held admission fails closed. Clear the
+captured fence only after `StopExecution` returns. Never project a startup
+failure or stop a successor reusing the execution ID.
+This process-local correction adds no durable state, public API, runtime flag, or UI control.
+
 ### Compatibility, presentation, and evidence
 
-The change is process-local. It adds no durable state, public API, runtime flag,
-locale string, or new interface control. Desktop and phone retain their existing
-composer, pause control, cancellation progress, and transcript scroll owner.
-Tests use those surfaces and require a successful follow-up on the same execution.
-Visible boot-row count alone is insufficient because the UI deduplicates resume entries.
-
-Barrier-controlled service tests prove both acceptance orderings and process
-survival. They also prove valid events after cancellation and stale-event rejection.
-The existing backend cancellation ADR remains authoritative. This local lifecycle
-correction needs no separate ADR. Removing attempt tracking at initial readiness
-is insufficient for compound resume because it leaves a pre-dispatch cancellation gap.
-Removing all attempt checks would lose stale-callback protection.
+Desktop and phone keep the composer, pause/cancel controls and transcript scroll.
+Tests require a same-execution follow-up; boot-row count alone is inconclusive
+because resume rows deduplicate. Barrier tests prove both acceptance orders,
+process survival, valid post-cancel events and stale-event rejection. Attempt
+tracking spans compound resume through pre-dispatch acceptance; initial readiness
+alone leaves a cancellation gap. The cancellation ADR remains authoritative.
 
 ## Uniform active recovery presentation (September 20)
 

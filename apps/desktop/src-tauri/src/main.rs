@@ -76,6 +76,7 @@ fn main() {
             let download_app = app.handle().clone();
             let download_tracker_for_handler = download_tracker.clone();
             let window = WebviewWindowBuilder::from_config(app, &window_config)?
+                .devtools(true)
                 .on_download(move |_webview, event| {
                     downloads::handle_download_event(
                         &download_app,
@@ -320,6 +321,11 @@ fn handle_menu_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
                 if let Ok(fullscreen) = window.is_fullscreen() {
                     let _ = window.set_fullscreen(!fullscreen);
                 }
+            }
+        }
+        MenuAction::DeveloperTools => {
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                window.open_devtools();
             }
         }
         MenuAction::Quit => {

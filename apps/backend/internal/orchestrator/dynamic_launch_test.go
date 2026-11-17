@@ -4,12 +4,17 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
+	dynamicruntime "github.com/kandev/kandev/internal/agent/runtime/dynamic"
 	"github.com/kandev/kandev/internal/orchestrator/executor"
 	"github.com/kandev/kandev/internal/orchestrator/watcher"
 	"github.com/kandev/kandev/internal/task/models"
+	sqliterepo "github.com/kandev/kandev/internal/task/repository/sqlite"
 	v1 "github.com/kandev/kandev/pkg/api/v1"
 )
 
@@ -119,7 +124,7 @@ func TestLaunchPreparedDynamicRelaunchDispatchesPromptToResumedCandidate(t *test
 	releaseRouteAction := svc.acquireRouteActionOperationLock(sessionID)
 	defer releaseRouteAction()
 
-	outcome := svc.launchPreparedDynamicRelaunch(
+	outcome, launchErr := svc.launchPreparedDynamicRelaunch(
 		ctx,
 		data,
 		preparedTask,
@@ -130,6 +135,9 @@ func TestLaunchPreparedDynamicRelaunchDispatchesPromptToResumedCandidate(t *test
 		launchOriginManual,
 		nil,
 	)
+	if launchErr != nil {
+		t.Fatalf("dynamic relaunch failed: %v", launchErr)
+	}
 	if outcome != dynamicRelaunchSucceeded {
 		t.Fatalf("dynamic relaunch outcome = %v, want a successfully dispatched prompt", outcome)
 	}
@@ -171,14 +179,37 @@ func TestDynamicRelaunchCreatedSessionCarriesRecoveryAttemptIdentity(t *testing.
 
 	taskRepo := newMockTaskRepo()
 	seedMockTaskState(taskRepo, taskID, v1.TaskStateInProgress)
+	processStarted := make(chan struct{})
+	releaseProcessStart := make(chan struct{})
+	var releaseProcessOnce sync.Once
+	asyncCleanupDone := make(chan struct{})
 	var launchAttemptID string
 	agentManager := &mockAgentManager{
 		launchAgentFunc: func(lctx context.Context, _ *executor.LaunchAgentRequest) (*executor.LaunchAgentResponse, error) {
 			launchAttemptID = executor.ResumeAttemptIDFromContext(lctx)
 			return &executor.LaunchAgentResponse{AgentExecutionID: "dynamic-successor-execution"}, nil
 		},
+		startAgentProcessFunc: func(context.Context, string) error {
+			close(processStarted)
+			<-releaseProcessStart
+			return nil
+		},
 	}
 	svc := createTestServiceWithScheduler(repo, newMockStepGetter(), taskRepo, agentManager)
+	svc.executor.SetOnCancelledResumeExecutionCleanup(svc.cleanupCancelledResumeExecution)
+	startFailed := svc.handleAgentProcessStartFailed
+	svc.executor.SetOnAgentProcessStartFailed(func(ctx context.Context, callbackTaskID, callbackSessionID, executionID string, err error) {
+		startFailed(ctx, callbackTaskID, callbackSessionID, executionID, err)
+		close(asyncCleanupDone)
+	})
+	t.Cleanup(func() {
+		releaseProcessOnce.Do(func() { close(releaseProcessStart) })
+		select {
+		case <-asyncCleanupDone:
+		case <-time.After(5 * time.Second):
+			t.Error("asynchronous cancelled-start cleanup did not finish")
+		}
+	})
 	prior, owner, err := svc.beginResumeAttempt(ctx, taskID, sessionID)
 	if err != nil || !owner {
 		t.Fatalf("begin prior resume attempt: owner=%v err=%v", owner, err)
@@ -197,6 +228,11 @@ func TestDynamicRelaunchCreatedSessionCarriesRecoveryAttemptIdentity(t *testing.
 	}
 	if execution == nil || execution.AgentExecutionID != "dynamic-successor-execution" {
 		t.Fatalf("dynamic successor execution = %+v, want mock successor execution", execution)
+	}
+	select {
+	case <-processStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("asynchronous process startup did not reach its barrier")
 	}
 	if launchAttemptID == "" {
 		t.Fatal("dynamic successor launch omitted its recovery attempt identity")
@@ -231,6 +267,12 @@ func TestDynamicRelaunchCreatedSessionCarriesRecoveryAttemptIdentity(t *testing.
 	initialPromptAccepted()
 	if registry.accept(attempt, execution.AgentExecutionID) {
 		t.Fatal("late initial-prompt acceptance transferred ownership after cancellation")
+	}
+	releaseProcessOnce.Do(func() { close(releaseProcessStart) })
+	select {
+	case <-asyncCleanupDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("asynchronous cancelled-start cleanup did not finish")
 	}
 	agentManager.mu.Lock()
 	defer agentManager.mu.Unlock()
@@ -637,4 +679,106 @@ func TestLaunchDynamicSuccessorDetached_SkipsWhenServiceStopped(t *testing.T) {
 		t.Fatal("a restarted service refused to schedule the detached successor launch")
 	}
 	svc.stopDynamicSuccessorWorkers()
+}
+
+const (
+	materializedRouteTaskID         = "task-materialized-route"
+	materializedRouteSessionID      = "session-materialized-route"
+	materializedRouteLogicalProfile = "profile-dynamic-a"
+	materializedRouteConcrete       = "profile-concrete-a"
+)
+
+func newMaterializedRouteService(t *testing.T) (*Service, *sqliterepo.Repository, *atomic.Int32) {
+	t.Helper()
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedTaskAndSession(t, repo, materializedRouteTaskID, materializedRouteSessionID, models.TaskSessionStateWaitingForInput)
+	session, err := repo.GetTaskSession(ctx, materializedRouteSessionID)
+	require.NoError(t, err)
+	session.AgentProfileID = materializedRouteLogicalProfile
+	session.ExecutionProfileID = materializedRouteConcrete
+	session.RouteGeneration = 1
+	require.NoError(t, repo.UpdateTaskSession(ctx, session))
+	require.NoError(t, repo.SaveRouteState(ctx, dynamicruntime.RouteState{
+		SessionID: materializedRouteSessionID, LogicalProfileID: materializedRouteLogicalProfile,
+		ExecutionProfileID: materializedRouteConcrete, Generation: 1, ProfileVersion: 1,
+		Status: "active", UpdatedAt: time.Now().UTC(),
+	}))
+
+	var launches atomic.Int32
+	agentManager := &mockAgentManager{
+		repoForExecutionLookup: repo,
+		launchAgentFunc: func(context.Context, *executor.LaunchAgentRequest) (*executor.LaunchAgentResponse, error) {
+			launches.Add(1)
+			return &executor.LaunchAgentResponse{AgentExecutionID: "execution-materialized-route"}, nil
+		},
+	}
+	schedulerRepo := newMockTaskRepo()
+	schedulerRepo.tasks[materializedRouteTaskID] = &v1.Task{ID: materializedRouteTaskID, WorkspaceID: "ws1", Title: "Test Task"}
+	svc := createTestServiceWithScheduler(repo, newMockStepGetter(), schedulerRepo, agentManager)
+	return svc, repo, &launches
+}
+
+// Selecting a different logical profile on a session whose dynamic route is
+// already materialized for another family is a session handoff, not a resume.
+// Relabelling in place would show the new profile while the authoritative route
+// keeps launching the previous family's concrete candidate.
+func TestStartCreatedSession_RefusesProfileChangeOnMaterializedDynamicRoute(t *testing.T) {
+	ctx := context.Background()
+	svc, repo, launches := newMaterializedRouteService(t)
+
+	_, err := svc.StartCreatedSession(ctx, materializedRouteTaskID, materializedRouteSessionID,
+		"profile-dynamic-b", "continue", false, false, true, nil, nil)
+
+	session, getErr := repo.GetTaskSession(ctx, materializedRouteSessionID)
+	require.NoError(t, getErr)
+	require.Equal(t, materializedRouteLogicalProfile, session.AgentProfileID,
+		"the session label must keep the route's logical profile")
+	require.Equal(t, materializedRouteConcrete, session.ExecutionProfileID)
+	require.Zero(t, launches.Load(), "no agent may launch under the mismatched label")
+	require.ErrorIs(t, err, ErrMaterializedRouteProfileChange)
+	state, stateErr := repo.LoadRouteState(ctx, materializedRouteSessionID)
+	require.NoError(t, stateErr)
+	require.Equal(t, materializedRouteLogicalProfile, state.LogicalProfileID)
+	require.EqualValues(t, 1, state.Generation)
+}
+
+// The same logical profile resumes its route, and a session without a
+// materialized route keeps its first profile selection. Both run through the
+// real StartCreatedSession entrypoint and are asserted to succeed and launch
+// exactly once, so the guard's positive wiring is covered and not only the
+// refusal branch.
+func TestStartCreatedSession_MaterializedRouteGuardKeepsSameProfileAndFirstSelection(t *testing.T) {
+	ctx := context.Background()
+
+	// Same logical profile resumes its route and launches once.
+	svc, repo, launches := newMaterializedRouteService(t)
+	_, err := svc.StartCreatedSession(ctx, materializedRouteTaskID, materializedRouteSessionID,
+		materializedRouteLogicalProfile, "continue", false, false, true, nil, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, launches.Load(), "a route for the requested profile must resume and launch once")
+	session, getErr := repo.GetTaskSession(ctx, materializedRouteSessionID)
+	require.NoError(t, getErr)
+	require.Equal(t, materializedRouteLogicalProfile, session.AgentProfileID,
+		"a route for the requested profile must resume under the same label")
+
+	// A session without a materialized route keeps its first profile selection.
+	unrouted := setupTestRepo(t)
+	seedTaskAndSession(t, unrouted, "task-unrouted", "session-unrouted", models.TaskSessionStateCreated)
+	var unroutedLaunches atomic.Int32
+	unroutedAgent := &mockAgentManager{launchAgentFunc: func(context.Context, *executor.LaunchAgentRequest) (*executor.LaunchAgentResponse, error) {
+		unroutedLaunches.Add(1)
+		return &executor.LaunchAgentResponse{AgentExecutionID: "execution-unrouted"}, nil
+	}}
+	unroutedTaskRepo := newMockTaskRepo()
+	unroutedTaskRepo.tasks["task-unrouted"] = &v1.Task{ID: "task-unrouted", WorkspaceID: "ws1", Title: "Test Task"}
+	unroutedSvc := createTestServiceWithScheduler(unrouted, newMockStepGetter(), unroutedTaskRepo, unroutedAgent)
+	_, err = unroutedSvc.StartCreatedSession(ctx, "task-unrouted", "session-unrouted",
+		"profile-first", "go", false, false, true, nil, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, unroutedLaunches.Load(), "an unrouted session must keep its first profile selection and launch once")
+	unroutedSession, getErr := unrouted.GetTaskSession(ctx, "session-unrouted")
+	require.NoError(t, getErr)
+	require.Equal(t, "profile-first", unroutedSession.AgentProfileID,
+		"an unrouted session must keep its first profile selection")
 }

@@ -28,6 +28,7 @@ const (
 	TriggerTaskCreated      Trigger = "task_created"
 	TriggerManualMove       Trigger = "manual_move"
 	TriggerTaskUpdate       Trigger = "task_update"
+	TriggerTaskTransfer     Trigger = "task_transfer"
 	TriggerMCPMove          Trigger = "mcp_move"
 	TriggerMCPDeferredMove  Trigger = "mcp_deferred_move"
 	TriggerEngineTransition Trigger = "engine_transition"
@@ -71,6 +72,10 @@ type Attribution struct {
 	// approval — for callers that can distinguish it within a single Trigger.
 	// It is stored verbatim and must not carry secrets or prompt text.
 	TriggerDetail string
+	// CausingRunID is the trusted Office run that initiated an agent-caused
+	// transition. Lifecycle retains it with the execution so handoff processing
+	// does not infer it from mutable session or claim state.
+	CausingRunID string
 }
 
 type attributionContextKey struct{}

@@ -7,6 +7,7 @@
 package routingerr
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -54,14 +55,24 @@ const (
 	CodeManagedRuntimeStartup       Code = "managed_runtime_startup"
 	CodeResumeCorrupted             Code = "resume_corrupted"
 	CodeAgentTransportLost          Code = "agent_transport_lost"
+	CodeProviderResourceExhausted   Code = "provider_resource_exhausted"
+	// CodeAccountBlocked is a provider account restriction. Retrying cannot
+	// recover it and repeated requests can extend it, so routing holds the
+	// failing execution profile until its owner releases it.
+	CodeAccountBlocked Code = "account_blocked"
 )
+
+// HoldsUntilRelease reports whether a code suspends its execution profile
+// without expiry or probe, until an explicit owner release.
+func HoldsUntilRelease(code Code) bool {
+	return code == CodeAccountBlocked
+}
 
 // RemediationStartFreshSession is the symbolic RemediationPath value for
 // CodeResumeCorrupted. Unlike CodeNpxCacheCorrupted (whose RemediationPath is
 // a filesystem path to delete), this is a remediation *token* the UI maps to
-// the "start a fresh session" recovery action — there is nothing on disk to
-// clean; the agent's persisted reasoning state is corrupted and only a brand
-// new session recovers.
+// the "start a fresh session" recovery action. It authorizes no disk cleanup
+// and does not establish the underlying cause of a reasoning-history error.
 const RemediationStartFreshSession = "start_fresh_session"
 
 // ModelUnavailableMessage renders the actionable user-facing message for a
@@ -112,6 +123,7 @@ const (
 // Error is the classifier's normalized output. It wraps stderr/stdout in
 // RawExcerpt after sanitization + truncation.
 type Error struct {
+	Keyword          *KeywordDecision
 	Code             Code
 	Class            Class
 	CatalogueVersion string
@@ -123,8 +135,11 @@ type Error struct {
 	ClassifierRule   string
 	ExitCode         *int
 	ResetHint        *time.Time
-	RawExcerpt       string
-	RemediationPath  string // path to clean before retry; only set for codes that have a known remediation
+	// ResetHintInferred marks a ResetHint derived from a clock-only notice
+	// rather than an explicit, dated provider reset time.
+	ResetHintInferred bool
+	RawExcerpt        string
+	RemediationPath   string // path to clean before retry; only set for codes that have a known remediation
 }
 
 // ClassForCode returns the policy class assigned by the provider-error
@@ -132,10 +147,10 @@ type Error struct {
 func ClassForCode(code Code) Class {
 	switch code {
 	case CodeNetworkUnavailable, CodeProviderUnavailable, CodeProviderOverloaded,
-		CodeModelCapacity, CodeRateLimited, CodeAgentTransportLost:
+		CodeModelCapacity, CodeRateLimited, CodeAgentTransportLost, CodeProviderResourceExhausted:
 		return ClassTransient
 	case CodeAuthRequired, CodeMissingCredentials, CodeSubscriptionRequired,
-		CodeQuotaLimited, CodeModelUnavailable, CodeProviderNotConfigured:
+		CodeQuotaLimited, CodeModelUnavailable, CodeProviderNotConfigured, CodeAccountBlocked:
 		return ClassHard
 	default:
 		return ClassUnclassified
@@ -154,11 +169,15 @@ func (e *Error) ShouldShortRetry() bool {
 
 // Input is the raw signal bundle adapters pass to Classify.
 type Input struct {
+	KeywordContext            KeywordContext
 	Phase                     Phase
 	ProviderID                string
 	ExitCode                  *int
 	StructuredErr             error
 	HTTPStatus                int
+	ACPCode                   int // ACP JSON-RPC code, never an HTTP status
+	ErrorKind                 string
+	ProviderCode              string // opaque provider code; unknown namespaces are not inferred
 	ResetHint                 *time.Time
 	OccurredAt                time.Time // observation time for this provider diagnostic
 	Stderr                    string
@@ -176,23 +195,44 @@ const statusOverloaded = 529
 // Classify always returns a non-nil *Error, even for an unmatched or empty
 // input; callers may dereference the result without a nil check.
 func Classify(in Input) *Error {
+	var normalized *Error
+	if errors.As(in.StructuredErr, &normalized) && normalized != nil {
+		return normalized
+	}
 	e := classify(in)
+	observedAt := in.OccurredAt
+	if observedAt.IsZero() {
+		observedAt = time.Now()
+	}
 	if e.ResetHint == nil && (e.Code == CodeQuotaLimited || e.Code == CodeRateLimited) {
 		// Providers such as codex state the retry time only in the human
 		// notice, not in a structured field. Deriving it here lets every
 		// consumer (short retry, circuit breaker) honor it uniformly.
-		observedAt := in.OccurredAt
-		if observedAt.IsZero() {
-			observedAt = time.Now()
-		}
 		text := in.Stderr + "\n" + in.Stdout
+		if ruleUsesScopedTextReset(e.ClassifierRule) {
+			// The new notice rules reject fenced examples, so their reset
+			// hints must come from the unfenced line that classified, not
+			// from unrelated prose elsewhere in the diagnostic bundle.
+			if scoped, ok := providerRuleMatchedLine(in.ProviderID, e.ClassifierRule, text); ok {
+				text = scoped
+			} else {
+				text = ""
+			}
+		}
 		hint := parseResetHintAt(text, observedAt)
-		if hint == nil && e.ClassifierRule == "claude.stderr.session_limit.v1" {
+		if hint == nil && (e.ClassifierRule == ruleClaudeSessionLimit ||
+			e.ClassifierRule == ruleClaudeFiveHourLimit) {
 			hint = parseResetClockHintAt(text, observedAt)
+			e.ResetHintInferred = hint != nil
 		}
 		if hint != nil {
 			e.ResetHint = hint
 		}
+	}
+	if e.ResetHint == nil && e.ClassifierRule == RuleOpenCodeCapacityAdmission {
+		// A capacity hint is a floor for the host's nominal delay, never a
+		// replacement. Only the line that matched the signature can supply it.
+		e.ResetHint = parseOpenCodeCapacityResetHintAt(in.Stderr+"\n"+in.Stdout, observedAt)
 	}
 	return e
 }
@@ -204,7 +244,17 @@ func classify(in Input) *Error {
 		return e
 	}
 	if e := classifyStructured(in, excerpt); e != nil {
+		if e.Code == CodeRateLimited {
+			if quota, ok := matchProviderRules(in.ProviderID, excerpt, rawText); ok &&
+				quota.Code == CodeQuotaLimited && quota.Confidence == ConfHigh &&
+				hardQuotaRuleOutranksRateStatus(quota.ClassifierRule) {
+				e = quota
+			}
+		}
+		e.Phase = in.Phase
+		e.ExitCode = in.ExitCode
 		e.ResetHint = in.ResetHint
+		e.RawExcerpt = excerpt
 		return applyInvariants(e)
 	}
 	if e := classifyManagedRuntimeNpmPolicy(in, rawText); e != nil {
@@ -213,7 +263,7 @@ func classify(in Input) *Error {
 		e.ResetHint = in.ResetHint
 		return applyInvariants(e)
 	}
-	if e, ok := matchProviderRules(in.ProviderID, excerpt); ok {
+	if e, ok := matchProviderRules(in.ProviderID, excerpt, rawText); ok {
 		e.Phase = in.Phase
 		e.ExitCode = in.ExitCode
 		e.ResetHint = in.ResetHint
@@ -249,9 +299,33 @@ func classify(in Input) *Error {
 		e.RawExcerpt = excerpt
 		return applyInvariants(e)
 	}
+	if e := classifyKeywordContext(in, excerpt); e != nil {
+		return applyInvariants(e)
+	}
 	e := classifyByPhase(in, excerpt)
 	e.ResetHint = in.ResetHint
 	return applyInvariants(e)
+}
+
+// hardQuotaRuleOutranksRateStatus identifies the provider signatures that
+// prove an exhausted quota. Other quota-labeled diagnostics can describe a
+// rate limit, so a structured HTTP 429 remains authoritative for those rules.
+func hardQuotaRuleOutranksRateStatus(rule string) bool {
+	switch rule {
+	case "claude.stderr.quota.v1",
+		ruleClaudeSessionLimit,
+		ruleClaudeWeeklyLimit,
+		ruleClaudeFiveHourLimit,
+		ruleClaudeUsageLimit,
+		"codex.stderr.quota.v1",
+		ruleCodexOutOfCredits,
+		ruleOpenCodeUsageLimit,
+		ruleOpenCodeGoUsageLimit,
+		ruleOpenCodeCredit:
+		return true
+	default:
+		return false
+	}
 }
 
 func classifyInjection(in Input, excerpt string) *Error {
@@ -276,12 +350,12 @@ func classifyInjection(in Input, excerpt string) *Error {
 }
 
 func classifyStructured(in Input, excerpt string) *Error {
-	if c := httpStatusToCode(in.HTTPStatus); c != "" {
+	if c, rule := structuredProviderCode(in); c != "" {
 		return &Error{
 			Code:           c,
 			Confidence:     ConfHigh,
 			Phase:          in.Phase,
-			ClassifierRule: fmt.Sprintf("http.%d", in.HTTPStatus),
+			ClassifierRule: rule,
 			ExitCode:       in.ExitCode,
 			RawExcerpt:     excerpt,
 		}
@@ -362,6 +436,12 @@ func applyInvariants(e *Error) *Error {
 	case CodeProviderUnavailable, CodeUnknownProvider:
 		e.AutoRetryable = true
 		e.FallbackAllowed = true
+	case CodeAccountBlocked:
+		// The owner resolves the restriction with the provider. Another
+		// candidate may serve the work, but the same account must not retry.
+		e.AutoRetryable = false
+		e.FallbackAllowed = true
+		e.UserAction = false
 	case CodeProviderOverloaded:
 		// 529 Overloaded is a transient, server-side condition. Retrying the
 		// same provider after a short backoff is the right move; falling back
@@ -376,9 +456,8 @@ func applyInvariants(e *Error) *Error {
 		e.AutoRetryable = false
 		e.FallbackAllowed = false
 	case CodeResumeCorrupted:
-		// The agent's persisted reasoning state is poisoned. Retrying the
-		// resume hits the same 400, and falling back to another provider
-		// can't fix a session-state problem — only a fresh session does.
+		// Reasoning-history diagnostics require manual recovery. Their
+		// classification does not authorize automatic retry or fallback.
 		e.UserAction = true
 		e.AutoRetryable = false
 		e.FallbackAllowed = false
@@ -390,6 +469,13 @@ func applyInvariants(e *Error) *Error {
 		// model-availability problem. Retrying the same provider is expected to
 		// succeed (the resume token belongs to the current provider), so
 		// falling back to another provider can't fix it and isn't offered.
+		e.AutoRetryable = true
+		e.FallbackAllowed = false
+		e.UserAction = false
+	case CodeProviderResourceExhausted:
+		// Exact Cursor retriable resource exhaustion is transient and
+		// auto-retryable against the same provider without fallback or
+		// user action.
 		e.AutoRetryable = true
 		e.FallbackAllowed = false
 		e.UserAction = false

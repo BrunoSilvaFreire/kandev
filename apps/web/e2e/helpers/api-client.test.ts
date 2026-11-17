@@ -1,6 +1,42 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClient, removeRoutingProfileReferences } from "./api-client";
 import { loadInterimSettingsInterlockToken } from "./interim-settings-interlock";
+import type { Agent } from "../../lib/types/http-agents";
+
+describe("ApiClient.cleanupTestProfiles", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("uses the provided agent snapshot instead of fetching it again", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        requests.push(url);
+        if (url.endsWith("/api/v1/app-state?path=%2Fsettings%2Fagents")) {
+          return Response.json({ interimSettingsInterlockToken: "test-token" });
+        }
+        if (url.endsWith("/api/v1/agents")) {
+          return Response.json({ agents: [], total: 0 });
+        }
+        if (url.endsWith("/api/v1/agent-profiles/profile-1?force=true")) {
+          return new Response(null, { status: 204 });
+        }
+        throw new Error(`unexpected request: ${url}`);
+      }),
+    );
+    const agents = [{ id: "mock-agent", profiles: [{ id: "profile-1" }] }] as unknown as Agent[];
+
+    await new ApiClient("http://backend.test").cleanupTestProfiles(["keep"], agents);
+
+    expect(requests).toEqual([
+      "http://backend.test/api/v1/app-state?path=%2Fsettings%2Fagents",
+      "http://backend.test/api/v1/agent-profiles/profile-1?force=true",
+    ]);
+  });
+});
 
 describe("ApiClient.createAgentProfile", () => {
   afterEach(() => {
@@ -273,5 +309,148 @@ describe("ApiClient.cleanupTestProfiles", () => {
 
     await new ApiClient("http://backend.test").cleanupTestProfiles(["seed"]);
     expect(deleted).toEqual(["/api/v1/agent-profiles/test-profile"]);
+  });
+});
+
+describe("ApiClient.e2eReset", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("repeats an idempotent reset while a session transfer owns cleanup", async () => {
+    const client = new ApiClient("http://backend.test");
+    const request = vi
+      .spyOn(client, "rawRequest")
+      .mockResolvedValueOnce(
+        Response.json({ error: "session transfer in progress" }, { status: 500 }),
+      )
+      .mockResolvedValueOnce(Response.json({ success: true }));
+    await expect(client.e2eReset("workspace-1", ["workflow-1"])).resolves.toBeUndefined();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request).toHaveBeenLastCalledWith(
+      "DELETE",
+      "/api/v1/e2e/reset/workspace-1?keep_workflows=workflow-1",
+    );
+  });
+
+  it("does not repeat reset for an unrelated server failure", async () => {
+    const client = new ApiClient("http://backend.test");
+    const request = vi
+      .spyOn(client, "rawRequest")
+      .mockResolvedValue(Response.json({ error: "database unavailable" }, { status: 500 }));
+    await expect(client.e2eReset("workspace-1")).rejects.toThrow("database unavailable");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the existing four-attempt reset bound for a persistent transfer", async () => {
+    const client = new ApiClient("http://backend.test");
+    const request = vi
+      .spyOn(client, "rawRequest")
+      .mockImplementation(async () =>
+        Response.json({ error: "session transfer in progress" }, { status: 500 }),
+      );
+    await expect(client.e2eReset("workspace-1")).rejects.toThrow("session transfer in progress");
+    expect(request).toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("explicit session detail inspection", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("keeps list reads compact and fetches rich data only for explicit detail inspection", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/tasks/task/sessions"))
+        return Response.json({
+          sessions: [
+            {
+              id: "session",
+              task_id: "task",
+              state: "RUNNING",
+              queue_incarnation_id: "incarnation",
+            },
+          ],
+          total: 1,
+        });
+      if (url.endsWith("/task-sessions/session"))
+        return Response.json({
+          session: {
+            id: "session",
+            task_id: "task",
+            state: "RUNNING",
+            metadata: { acp: { session_id: "native" } },
+          },
+        });
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const client = new ApiClient("http://backend.test");
+    expect((await client.listTaskSessions("task")).sessions[0].metadata).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect((await client.listTaskSessionDetails("task")).sessions[0]).toMatchObject({
+      queue_incarnation_id: "incarnation",
+      metadata: { acp: { session_id: "native" } },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("ApiClient.createSentryInstance", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // The class previously declared this method twice. The retained (later)
+  // implementation must keep its workspace scope, payload, and return value.
+  it("scopes the request to the workspace and preserves the instance payload", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/app-state?path=%2Fsettings%2Fagents")) {
+        return Response.json({ interimSettingsInterlockToken: "test-token" });
+      }
+      if (url.endsWith("/api/v1/sentry/instances?workspace_id=workspace-1")) {
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+          workspaceId: "workspace-1",
+          name: "Primary Sentry",
+          url: "https://sentry.acme.example.com",
+          secret: "sntrys_token",
+          authMethod: "auth_token",
+        });
+        return Response.json({ id: "instance-1", name: "Primary Sentry" });
+      }
+      throw new Error(`unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const instance = await new ApiClient("http://backend.test").createSentryInstance({
+      workspaceId: "workspace-1",
+      name: "Primary Sentry",
+      url: "https://sentry.acme.example.com",
+      secret: "sntrys_token",
+    });
+
+    expect(instance).toMatchObject({ id: "instance-1" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("defaults the instance URL when the caller omits it", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith("/api/v1/app-state?path=%2Fsettings%2Fagents")) {
+          return Response.json({ interimSettingsInterlockToken: "test-token" });
+        }
+        expect(url).toBe("http://backend.test/api/v1/sentry/instances?workspace_id=workspace-1");
+        expect(init?.method).toBe("POST");
+        expect(JSON.parse(String(init?.body))).toMatchObject({ url: "https://sentry.io" });
+        return Response.json({ id: "instance-2" });
+      }),
+    );
+
+    const instance = await new ApiClient("http://backend.test").createSentryInstance({
+      workspaceId: "workspace-1",
+      name: "Default Sentry",
+      secret: "sntrys_token",
+    });
+
+    expect(instance.id).toBe("instance-2");
   });
 });

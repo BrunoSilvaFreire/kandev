@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   ContextMenuContent,
   ContextMenuItem,
@@ -49,6 +49,8 @@ export type SessionTabMenuActions = {
   handleStop: () => void;
   handleResume: () => void;
   handleClose?: () => void;
+  handleRestart: () => void;
+  isRestarting?: boolean;
   handleCloseOthers?: () => void;
   handleCloseToRight?: () => void;
 };
@@ -164,6 +166,64 @@ function SessionCloseMenuItems({ actions }: { actions: SessionTabMenuActions }) 
   );
 }
 
+/** Keeps restart visible while pending and disables competing actions for the same target. */
+function _SessionLifecycleMenuItems({
+  sessionState,
+  actions,
+  onDelete,
+}: {
+  sessionState: TaskSessionState | null;
+  actions: SessionTabMenuActions;
+  onDelete: (event: Event) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {sessionState && isStoppable(sessionState) && (
+        <ContextMenuItem
+          className="cursor-pointer"
+          onSelect={actions.handleStop}
+          disabled={actions.isRestarting}
+        >
+          {t("task:stop")}
+        </ContextMenuItem>
+      )}
+      {(actions.isRestarting || (sessionState && isStoppable(sessionState))) && (
+        <ContextMenuItem
+          className="cursor-pointer max-md:min-h-11 [@media(pointer:coarse)]:min-h-11"
+          onSelect={actions.handleRestart}
+          disabled={actions.isRestarting}
+        >
+          {t("task:restartSession")}
+        </ContextMenuItem>
+      )}
+      {sessionState && isResumable(sessionState) && (
+        <ContextMenuItem
+          className="cursor-pointer"
+          onSelect={actions.handleResume}
+          disabled={actions.isRestarting}
+        >
+          {t("task:resume")}
+        </ContextMenuItem>
+      )}
+      {sessionState && isDeletable(sessionState) && (
+        <ContextMenuItem
+          className="cursor-pointer text-destructive"
+          disabled={actions.isRestarting}
+          onSelect={(event) => {
+            // Keep the context menu mounted so the confirmation popover can stay anchored here.
+            event.preventDefault();
+            onDelete(event);
+          }}
+        >
+          {t("task:delete")}
+        </ContextMenuItem>
+      )}
+    </>
+  );
+}
+
+/** Composes session actions while deferring rename focus until the context menu closes. */
 export function SessionContextMenuItems({
   sessionState,
   isPrimary,
@@ -191,6 +251,7 @@ export function SessionContextMenuItems({
   onStartRename: () => void;
 }) {
   const { t } = useTranslation();
+  const _renameAfterCloseRef = useRef(false);
   return (
     <ContextMenuContent>
       <SessionCloseMenuItems actions={actions} />

@@ -38,6 +38,7 @@ const appStoreState = {
     showScrollToLastPrompt: false,
     showScrollToStart: false,
   },
+  workspaces: { activeId: null },
   taskSessions: {
     items: {
       [SESSION_ID]: { name: null, agent_profile_id: null, last_read_message_id: null },
@@ -46,6 +47,20 @@ const appStoreState = {
   agentProfiles: { items: [] },
   messages: { bySession: { [SESSION_ID]: [priorTranscriptMessage] } },
   launchWarning: { bySessionId: {} },
+  messagePrompts: {
+    bySession: { [SESSION_ID]: [] as Message[] },
+    metaBySession: {},
+    generationBySession: {},
+    refreshGenerationBySession: {},
+    authoritativeBySession: {},
+    observedBySession: {} as Record<
+      string,
+      { ids: Record<string, true>; newestKey: { id: string; created_at: string } | null }
+    >,
+    deletedIdsBySession: {},
+  },
+  installAuthoritativePromptMessages: vi.fn(),
+  setPromptMessagesLoading: vi.fn(),
 };
 
 const panelState = {
@@ -61,6 +76,7 @@ const panelState = {
   historyRefreshPending: false,
   isInitialMessagesLoading: false,
   groupedItems: [] as RenderItem[],
+  messages: [priorTranscriptMessage],
   allMessages: [priorTranscriptMessage],
   footerActionMessages: [],
   permissionsByToolCallId: new Map(),
@@ -80,6 +96,9 @@ vi.mock("@/components/state-provider", () => ({
   useOptionalAppStore: (selector: (state: typeof appStoreState) => unknown, fallback: unknown) =>
     selector(appStoreState) ?? fallback,
   useAppStoreApi: () => ({
+    getState: () => appStoreState,
+  }),
+  useOptionalAppStoreApi: () => ({
     getState: () => appStoreState,
   }),
 }));

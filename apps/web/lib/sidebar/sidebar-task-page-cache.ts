@@ -1,20 +1,59 @@
+import { toKanbanTask } from "@/lib/kanban/map-task";
 import { querySidebarTasks } from "@/lib/api/domains/kanban-api";
+import { isReadAbort, isTemporaryReadError } from "@/lib/api/temporary-read-error";
 import type { SidebarTaskPageResponse, SidebarTaskQuery } from "@/lib/types/http";
 import type { AppState } from "@/lib/state/store";
 import { generateUUID } from "@/lib/utils";
 import { reconcileSidebarPage, sidebarPageMembership } from "./sidebar-page-overviews";
+import { repositoryIdentityForSavedRepository } from "./repository-rule-identity";
+import {
+  startSidebarPageRecoveryCycle,
+  type SidebarPageRecoveryCycle,
+} from "./sidebar-task-page-recovery";
 
 const MAX_PAGES = 5;
 const MAX_BYTES = 2 * 1024 * 1024;
 const MAX_AGE_MS = 5 * 60 * 1000;
+const EMPTY_REPOSITORIES: NonNullable<AppState["repositories"]["itemsByWorkspaceId"][string]> = [];
+
+type SidebarRankingInputs = {
+  workspaceId: string;
+  colors: AppState["userSettings"]["sidebarTaskColors"];
+  automation: AppState["userSettings"]["sidebarTaskColorAutomation"];
+  repositories: NonNullable<AppState["repositories"]["itemsByWorkspaceId"][string]>;
+  snapshots: AppState["kanbanMulti"]["snapshots"];
+};
+
+let cachedRanking: { inputs: SidebarRankingInputs; key: string } | undefined;
 
 type PageSnapshot = { page: SidebarTaskPageResponse; owner: string; fetchedAt: number };
-type Request = {
-  promise: Promise<SidebarTaskPageResponse>;
+type ReadAttempt = {
   controller: AbortController;
-  consumers: number;
   owner: string;
   readId?: string;
+  released: boolean;
+  settled: boolean;
+};
+type RecoveryRecord = {
+  cacheKey: string;
+  consumers: number;
+  exhausted: boolean;
+  lastError?: unknown;
+  promise?: Promise<SidebarTaskPageResponse>;
+  cycle?: SidebarPageRecoveryCycle<SidebarTaskPageResponse>;
+  attempt?: ReadAttempt;
+  retainedOwner?: string;
+  lastForegroundEpisode?: object;
+};
+type SidebarPageRequestOptions = {
+  manualRetry?: boolean;
+  foregroundRecoveryEpisode?: object;
+};
+type SidebarPageRead = {
+  workspaceId: string;
+  query: SidebarTaskQuery;
+  requestKey: string;
+  identity: { key: string; epoch: number; scope: string };
 };
 type PageStore = {
   getState: () => AppState;
@@ -25,8 +64,9 @@ const byteSize = (value: unknown) => new TextEncoder().encode(JSON.stringify(val
 /** Bounded ID memberships and shared reads. All retained overview objects live in Zustand. */
 export class SidebarTaskPageCache {
   private pages = new Map<string, PageSnapshot>();
-  private requests = new Map<string, Request>();
+  private records = new Map<string, RecoveryRecord>();
   private scope = "";
+  private rankingKey = "";
   private revision = 0;
   private summaries: AppState["sidebarStatusSummaryByWorkspaceId"][string] | undefined;
   private epoch = 0;
@@ -43,7 +83,12 @@ export class SidebarTaskPageCache {
         state.workspaces === previous.workspaces &&
         state.workspaceContextGeneration === previous.workspaceContextGeneration &&
         state.sidebarArchivedTasks === previous.sidebarArchivedTasks &&
-        state.sidebarStatusSummaryByWorkspaceId === previous.sidebarStatusSummaryByWorkspaceId
+        state.sidebarStatusSummaryByWorkspaceId === previous.sidebarStatusSummaryByWorkspaceId &&
+        state.userSettings.sidebarTaskColors === previous.userSettings.sidebarTaskColors &&
+        state.userSettings.sidebarTaskColorAutomation ===
+          previous.userSettings.sidebarTaskColorAutomation &&
+        state.repositories.itemsByWorkspaceId === previous.repositories.itemsByWorkspaceId &&
+        state.kanbanMulti.snapshots === previous.kanbanMulti.snapshots
       )
         return;
       this.synchronize();
@@ -57,16 +102,23 @@ export class SidebarTaskPageCache {
       const state = this.store.getState();
       const workspaceId = state.workspaces.activeId ?? "";
       const scope = sidebarTaskPageScope(state);
+      const rankingKey = sidebarTaskPageRankingKey(state);
       const revision = state.sidebarArchivedTasks?.revisionByWorkspaceId?.[workspaceId] ?? 0;
       const summaries = state.sidebarStatusSummaryByWorkspaceId?.[workspaceId];
       const oldScope = this.scope,
+        oldRankingKey = this.rankingKey,
         oldRevision = this.revision,
         oldSummaries = this.summaries;
       this.scope = scope;
+      this.rankingKey = rankingKey;
       this.revision = revision;
       this.summaries = summaries;
       if (scope !== oldScope) this.clear();
-      else if (revision !== oldRevision) {
+      else if (rankingKey !== oldRankingKey) {
+        this.clearPages();
+        this.cancelRequests();
+        this.epoch++;
+      } else if (revision !== oldRevision) {
         this.clearPages();
         this.epoch++;
       } else if (summaries !== oldSummaries) {
@@ -139,15 +191,35 @@ export class SidebarTaskPageCache {
   clear() {
     this.epoch++;
     this.clearPages();
-    const requests = [...this.requests.values()];
-    this.requests.clear();
-    for (const request of requests) {
-      request.controller.abort();
-      this.releaseRead(request);
+    this.cancelRequests();
+  }
+
+  private cancelRequests() {
+    const records = [...this.records.entries()];
+    this.records.clear();
+    for (const [, record] of records) this.abortRecord(record);
+  }
+
+  private abortRecord(record: RecoveryRecord) {
+    record.cycle?.abort();
+    const attempt = record.attempt;
+    attempt?.controller.abort();
+    if (attempt && !attempt.settled) this.releaseRead(attempt);
+    if (record.retainedOwner) {
+      this.store.getState().releaseTaskOverviews?.(record.retainedOwner);
+      record.retainedOwner = undefined;
     }
   }
 
-  private releaseRead(request: Request) {
+  private createRecord(recordKey: string, cacheKey: string) {
+    const record: RecoveryRecord = { cacheKey, consumers: 0, exhausted: false };
+    this.records.set(recordKey, record);
+    return record;
+  }
+
+  private releaseRead(request: ReadAttempt) {
+    if (request.released) return;
+    request.released = true;
     const state = this.store.getState();
     if (request.readId) state.finishTaskOverviewRead?.(request.readId);
     state.releaseTaskOverviews?.(request.owner);
@@ -187,6 +259,7 @@ export class SidebarTaskPageCache {
     if (
       !entry ||
       sidebarTaskPageScope(state) !== this.scope ||
+      sidebarTaskPageRankingKey(state) !== this.rankingKey ||
       (state.sidebarArchivedTasks?.revisionByWorkspaceId?.[workspaceId] ?? 0) !== this.revision ||
       Date.now() - entry.fetchedAt >= MAX_AGE_MS
     )
@@ -215,7 +288,7 @@ export class SidebarTaskPageCache {
   }
 
   private settle(
-    request: Request,
+    request: ReadAttempt,
     raw: SidebarTaskPageResponse,
     query: SidebarTaskQuery,
     identity: { key: string; epoch: number; scope: string },
@@ -230,13 +303,25 @@ export class SidebarTaskPageCache {
       const reconciled = reconcileSidebarPage(state, raw, query, request.readId);
       if (!reconciled) throw new DOMException("", "AbortError");
       state.retainTaskOverviews(request.owner, reconciled.tasks, request.readId);
+      const admittedIds = new Set(reconciled.tasks.map((task) => task.id));
+      state.finishTaskOverviewRead(
+        request.readId,
+        raw.entries.flatMap((entry) =>
+          entry.task && admittedIds.has(entry.task.id) ? [toKanbanTask(entry.task)] : [],
+        ),
+      );
       page = { ...reconciled.page, provisional: reconciled.provisional || epoch !== this.epoch };
     } else if (epoch !== this.epoch) page = { ...page, provisional: true };
     if (!page.provisional && epoch === this.epoch) this.retain(key, page);
     return page;
   }
 
-  request(workspaceId: string, query: SidebarTaskQuery, cacheKey: string) {
+  request(
+    workspaceId: string,
+    query: SidebarTaskQuery,
+    cacheKey: string,
+    options: SidebarPageRequestOptions = {},
+  ) {
     const epoch = this.synchronize();
     const scope = this.scope;
     const requestKey = JSON.stringify([cacheKey, query]);
@@ -245,43 +330,125 @@ export class SidebarTaskPageCache {
       this.pages.delete(cacheKey);
       this.pages.set(cacheKey, snapshot);
     }
-    let request = this.requests.get(requestKey);
-    if (!request) {
-      const controller = new AbortController();
-      const created: Request = {
-        controller,
-        consumers: 0,
-        owner: `sidebar:read:${generateUUID()}`,
-        readId: this.store.getState().beginTaskOverviewRead?.(),
-        promise: querySidebarTasks(workspaceId, query, {
-          cache: "no-store",
-          init: { signal: controller.signal },
-        })
-          .then((page) => this.settle(created, page, query, { key: cacheKey, epoch, scope }))
-          .finally(() => {
-            if (created.readId) this.store.getState().finishTaskOverviewRead?.(created.readId);
-            if (this.requests.get(requestKey) === created) this.requests.delete(requestKey);
-          }),
-      };
-      request = created;
-      this.requests.set(requestKey, request);
-    }
-    request.consumers++;
+    const record = this.records.get(requestKey) ?? this.createRecord(requestKey, cacheKey);
+    record.consumers++;
+    const promise = this.admit(
+      record,
+      { workspaceId, query, requestKey, identity: { key: cacheKey, epoch, scope } },
+      options,
+    );
     let released = false;
     return {
-      promise: request.promise,
+      promise,
+      claimForegroundEpisode: (episode: object) => {
+        if (this.records.get(requestKey) === record) record.lastForegroundEpisode = episode;
+      },
       release: () => {
         if (released) return;
         released = true;
-        request.consumers--;
-        if (request.consumers !== 0) return;
-        if (this.requests.get(requestKey) === request) {
-          request.controller.abort();
-          this.requests.delete(requestKey);
-        }
-        this.releaseRead(request);
+        record.consumers--;
+        if (record.consumers > 0) return;
+        if (this.records.get(requestKey) === record) this.records.delete(requestKey);
+        this.abortRecord(record);
       },
     };
+  }
+
+  private admit(
+    record: RecoveryRecord,
+    read: SidebarPageRead,
+    options: SidebarPageRequestOptions,
+  ): Promise<SidebarTaskPageResponse> {
+    const episode = options.foregroundRecoveryEpisode;
+    if (record.promise) {
+      if (episode) record.lastForegroundEpisode = episode;
+      return record.promise;
+    }
+    const newEpisode = Boolean(episode && episode !== record.lastForegroundEpisode);
+    if (episode) record.lastForegroundEpisode = episode;
+    if (record.exhausted && !options.manualRetry && !newEpisode) {
+      return Promise.reject(record.lastError ?? new Error("Sidebar page recovery exhausted"));
+    }
+    return this.startCycle(record, read);
+  }
+
+  private startCycle(
+    record: RecoveryRecord,
+    read: SidebarPageRead,
+  ): Promise<SidebarTaskPageResponse> {
+    const cycle = startSidebarPageRecoveryCycle<SidebarTaskPageResponse>({
+      attempt: (signal) => this.runAttempt(read, signal),
+      onAttemptFailed: (error) => {
+        record.lastError = error;
+      },
+    });
+    record.cycle = cycle;
+    const promise = cycle.promise
+      .then(
+        (page) => {
+          record.exhausted = false;
+          record.lastError = undefined;
+          return page;
+        },
+        (error) => {
+          if (!isReadAbort(error)) {
+            record.exhausted = isTemporaryReadError(error);
+            record.lastError = error;
+          }
+          throw error;
+        },
+      )
+      .finally(() => {
+        if (record.promise !== promise) return;
+        record.promise = undefined;
+        record.cycle = undefined;
+      });
+    record.promise = promise;
+    return promise;
+  }
+
+  private runAttempt(read: SidebarPageRead, signal: AbortSignal): Promise<SidebarTaskPageResponse> {
+    const { workspaceId, query, requestKey, identity } = read;
+    const attempt: ReadAttempt = {
+      controller: new AbortController(),
+      owner: `sidebar:read:${generateUUID()}`,
+      readId: this.store.getState().beginTaskOverviewRead?.(),
+      released: false,
+      settled: false,
+    };
+    const record = this.records.get(requestKey);
+    if (record) record.attempt = attempt;
+    const abortAttempt = () => attempt.controller.abort();
+    if (signal.aborted) attempt.controller.abort();
+    else signal.addEventListener("abort", abortAttempt, { once: true });
+    const release = () => this.releaseRead(attempt);
+    attempt.controller.signal.addEventListener(
+      "abort",
+      () => {
+        if (!attempt.settled) release();
+      },
+      { once: true },
+    );
+    return querySidebarTasks(workspaceId, query, {
+      cache: "no-store",
+      init: { signal: attempt.controller.signal },
+    })
+      .then((page) => {
+        const settled = this.settle(attempt, page, query, identity);
+        attempt.settled = true;
+        if (record) {
+          if (record.retainedOwner && record.retainedOwner !== attempt.owner) {
+            this.store.getState().releaseTaskOverviews?.(record.retainedOwner);
+          }
+          record.retainedOwner = attempt.owner;
+        }
+        return settled;
+      })
+      .finally(() => {
+        signal.removeEventListener("abort", abortAttempt);
+        if (record?.attempt === attempt) record.attempt = undefined;
+        if (!attempt.settled) release();
+      });
   }
 }
 
@@ -304,4 +471,75 @@ export function sidebarTaskPageScope(state: AppState): string {
     state.auth?.user?.id,
     state.taskOverview?.generation,
   ]);
+}
+
+/** Semantic rank inputs stay outside saved-view identity and are reduced to a bounded key. */
+export function sidebarTaskPageRankingKey(state: AppState): string {
+  const workspaceId = state.workspaces.activeId ?? "";
+  const inputs: SidebarRankingInputs = {
+    workspaceId,
+    colors: state.userSettings.sidebarTaskColors,
+    automation: state.userSettings.sidebarTaskColorAutomation,
+    repositories: state.repositories.itemsByWorkspaceId[workspaceId] ?? EMPTY_REPOSITORIES,
+    snapshots: state.kanbanMulti.snapshots,
+  };
+  if (
+    cachedRanking &&
+    cachedRanking.inputs.workspaceId === inputs.workspaceId &&
+    cachedRanking.inputs.colors === inputs.colors &&
+    cachedRanking.inputs.automation === inputs.automation &&
+    cachedRanking.inputs.repositories === inputs.repositories &&
+    cachedRanking.inputs.snapshots === inputs.snapshots
+  )
+    return cachedRanking.key;
+
+  const colors = Object.entries(inputs.colors ?? {})
+    .filter(([, color]) => typeof color === "string")
+    .sort(([a], [b]) => compareText(a, b));
+  const automation = inputs.automation;
+  const rules = automation.rules.map((rule) => ({
+    enabled: rule.enabled,
+    dimension: rule.condition.dimension,
+    value: stableSidebarValue(rule.condition.value),
+    output: stableSidebarValue(rule.output),
+  }));
+  const repositories = inputs.repositories
+    .map((repository) => repositoryIdentityForSavedRepository(repository))
+    .map(stableSidebarValue)
+    .sort((a, b) => compareText(JSON.stringify(a), JSON.stringify(b)));
+  const stepColors = Object.values(inputs.snapshots ?? {})
+    .flatMap((snapshot) => snapshot.steps.map((step) => [step.id, step.color]))
+    .sort((a, b) => compareText(JSON.stringify(a), JSON.stringify(b)));
+  const key = digestSidebarRanking(
+    JSON.stringify([colors, automation.enabled, rules, repositories, stepColors]),
+  );
+  cachedRanking = { inputs, key };
+  return key;
+}
+
+function stableSidebarValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableSidebarValue);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .sort(([a], [b]) => compareText(a, b))
+      .map(([key, entry]) => [key, stableSidebarValue(entry)]),
+  );
+}
+
+function compareText(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function digestSidebarRanking(value: string): string {
+  let first = 2166136261;
+  let second = 2246822519;
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index);
+    first = Math.imul(first ^ code, 16777619);
+    second = Math.imul(second ^ code, 3266489917);
+  }
+  return `${(first >>> 0).toString(16).padStart(8, "0")}${(second >>> 0).toString(16).padStart(8, "0")}`;
 }

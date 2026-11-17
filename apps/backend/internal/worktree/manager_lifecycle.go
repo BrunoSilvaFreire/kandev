@@ -141,6 +141,15 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (*Worktree, err
 		}
 		return wt, err
 	}
+	if wt, handled, err := m.tryReuseRetainedTaskCheckout(ctx, req); handled {
+		if err == nil {
+			err = gitcheckout.Check(wt.Path, req.CheckoutOptions)
+			if err == nil {
+				err = m.configureContributionDestination(ctx, req.RepositoryPath, wt.Path, wt.Branch, req.ContributionDestination)
+			}
+		}
+		return wt, err
+	}
 	if err := m.refreshRepositoryForMaterialization(ctx, &req); err != nil {
 		return nil, err
 	}
@@ -377,7 +386,9 @@ func (m *Manager) tryReuseExisting(ctx context.Context, req CreateRequest) (*Wor
 	reuseSlug := requestBranchIdentitySlug(req)
 	if req.SessionID != "" {
 		existing, err := m.GetBySessionAndRepo(ctx, req.SessionID, req.RepositoryID, reuseSlug)
-		if err == nil && existing != nil {
+		// A replacement keeps the session identity while selecting a fresh
+		// environment. Preserve its former checkout instead of reusing it.
+		if err == nil && existing != nil && (req.TaskEnvironmentID == "" || existing.TaskEnvironmentID == req.TaskEnvironmentID) {
 			handle, valid, err := m.openReusableWorktreePath(ctx, existing.Path, existing)
 			if err != nil {
 				return nil, true, err
@@ -413,7 +424,7 @@ func (m *Manager) tryReuseExisting(ctx context.Context, req CreateRequest) (*Wor
 	// If WorktreeID is provided, try to reuse that specific worktree (session resumption)
 	if req.WorktreeID != "" {
 		existing, err := m.GetByID(ctx, req.WorktreeID)
-		if err == nil && existing != nil {
+		if err == nil && existing != nil && (req.TaskEnvironmentID == "" || existing.TaskEnvironmentID == req.TaskEnvironmentID) {
 			handle, valid, err := m.openReusableWorktreePath(ctx, existing.Path, existing)
 			if err != nil {
 				return nil, true, err
@@ -506,6 +517,9 @@ func (m *Manager) openNoFollowWorktreePath(worktreePath string) (storageworkspac
 }
 
 func (m *Manager) openReusableWorktreePath(ctx context.Context, worktreePath string, wt *Worktree) (storageworkspaces.DirectoryHandle, bool, error) {
+	if _, err := m.validateWorkspaceAdoptionBinding(ctx, wt); err != nil {
+		return nil, false, err
+	}
 	handle, err := m.validateWorktreePathSafe(worktreePath)
 	if err != nil {
 		return nil, false, err
@@ -626,13 +640,6 @@ func requestBranchIdentitySlug(req CreateRequest) string {
 	return SanitizeBranchSlug(req.BranchSlug)
 }
 
-func recreateSourceBranch(existingBranch, checkoutBranch string) string {
-	if checkoutBranch != "" {
-		return checkoutBranch
-	}
-	return existingBranch
-}
-
 // resolveBaseRefWithFallback resolves the base ref for a new worktree, optionally
 // pulling from origin first, and falling back to req.FallbackBaseBranch when the
 // requested base branch is missing. When the fallback path is taken, req.BaseBranch
@@ -642,6 +649,7 @@ func (m *Manager) resolveBaseRefWithFallback(ctx context.Context, req *CreateReq
 	if req.QualifiedPRBase != nil {
 		return m.materializeQualifiedPRBase(ctx, req)
 	}
+	fallbackCandidate := m.authorizedFallbackCandidate(req)
 	baseRef = req.BaseBranch
 	warning = req.baseRefreshFallbackWarning
 	detail = req.baseRefreshFallbackDetail
@@ -662,12 +670,12 @@ func (m *Manager) resolveBaseRefWithFallback(ctx context.Context, req *CreateReq
 			baseRef = baselineRef
 		case req.RemoteSyncHandled:
 			baseRef, warning, detail, resolvedFallback, err = m.resolveRefreshedBaseRefWithFallback(
-				ctx, req.RepositoryPath, req.BaseBranch, req.FallbackBaseBranch,
+				ctx, req.RepositoryPath, req.BaseBranch, fallbackCandidate,
 			)
 		case req.PullBeforeWorktree:
 			if req.PRNumber > 0 {
 				baseRef, resolvedFallback, err = m.pullBaseBranchWithFallback(
-					ctx, req.RepositoryPath, req.BaseBranch, req.FallbackBaseBranch, req.OnSyncProgress,
+					ctx, req.RepositoryPath, req.BaseBranch, fallbackCandidate, req.OnSyncProgress,
 				)
 			} else {
 				baseRef, err = m.pullBaseBranch(ctx, req.RepositoryPath, req.BaseBranch, req.OnSyncProgress)
@@ -675,12 +683,12 @@ func (m *Manager) resolveBaseRefWithFallback(ctx context.Context, req *CreateReq
 		}
 	case req.RemoteSyncHandled:
 		baseRef, warning, detail, resolvedFallback, err = m.resolveRefreshedBaseRefWithFallback(
-			ctx, req.RepositoryPath, req.BaseBranch, req.FallbackBaseBranch,
+			ctx, req.RepositoryPath, req.BaseBranch, fallbackCandidate,
 		)
 	case req.PullBeforeWorktree:
 		if req.PRNumber > 0 {
 			baseRef, resolvedFallback, err = m.pullBaseBranchWithFallback(
-				ctx, req.RepositoryPath, req.BaseBranch, req.FallbackBaseBranch, req.OnSyncProgress,
+				ctx, req.RepositoryPath, req.BaseBranch, fallbackCandidate, req.OnSyncProgress,
 			)
 		} else {
 			baseRef, err = m.pullBaseBranch(ctx, req.RepositoryPath, req.BaseBranch, req.OnSyncProgress)
@@ -702,8 +710,14 @@ func (m *Manager) resolveBaseRefWithFallback(ctx context.Context, req *CreateReq
 	if baseExists {
 		return baseRef, warning, detail, nil
 	}
+	if !req.BaseBranchFallbackPolicy.PermitsRepositoryDefaultSubstitution() {
+		// A strict selection never consults the configured fallback or the
+		// live remote default. With refresh disabled this path performs no
+		// network operation at all.
+		return "", "", "", fmt.Errorf("%w: %s", ErrInvalidBaseBranch, baseRef)
+	}
 
-	fallback := strings.TrimSpace(req.FallbackBaseBranch)
+	fallback := strings.TrimSpace(fallbackCandidate)
 	if fallback != "" && fallback != baseRef {
 		resolvedFallback, err = m.resolveFallbackRef(ctx, req, fallback)
 		if err != nil {
@@ -744,6 +758,16 @@ func (m *Manager) resolveBaseRefWithFallback(ctx context.Context, req *CreateReq
 	}
 	fallback = liveFallback
 	return m.finishBaseFallback(req, baseRef, fallback, resolvedFallback)
+}
+
+// authorizedFallbackCandidate returns the configured fallback only when the
+// request's policy permits repository-default substitution. The candidate is
+// never permission by itself.
+func (m *Manager) authorizedFallbackCandidate(req *CreateRequest) string {
+	if req == nil || !req.BaseBranchFallbackPolicy.PermitsRepositoryDefaultSubstitution() {
+		return ""
+	}
+	return req.FallbackBaseBranch
 }
 
 func (m *Manager) materializeQualifiedPRBase(ctx context.Context, req *CreateRequest) (string, string, string, error) {
@@ -827,15 +851,30 @@ func (m *Manager) createInTaskDir(ctx context.Context, req CreateRequest, baseRe
 	if err != nil {
 		return nil, err
 	}
+	if req.RemoteContribution != nil {
+		return m.createContributionInTaskDir(ctx, req, worktreePath, fallbackWarning, fallbackDetail)
+	}
+	nestedExclusionChanged := false
+	if req.WorkspaceRelativePath != "" {
+		nestedExclusionChanged, err = m.addNestedWorkspaceExclusion(ctx, req.RepositoryPath, worktreePath)
+		if err != nil {
+			return nil, fmt.Errorf("protect nested workspace path: %w", err)
+		}
+	}
+	nestedExclusionCommitted := false
+	defer func() {
+		if nestedExclusionChanged && !nestedExclusionCommitted {
+			if cleanupErr := m.removeNestedWorkspaceExclusion(context.WithoutCancel(ctx), req.RepositoryPath, worktreePath); cleanupErr != nil {
+				m.logger.Warn("failed to remove provisional nested workspace exclusion", zap.String("path", worktreePath), zap.Error(cleanupErr))
+			}
+		}
+	}()
 
 	_, branchName := m.buildWorktreeNames(req)
 	startPoint := baseRef
 
 	var fetchResult *FetchBranchResult
 	checkoutMode := req
-	if req.RemoteContribution != nil {
-		return m.createContributionInTaskDir(ctx, req, worktreePath, fallbackWarning, fallbackDetail)
-	}
 	if req.CheckoutBranch != "" {
 		switch {
 		case req.QualifiedPRBase != nil:
@@ -928,6 +967,7 @@ func (m *Manager) createInTaskDir(ctx context.Context, req CreateRequest, baseRe
 	if err := m.persistAndCacheWorktree(ctx, wt, req, worktreePath); err != nil {
 		return nil, err
 	}
+	nestedExclusionCommitted = true
 
 	// Surface any base-branch fallback before signaling readiness so the
 	// "Create worktree" step can show the warning when completed early.
@@ -966,6 +1006,22 @@ func (m *Manager) createContributionInTaskDir(
 	req CreateRequest,
 	worktreePath, fallbackWarning, fallbackDetail string,
 ) (*Worktree, error) {
+	nestedExclusionChanged := false
+	if req.WorkspaceRelativePath != "" {
+		var err error
+		nestedExclusionChanged, err = m.addNestedWorkspaceExclusion(ctx, req.RepositoryPath, worktreePath)
+		if err != nil {
+			return nil, fmt.Errorf("protect nested workspace path: %w", err)
+		}
+	}
+	nestedExclusionCommitted := false
+	defer func() {
+		if nestedExclusionChanged && !nestedExclusionCommitted {
+			if cleanupErr := m.removeNestedWorkspaceExclusion(context.WithoutCancel(ctx), req.RepositoryPath, worktreePath); cleanupErr != nil {
+				m.logger.Warn("failed to remove provisional nested workspace exclusion", zap.String("path", worktreePath), zap.Error(cleanupErr))
+			}
+		}
+	}()
 	remoteName, contributionRef, err := m.materializeRemoteContribution(ctx, req.RepositoryPath, req.RemoteContribution)
 	if err != nil {
 		return nil, err
@@ -979,6 +1035,7 @@ func (m *Manager) createContributionInTaskDir(
 	if err := m.persistAndCacheWorktree(ctx, wt, req, worktreePath); err != nil {
 		return nil, err
 	}
+	nestedExclusionCommitted = true
 	if fallbackWarning != "" {
 		wt.BaseBranchFallbackWarning = fallbackWarning
 		wt.BaseBranchFallbackDetail = fallbackDetail
@@ -992,6 +1049,9 @@ func (m *Manager) createContributionInTaskDir(
 }
 
 func (m *Manager) prepareTaskWorktreePath(req CreateRequest) (string, error) {
+	if req.WorkspaceRelativePath != "" {
+		return m.prepareTaskRelativeWorktreePath(req)
+	}
 	repoDir := SanitizeRepoDirName(req.RepoName)
 	if repoDir == "" {
 		return "", ErrInvalidRepoName
@@ -1019,6 +1079,71 @@ func (m *Manager) prepareTaskWorktreePath(req CreateRequest) (string, error) {
 		return "", m.describeOwnershipMarkerFailure(taskDir, req.TaskID, err)
 	}
 	return worktreePath, nil
+}
+
+func (m *Manager) prepareTaskRelativeWorktreePath(req CreateRequest) (string, error) {
+	relative, err := validateTaskRelativeWorktreeRequest(req)
+	if err != nil {
+		return "", err
+	}
+	root, path, err := m.resolveTaskRelativeWorktreePath(req.TaskDirName, relative)
+	if err != nil {
+		return "", err
+	}
+	parent := filepath.Dir(path)
+	if err := m.validateTaskDir(parent); err != nil {
+		return "", err
+	}
+	if err := ensureWorkspacePathAvailable(path); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		return "", fmt.Errorf("failed to create task directory: %w", err)
+	}
+	if err := storageworkspaces.WriteOwnershipMarker(root, storageworkspaces.OwnershipMarker{
+		TaskID: req.TaskID, WorkspaceID: req.WorkspaceID, TaskDirName: req.TaskDirName,
+		LayoutVersion: storageworkspaces.LayoutVersionSemantic,
+	}); err != nil {
+		return "", m.describeOwnershipMarkerFailure(root, req.TaskID, err)
+	}
+	return path, nil
+}
+
+func validateTaskRelativeWorktreeRequest(req CreateRequest) (string, error) {
+	if req.TaskDirName == "" || filepath.Base(req.TaskDirName) != req.TaskDirName {
+		return "", fmt.Errorf("invalid task directory name")
+	}
+	relative := filepath.Clean(filepath.FromSlash(req.WorkspaceRelativePath))
+	if invalidWorkspaceRelativePath(relative) {
+		return "", fmt.Errorf("invalid workspace relative path")
+	}
+	return relative, nil
+}
+
+func invalidWorkspaceRelativePath(relative string) bool {
+	return relative == "." || filepath.IsAbs(relative) || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator))
+}
+
+func (m *Manager) resolveTaskRelativeWorktreePath(taskDirName, relative string) (string, string, error) {
+	root, err := m.TaskRoot(taskDirName)
+	if err != nil {
+		return "", "", fmt.Errorf("failed to resolve task root: %w", err)
+	}
+	path := filepath.Join(root, relative)
+	contained, err := filepath.Rel(root, path)
+	if err != nil || invalidWorkspaceRelativePath(contained) {
+		return "", "", fmt.Errorf("workspace relative path escapes task root")
+	}
+	return root, path, nil
+}
+
+func ensureWorkspacePathAvailable(path string) error {
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("%w: %s", ErrWorkspacePathOccupied, path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect workspace path: %w", err)
+	}
+	return nil
 }
 
 // describeOwnershipMarkerFailure enriches a WriteOwnershipMarker failure with
@@ -1282,9 +1407,16 @@ func (m *Manager) fetchBranchToLocalWithPolicy(
 	if isFetchRefusedCheckedOut(outputStr) {
 		if result := m.retryFetchAsRemoteTrackingRef(ctx, repoPath, branch, prNumber, required); result != nil {
 			if required && result.Warning != "" {
+				detail := strings.TrimSpace(result.WarningDetail)
+				if detail == "" {
+					detail = strings.TrimSpace(result.Warning)
+				}
+				m.logger.Warn("required checkout branch refresh could not verify the refreshed ref",
+					zap.String("branch", branch),
+					zap.String("detail", detail))
 				return nil, fmt.Errorf(
-					"required refresh of checkout branch %q could not verify the refreshed ref: %w",
-					branch, ErrGitCommandFailed,
+					"required refresh of checkout branch %q could not verify the refreshed ref: %s: %w",
+					branch, detail, ErrGitCommandFailed,
 				)
 			}
 			return result, nil
@@ -2129,6 +2261,22 @@ func (m *Manager) recreate(ctx context.Context, existing *Worktree, req CreateRe
 	if err := m.restoreMissingTasksBaseForRecreate(worktreePath, existing); err != nil {
 		return nil, err
 	}
+	var nestedExclusionChanged bool
+	if req.WorkspaceRelativePath != "" {
+		var exclusionErr error
+		nestedExclusionChanged, exclusionErr = m.addNestedWorkspaceExclusion(ctx, req.RepositoryPath, worktreePath)
+		if exclusionErr != nil {
+			return nil, fmt.Errorf("protect nested workspace path: %w", exclusionErr)
+		}
+	}
+	nestedExclusionCommitted := false
+	defer func() {
+		if nestedExclusionChanged && !nestedExclusionCommitted {
+			if cleanupErr := m.removeNestedWorkspaceExclusion(context.WithoutCancel(ctx), req.RepositoryPath, worktreePath); cleanupErr != nil {
+				m.logger.Warn("failed to remove provisional nested workspace exclusion", zap.String("path", worktreePath), zap.Error(cleanupErr))
+			}
+		}
+	}()
 
 	// Archive may safely compact an integrated managed local branch, so a
 	// recreate after unarchive must restore its persisted exact head first.
@@ -2178,7 +2326,7 @@ func (m *Manager) recreate(ctx context.Context, existing *Worktree, req CreateRe
 	}
 	refreshedStartPoint := ""
 	if shouldRefreshRecreatedBranch(req, recoveredFromHead, emptyRemoteBaseRef) {
-		sourceBranch, selectedRef, prepareErr := m.prepareRecreatedBranch(ctx, existing, req)
+		sourceBranch, selectedRef, prepareErr := m.prepareRecreatedBranch(ctx, existing, req, exists)
 		if prepareErr != nil {
 			return nil, prepareErr
 		}
@@ -2284,12 +2432,17 @@ func (m *Manager) recreate(ctx context.Context, existing *Worktree, req CreateRe
 			return nil, fmt.Errorf("failed to update worktree record: %w", err)
 		}
 	}
+	nestedExclusionCommitted = true
 
 	// Update cache keyed by (sessionID, repositoryID, branchSlug).
 	if req.SessionID != "" {
 		m.mu.Lock()
 		m.worktrees[cacheKey(req.SessionID, req.RepositoryID, existing.BranchSlug)] = existing
 		m.mu.Unlock()
+	}
+
+	if req.OnWorktreeCreated != nil {
+		req.OnWorktreeCreated(existing)
 	}
 
 	m.logger.Info("recreated worktree",
@@ -2301,11 +2454,21 @@ func (m *Manager) recreate(ctx context.Context, existing *Worktree, req CreateRe
 }
 
 func (m *Manager) prepareRecreatedBranch(
-	ctx context.Context, existing *Worktree, req CreateRequest,
+	ctx context.Context, existing *Worktree, req CreateRequest, localBranchExists bool,
 ) (string, string, error) {
 	sourceBranch := existing.Branch
 	if req.CheckoutBranch != "" {
 		sourceBranch = req.CheckoutBranch
+	}
+	// Ordinary task branches can remain local until the user publishes them.
+	if localBranchExists && req.CheckoutBranch == "" && req.PRNumber == 0 {
+		remoteExists, err := m.branchExists(ctx, req.RepositoryPath, "refs/remotes/origin/"+sourceBranch)
+		if err != nil {
+			return sourceBranch, "", err
+		}
+		if !remoteExists {
+			return sourceBranch, existing.Branch, nil
+		}
 	}
 	selectedRef, err := m.prepareBranchFromRefreshedOrigin(
 		ctx, req.RepositoryPath, existing.Branch, sourceBranch, req.PRNumber,

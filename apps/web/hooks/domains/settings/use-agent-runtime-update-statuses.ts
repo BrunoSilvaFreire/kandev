@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { AgentUpdateJob } from "@/lib/api";
 import { useAppStore, useAppStoreApi } from "@/components/state-provider";
@@ -13,34 +13,45 @@ export function useAgentRuntimeUpdateStatuses(
 ) {
   const store = useAppStoreApi();
   const statusByAgent = useAppStore((s) => s.agentRuntimeUpdates.byAgent);
-  const observedSuccessfulJobs = useRef(new Set<string>());
-  const pendingSuccessfulJobs = useRef(new Set<string>());
+  const loading = useAppStore((s) => s.agentRuntimeUpdates.loading);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const observedTerminalJobs = useRef(new Set<string>());
+  const pendingTerminalJobs = useRef(new Set<string>());
 
-  const refresh = useCallback(() => refreshRuntimeUpdateStatuses(store, true), [store]);
+  const refresh = useCallback(
+    () =>
+      refreshRuntimeUpdateStatuses(store, true).then((succeeded) => {
+        setRefreshFailed(!succeeded);
+        return succeeded;
+      }),
+    [store],
+  );
   useEffect(() => {
-    void refreshRuntimeUpdateStatuses(store);
+    void refreshRuntimeUpdateStatuses(store).then((succeeded) => {
+      if (!succeeded) setRefreshFailed(true);
+    });
   }, [store]);
 
   useEffect(() => {
     for (const job of Object.values(updateJobs)) {
       if (
         (job.status !== "succeeded" && job.status !== "failed") ||
-        observedSuccessfulJobs.current.has(job.job_id)
+        observedTerminalJobs.current.has(job.job_id)
       ) {
         continue;
       }
-      if (pendingSuccessfulJobs.current.has(job.job_id)) {
+      if (pendingTerminalJobs.current.has(job.job_id)) {
         continue;
       }
-      pendingSuccessfulJobs.current.add(job.job_id);
+      pendingTerminalJobs.current.add(job.job_id);
       void refresh().then((succeeded) => {
-        pendingSuccessfulJobs.current.delete(job.job_id);
+        pendingTerminalJobs.current.delete(job.job_id);
         if (succeeded) {
-          observedSuccessfulJobs.current.add(job.job_id);
+          observedTerminalJobs.current.add(job.job_id);
         }
       });
     }
   }, [refresh, updateJobs]);
 
-  return { refresh, statusByAgent };
+  return { refresh, statusByAgent, loading, refreshFailed };
 }

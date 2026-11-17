@@ -5,7 +5,7 @@ requirements:
   - REQ-AGENTS-RUNTIME-NOTIFY-001
   - REQ-AGENTS-RUNTIME-NOTIFY-002
 created: 2026-10-01
-updated: 2026-10-02
+updated: 2026-10-06
 owners:
   - Kandev
 ---
@@ -30,7 +30,11 @@ Status adds display name, runtime identity, owner, mechanism, enabled/available 
 
 Only enabled, available runtimes query sources or automate. Registered but unavailable/disabled runtimes remain in status with no current claim. Strict stable SemVer comparison fails closed. Npm uses the existing RuntimeUpdater metadata boundary. Verified native GitHub releases use a bounded unauthenticated request to a trusted repository and reject drafts/prereleases/invalid versions. Opaque vendor channels expose guidance with no guessed latest release.
 
-See the complete [coverage matrix](../../../plans/agent-runtime-notifications/coverage.md). The eight existing managed packages include Codex app-server as well as ACP adapters. Native OpenCode selected by PATH is external: npm ownership cannot be inferred, and its host version comes from the host probe rather than the npm default. The native host uses vendor guidance. A separately named managed fallback control remains available for remote/container package selections, including older-version/default recovery. It stages and validates only the managed package and never publishes that candidate as the native host capability observation; remote native installations keep their own update owner. Separate Claude/Codex/Muse/Pi dependency and passthrough CLIs are named as outside the managed package's update result.
+See the complete [coverage matrix](../../../plans/agent-runtime-notifications/coverage.md). The eight existing managed packages include Codex app-server as well as ACP adapters. Native OpenCode selected by PATH is external: npm ownership cannot be inferred, and its host version comes from the host probe rather than the npm default. The native host uses vendor guidance. A separately named managed fallback control remains available for remote/container package selections, including older-version/default recovery. It stages and validates only the managed package and never publishes that candidate as the native host capability observation; remote native installations keep their own update owner.
+
+Because the host capability observation belongs to the native installation, the fallback has no live probe of its own (AC-AGENTS-RUNTIME-NOTIFY-001.8). After `runExactCandidate` activates a fallback candidate (saving the selection, or deleting it for `use_default`), it records the probed exact version as the fallback's validation record in the managed-runtime settings namespace, under `managed_runtime.validated.<agent>` with the trusted package. The record is separate from the operator selection, so AC-AGENTS-RUNTIME-UPDATES-001.6 still holds: the default is never persisted as a selection. Recording is best-effort after activation: a write failure is logged and leaves the version unknown, but never fails an activation that already succeeded.
+
+`managedCurrentVersion` derives the fallback's `current_version` for both `previewAgentUpdate` and the job's operation classification. It returns the validation record's version when the record names the trusted package and equals the effective version. Otherwise it returns the active selection, which is itself persisted only after a successful probe (this covers selections made before the record existed), or empty when there is none. A Kandev upgrade that changes the default therefore leaves the fallback unknown until a new activation validates it. A reopened dialog reports `update`, `rollback`, or `up_to_date` against the validated version instead of falling back to `repair`. The installed-agent catalogue and update-status projections keep their existing native-host semantics. Selecting the already-validated fallback version is `up_to_date` and starts no job, matching a healthy host-owned runtime. A broken execution tree for that version remains governed by [managed npm runtime recovery](managed-npm-runtime-recovery.md); the operator can still select another published version or return to the default.
 
 ## Cache and scheduler
 
@@ -48,15 +52,23 @@ Jobs carry the original runtime identity, automatic origin and previous version,
 
 ## Notifications and recovery
 
+The [availability summary design](runtime-update-summary.md) defines fixed-window grouping and per-runtime delivery claims.
+Its [delivery package](../../../plans/agent-runtime-update-summary/plan.md) records the implementation and targeted regression checks.
+
 Reuse notification service semantic delivery, update subscriptions (system.update_available), per-user provider ownership, and persistent delivery claims. Runtime payload identifies agent, display name, runtime source, previous/target versions, and outcome. Occurrence identity combines those identities with available/success/failure and target or job identity; Kandev release occurrence IDs remain independent. Local delivery preserves structured runtime payload so the frontend resolves copy at render time; native/external providers receive concrete agent/runtime copy.
 
 Available updates and terminal outcomes are retried for disconnected local subscribers using persisted status/policy, while delivery claims suppress repeats. Source failures produce no notification. Failed automatic updates retain the old version and expose the existing version dialog for retry, rollback, or return-to-default. No automatic rollback after a later launch failure is introduced.
 
 ## Responsive UI
 
+The current [runtime update manager design](runtime-update-manager.md) owns the
+runtime settings layout and target reveal. The [manager package](../../../plans/agent-runtime-update-manager/plan.md)
+records its delivery. Background refresh, consent, activation, and outcome
+boundaries remain authoritative here.
+
 `UpdateAvailableToastBridge` remains mounted in the app shell to consume structured runtime notifications and refresh the shared status snapshot. It renders no DOM: remove the fixed count/button and its route, translation and icon dependencies. Retain the existing refresh interval, notification-triggered refresh, terminal-job status integration, and timer cleanup. This satisfies AC-AGENTS-RUNTIME-NOTIFY-001.7 without removing background awareness. Settings > Agents and notification links provide runtime management entry points; no replacement floating badge or control is introduced.
 
-The Agents page exposes a runtime update section, showing named package/runtime, ownership, current/latest or unknown state, supported control or vendor guidance, and per-runtime automatic switch for eligible installed runtimes. Use Settings save coordination with contributor identities bound to both agent and runtime for policy drafts; discard and failed save retain authoritative baseline. Direct links focus the requested runtime. The managed version link is shown only when the separate installed-card metadata exposes its supported control; vendor guidance remains reachable when those snapshots disagree. Managed update dialogs/drawers retain their existing version selection and recovery.
+The manager design owns status grouping, source and ownership presentation, per-runtime policy drafts, and direct version actions. Background release checks and notification destinations retain their contracts here. Managed update surfaces retain their existing version selection and recovery.
 
 Phone entry uses the existing Settings navigation or runtime notification link and direct settings route. Settings rows use one column, wrapping copy, full-width touch actions, and page-owned scrolling. The nearest exemplars are InstalledAgentCard, SettingsPageTemplate, and AgentRuntimeUpdateSurface's existing phone drawer. Temporary version selection stays in that drawer; persistent policy belongs on Settings, avoiding a second nested overlay. Desktop keeps 28px actions. All copy uses locale catalogs.
 

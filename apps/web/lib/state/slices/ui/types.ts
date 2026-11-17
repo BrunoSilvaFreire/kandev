@@ -18,6 +18,7 @@ import type {
   ThreadViewSliceState,
   ThreadView,
 } from "./thread-view-types";
+import type { RuntimeUpdateSummaryMember } from "@/lib/types/backend";
 
 export type PreviewStage = "closed" | "logs" | "preview";
 export type PreviewViewMode = "preview" | "output";
@@ -73,7 +74,8 @@ export type MobileSessionCorePanel =
   | "usage"
   | "documents"
   | "task-history"
-  | "completion-requirements";
+  | "completion-requirements"
+  | "background-work";
 
 /** A plugin task panel id on mobile, `plugin:<pluginId>:<panelKey>` — see
  *  lib/state/layout-manager/plugin-panels.ts's pluginPanelId. */
@@ -175,6 +177,10 @@ export type QuickChatSession = {
   taskId?: string;
   name?: string;
   agentProfileId?: string;
+  /** Idempotency key for browser-owned Quick Chat creation. */
+  creationId?: string;
+  /** The accepted startup still owns a CREATED/STARTING session. */
+  startupPending?: boolean;
   initialPrompt?: QuickChatInitialPrompt;
 };
 
@@ -246,12 +252,14 @@ export type TaskDeletedNotification = {
 };
 
 export type UpdateAvailableNotification = {
+  notification_kind?: "agent_runtime_summary";
+  runtime_updates?: RuntimeUpdateSummaryMember[];
   agent_name?: string;
   runtime_id?: string;
   display_name?: string;
   previous_version?: string;
   runtime_update_status?: "available" | "succeeded" | "failed" | "interrupted";
-  version: string;
+  version?: string;
   url?: string;
   title: string;
   body: string;
@@ -357,6 +365,9 @@ export type UISliceState = {
   updateAvailableNotification: UpdateAvailableNotification | null;
   updateAvailableNotificationQueue: UpdateAvailableNotification[];
   bottomTerminal: BottomTerminalState;
+  /** Whether every directory browser reveals entries whose name begins with a
+   * dot. A stored user preference, off by default. */
+  directoryBrowserShowHidden: boolean;
   sidebarViews: SidebarSliceState;
   sidebarViewsByWorkspace: Record<string, SidebarSliceState>;
   threadViews: ThreadViewSliceState;
@@ -370,6 +381,8 @@ export type UISliceState = {
   appSidebar: AppSidebarState;
   /** Settings menu shape + open branches (localStorage). */
   settingsMenu: SettingsMenuState;
+  /** Initial image-preview disclosure preference (localStorage). */
+  imagePreviewsExpandedByDefault: boolean;
   /** Agent rich-output chart animation preference (localStorage). */
   richOutputMotion: RichOutputMotionState;
   chatMotion: ChatMotionState;
@@ -388,6 +401,7 @@ export type UISliceState = {
 };
 
 export type UISliceActions = {
+  commitImagePreviewsExpandedByDefault: (enabled: boolean) => void;
   setPreviewOpen: (sessionId: string, open: boolean) => void;
   togglePreviewOpen: (sessionId: string) => void;
   setPreviewView: (sessionId: string, view: PreviewViewMode) => void;
@@ -410,6 +424,7 @@ export type UISliceActions = {
   setPlanMode: (sessionId: string, enabled: boolean) => void;
   setCancelTurnPending: (sessionId: string, pending: boolean) => void;
   setTranscriptAutoScrollEnabled: (sessionId: string, enabled: boolean) => void;
+  setDirectoryBrowserShowHidden: (showHidden: boolean) => void;
   setTranscriptScrollTop: (sessionId: string, scrollTop: number) => void;
   setReviewPRSelection: (taskId: string, selectedKey: string) => void;
   setActiveDocument: (sessionId: string, doc: ActiveDocument | null) => void;
@@ -493,6 +508,7 @@ export type UISliceActions = {
       filters: FilterClause[];
       sort: SortSpec;
       group: GroupKey;
+      groupIndent: boolean;
       taskRow: SidebarTaskRowPresentation;
     }>,
   ) => void;

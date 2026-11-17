@@ -3,6 +3,7 @@ package db_test
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"path/filepath"
 	"runtime"
@@ -18,6 +19,44 @@ import (
 )
 
 type sqliteFactoryFixture struct{ writer, waiter, observer, reader *sqlx.DB }
+
+// @covers AC-PLATFORM-PRUNED-DELIVERY-RECOVERY-001.1
+func TestSQLiteWriterUsesNormalWithBarrier(t *testing.T) {
+	ctx := t.Context()
+	writer, err := internaldb.OpenSQLite(filepath.Join(t.TempDir(), "delivery.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, writer.Close()) })
+	check := func() {
+		t.Helper()
+		var mode string
+		var synchronous int
+		require.NoError(t, writer.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&mode))
+		require.Equal(t, "wal", mode)
+		require.NoError(t, writer.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&synchronous))
+		require.Equal(t, 1, synchronous, "the writer returns to NORMAL; the barrier owns power-loss durability")
+	}
+	check()
+	conn, err := writer.Conn(ctx)
+	require.NoError(t, err)
+	// Discard the physical connection; the pool must reopen with the same level.
+	require.ErrorIs(t, conn.Raw(func(any) error { return driver.ErrBadConn }), driver.ErrBadConn)
+	_ = conn.Close()
+	check()
+
+	_, err = writer.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS kandev_meta (
+		key TEXT PRIMARY KEY,
+		value TEXT NOT NULL DEFAULT ''
+	)`)
+	require.NoError(t, err)
+	barrier := internaldb.NewDurabilityBarrier(writer, nil)
+	var before, after string
+	require.NoError(t, writer.QueryRowContext(ctx, `SELECT COALESCE((SELECT value FROM kandev_meta WHERE key = 'durability_barrier'), '')`).Scan(&before))
+	require.NoError(t, barrier.Await(ctx))
+	require.NoError(t, writer.QueryRowContext(ctx, `SELECT value FROM kandev_meta WHERE key = 'durability_barrier'`).Scan(&after))
+	require.NotEmpty(t, after)
+	require.NotEqual(t, before, after)
+	check()
+}
 
 func newSQLiteFactoryFixture(t *testing.T, ctx context.Context) sqliteFactoryFixture {
 	t.Helper()
@@ -329,4 +368,79 @@ func TestSQLiteReaderProgressDuringWriterTransaction(t *testing.T) {
 	require.NoError(t, f.reader.QueryRowContext(ctx, `SELECT revision FROM admission_probe WHERE id=1`).Scan(&revision))
 	require.Equal(t, 3, revision)
 	require.Zero(t, f.reader.Stats().InUse)
+}
+
+func sqliteJournalSizeLimit(t *testing.T, ctx context.Context, database *sql.DB) int64 {
+	t.Helper()
+	var limit int64
+	require.NoError(t, database.QueryRowContext(ctx, `PRAGMA journal_size_limit`).Scan(&limit))
+	return limit
+}
+
+// @covers AC-PLATFORM-SQLITE-FILE-HYGIENE-001.1, AC-PLATFORM-SQLITE-FILE-HYGIENE-001.3
+func TestSQLiteWriterJournalSizeLimit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "wal-limit.db")
+	writer, err := internaldb.OpenSQLite(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, writer.Close()) })
+	reader, err := internaldb.OpenSQLiteReader(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+
+	require.Equal(t, int64(64<<20), sqliteJournalSizeLimit(t, ctx, writer))
+
+	// Discard the pooled writer connection so the next query opens a new one.
+	conn, err := writer.Conn(ctx)
+	require.NoError(t, err)
+	require.ErrorIs(t, conn.Raw(func(any) error { return driver.ErrBadConn }), driver.ErrBadConn)
+	require.ErrorIs(t, conn.Close(), sql.ErrConnDone)
+	require.Zero(t, writer.Stats().OpenConnections, "bad writer connection must be discarded")
+	require.Equal(t, int64(64<<20), sqliteJournalSizeLimit(t, ctx, writer), "replacement writer connection")
+
+	require.Equal(t, int64(-1), sqliteJournalSizeLimit(t, ctx, reader), "reader keeps the SQLite default")
+}
+
+func TestSQLiteReaderPoolSize(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reader-pool-size.db")
+	writer, err := internaldb.OpenSQLite(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, writer.Close()) })
+
+	for _, test := range []struct {
+		readerConns int
+		want        int
+	}{
+		{readerConns: 0, want: 4},
+		{readerConns: 1, want: 1},
+		{readerConns: 7, want: 7},
+		{readerConns: 64, want: 64},
+	} {
+		reader, err := internaldb.OpenSQLiteReaderWithConns(path, test.readerConns)
+		require.NoError(t, err)
+		require.Equal(t, test.want, reader.Stats().MaxOpenConnections)
+		require.NoError(t, reader.Close())
+	}
+
+	for _, readerConns := range []int{-1, 65} {
+		_, err := internaldb.OpenSQLiteReaderWithConns(path, readerConns)
+		require.Error(t, err)
+	}
+
+	ctx := t.Context()
+	reader, err := internaldb.OpenSQLiteReaderWithConns(path, 7)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, reader.Close()) })
+	conns := make([]*sql.Conn, 0, 7)
+	for range 7 {
+		conn, err := reader.Conn(ctx)
+		require.NoError(t, err)
+		conns = append(conns, conn)
+	}
+	require.Equal(t, 7, reader.Stats().OpenConnections)
+	for _, conn := range conns {
+		require.NoError(t, conn.Close())
+	}
+	require.Equal(t, 7, reader.Stats().Idle, "configured idle capacity must be retained")
 }

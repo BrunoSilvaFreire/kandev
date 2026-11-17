@@ -41,6 +41,13 @@ async function sendMessage(dialog: Locator, text: string) {
 }
 
 test.describe("Configuration Chat", () => {
+  test.afterEach(async ({ backend }, testInfo) => {
+    if (testInfo.status === testInfo.expectedStatus) return;
+    await testInfo.attach("config-chat-backend.log", {
+      path: backend.logPath,
+      contentType: "text/plain",
+    });
+  });
   test.beforeEach(async ({ apiClient, seedData }) => {
     await apiClient.updateWorkspace(seedData.workspaceId, {
       default_config_agent_profile_id: seedData.agentProfileId,
@@ -277,6 +284,7 @@ test.describe("Configuration Chat", () => {
     await popover.getByRole("button", { name: "Expand clarification" }).click();
     await expect(clarification.getByText("Which database", { exact: false })).toBeVisible();
     await clarification.getByText("PostgreSQL", { exact: true }).click();
+    await clarification.getByRole("button", { name: "Send answer" }).click();
     await expect(clarification).not.toBeVisible({ timeout: 30_000 });
   });
 });

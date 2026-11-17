@@ -1,8 +1,10 @@
 import { type Locator, type Page } from "@playwright/test";
+import { assertDirtyQuickChatDeletion } from "./quick-chat-dirty-delete-helpers";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { test, expect } from "../../fixtures/test-base";
 import { attachAvailableCommandsCapture, attachShellInputCapture } from "../../helpers/ws-capture";
+import { watchWs } from "../../helpers/causal-waits";
 import { waitForSessionState } from "../../helpers/session";
 import { SHORTCUTS } from "@/lib/keyboard/constants";
 import {
@@ -13,6 +15,7 @@ import {
   selectAgentIfNeeded,
   sendQuickChatMessage,
   startQuickChatFromSetup,
+  waitForSessionSettledBaseline,
 } from "./quick-chat-helpers";
 
 /**
@@ -56,6 +59,49 @@ async function dragQuickChatTab(page: Page, source: Locator, target: Locator) {
 }
 
 test.describe("Quick Chat", () => {
+  test("Escape cancels a running Quick Chat turn without closing the dialog", async ({
+    testPage,
+    apiClient,
+  }) => {
+    test.setTimeout(90_000);
+    const ws = watchWs(testPage);
+    await apiClient.saveUserSettings({ escape_cancels_agent: true });
+
+    const dialog = await openQuickChatSetup(testPage);
+    const started = await startQuickChatFromSetup(dialog, testPage);
+    await sendQuickChatMessage(dialog, testPage, "/slow 8s");
+    await waitForSessionState(apiClient, {
+      taskId: started.task_id,
+      sessionId: started.session_id,
+      expectedState: "RUNNING",
+      message: "Quick Chat did not start the slow turn",
+      timeout: 30_000,
+    });
+
+    const editor = dialog.locator('.tiptap.ProseMirror[contenteditable="true"]:visible').first();
+    const cancelResponse = ws.waitForResponse("agent.cancel");
+    await editor.press("Escape");
+    await cancelResponse;
+
+    await expect(dialog).toBeVisible();
+  });
+
+  // @covers AC-UI-TASK-CLEANUP-CONFIRMATION-001.12 AC-UI-TASK-CLEANUP-CONFIRMATION-001.13
+  test("deletes dirty repository quick chat with consent", async ({
+    testPage,
+    apiClient,
+    seedData,
+    prCapture,
+  }) => {
+    await assertDirtyQuickChatDeletion(
+      testPage,
+      apiClient,
+      seedData.repositoryId,
+      false,
+      prCapture,
+    );
+  });
+
   // @covers AC-UI-QUICK-CHAT-VIEWPORT-LAYOUT-001.1 AC-UI-QUICK-CHAT-VIEWPORT-LAYOUT-001.2 AC-UI-QUICK-CHAT-VIEWPORT-LAYOUT-001.3 AC-UI-QUICK-CHAT-VIEWPORT-LAYOUT-001.4 AC-UI-QUICK-CHAT-VIEWPORT-LAYOUT-001.6
   test("keeps the viewport layout contained for new and long chats", async ({ testPage }) => {
     await testPage.setViewportSize({ width: 1440, height: 800 });
@@ -118,11 +164,18 @@ test.describe("Quick Chat", () => {
     await expect(overlay).not.toBeVisible();
   });
 
-  test("returns focus without a visible indicator", async ({ testPage }) => {
+  test("returns focus without a visible indicator", async ({ testPage, apiClient }) => {
+    await apiClient.saveUserSettings({
+      sidebar_fast_actions_enabled: true,
+      sidebar_new_task_style: "compact",
+    });
     await testPage.goto("/");
     await testPage.waitForLoadState("networkidle");
-    const dialog = await openQuickChatSetup(testPage, false);
     const launcher = testPage.getByTestId("sidebar-quick-chat-shortcut");
+    const restingBorder = await launcher.evaluate(
+      (element) => getComputedStyle(element).borderColor,
+    );
+    const dialog = await openQuickChatSetup(testPage, false);
 
     await testPage.keyboard.press("Escape");
 
@@ -140,12 +193,14 @@ test.describe("Quick Chat", () => {
     });
     expect(silentStyles.outlineStyle).toBe("none");
     expect(silentStyles.boxShadow).toBe("none");
-    expect(silentStyles.borderColor).toBe("rgba(0, 0, 0, 0)");
+    await expect(launcher).toHaveCSS("border-color", restingBorder);
 
+    const terminalLauncher = testPage.getByTestId("sidebar-quick-terminal-shortcut");
     await testPage.getByTestId("create-task-button").focus();
     await expect(launcher).not.toHaveAttribute("data-quick-chat-silent-focus");
 
     await testPage.keyboard.press("Tab");
+    await expect(terminalLauncher).toBeFocused();
     await testPage.keyboard.press("Tab");
     await expect(launcher).toBeFocused();
 
@@ -625,6 +680,7 @@ test.describe("Quick Chat", () => {
 
   test("explains quick chat and starts with repository context", async ({
     testPage,
+    apiClient,
     seedData,
     backend,
   }) => {
@@ -667,15 +723,57 @@ test.describe("Quick Chat", () => {
         }).trim(),
       ).toBe("main");
     } finally {
-      execFileSync("git", ["push", "origin", "--delete", contextBranch], { cwd: sourceRepo });
-      execFileSync("git", ["branch", "-D", contextBranch], { cwd: sourceRepo });
+      try {
+        // Worktree cleanup needs its base branch to remain resolvable.
+        await expect(
+          apiClient.e2eReset(seedData.workspaceId, [seedData.workflowId]),
+        ).resolves.toBeUndefined();
+      } finally {
+        execFileSync("git", ["push", "origin", "--delete", contextBranch], { cwd: sourceRepo });
+        execFileSync("git", ["branch", "-D", contextBranch], { cwd: sourceRepo });
+      }
     }
   });
 
   test("opens quick chat, selects agent, sends message and receives response", async ({
     testPage,
   }) => {
+    const availableCommands = attachAvailableCommandsCapture(testPage);
     const dialog = await openQuickChatWithAgent(testPage);
+
+    await test.step("slash commands populate after the opening prompt", async () => {
+      await expect
+        .poll(() => availableCommands.frames.some((frame) => frame.count > 0), { timeout: 15_000 })
+        .toBe(true);
+
+      const editor = dialog.locator(".tiptap.ProseMirror");
+      await editor.click();
+      await editor.pressSequentially("/");
+
+      // SlashCommandMenu renders into a portal at document root, so query at page level.
+      await expect(testPage.getByText("Commands").first()).toBeVisible({ timeout: 10_000 });
+      await expect(testPage.getByText("/slow")).toBeVisible({ timeout: 5_000 });
+      await expect(testPage.getByText("/error")).toBeVisible({ timeout: 5_000 });
+      await editor.fill("");
+      await expect(testPage.getByText("/slow")).not.toBeVisible();
+    });
+
+    await test.step("dynamic session options populate after the opening prompt", async () => {
+      const trigger = dialog.getByRole("button", { name: "Session model settings" });
+      await expect(trigger).toContainText("Mock Fast", { timeout: 15_000 });
+      await trigger.click();
+
+      const effortTrigger = testPage.getByTestId("config-option-trigger-effort");
+      await expect(effortTrigger).toBeVisible({
+        timeout: 10_000,
+      });
+      await effortTrigger.click();
+      await expect(testPage.getByTestId("config-option-section-effort")).toBeVisible({
+        timeout: 10_000,
+      });
+      await trigger.click();
+      await expect(testPage.getByTestId("config-option-section-effort")).not.toBeVisible();
+    });
 
     await sendQuickChatMessage(dialog, testPage, "/e2e:simple-message");
 
@@ -783,55 +881,6 @@ test.describe("Quick Chat", () => {
     await expect(editor).toHaveText(generatedPrompt);
   });
 
-  test("slash command menu populates before first message (eager agent init)", async ({
-    testPage,
-  }) => {
-    // Picking an agent in quick chat should boot the agent process eagerly,
-    // so available_commands_update fires from session/new — the slash menu is
-    // populated before the user sends their first prompt. Mock-agent emits
-    // /slow, /error, /thinking, etc. on session/new (parity with real ACP
-    // agents like OpenCode and Claude).
-    const availableCommands = attachAvailableCommandsCapture(testPage);
-
-    const dialog = await openQuickChatWithAgent(testPage);
-
-    // Wait for the available_commands WS frame to land. Eager init kicks off
-    // session/new during the HTTP request, but the agent emits commands
-    // asynchronously after the response flushes — so the frame can arrive
-    // moments after openQuickChatWithAgent resolves.
-    await expect
-      .poll(() => availableCommands.frames.some((frame) => frame.count > 0), { timeout: 15_000 })
-      .toBe(true);
-
-    const editor = dialog.locator(".tiptap.ProseMirror");
-    await editor.click();
-    await editor.pressSequentially("/");
-
-    // SlashCommandMenu renders into a portal at document root, so query at page level.
-    await expect(testPage.getByText("Commands").first()).toBeVisible({ timeout: 10_000 });
-    await expect(testPage.getByText("/slow")).toBeVisible({ timeout: 5_000 });
-    await expect(testPage.getByText("/error")).toBeVisible({ timeout: 5_000 });
-  });
-
-  test("model selector shows dynamic session options before first message", async ({
-    testPage,
-  }) => {
-    const dialog = await openQuickChatWithAgent(testPage);
-
-    const trigger = dialog.getByRole("button", { name: "Session model settings" });
-    await expect(trigger).toContainText("Mock Fast", { timeout: 15_000 });
-    await trigger.click();
-
-    const effortTrigger = testPage.getByTestId("config-option-trigger-effort");
-    await expect(effortTrigger).toBeVisible({
-      timeout: 10_000,
-    });
-    await effortTrigger.click();
-    await expect(testPage.getByTestId("config-option-section-effort")).toBeVisible({
-      timeout: 10_000,
-    });
-  });
-
   // @covers AC-TASKS-QUICK-CHAT-EXPIRATION-001.2
   test("resumes a restored session after backend restart", async ({
     testPage,
@@ -869,9 +918,8 @@ test.describe("Quick Chat", () => {
     // the ACP catalog. Wait for the durable session metadata before reloading
     // the shell, so the reload hydrates the same state that the backend owns.
     const readPersistedModelCatalog = async () => {
-      const { sessions } = await apiClient.listTaskSessions(started.task_id);
-      const rawState = sessions.find((session) => session.id === started.session_id)?.metadata
-        ?.acp_model_state;
+      const { session } = await apiClient.getTaskSession(started.session_id);
+      const rawState = session.metadata?.acp_model_state;
       if (!rawState || typeof rawState !== "object") {
         return { currentModelId: "", configOptionIds: [] as string[] };
       }
@@ -1014,6 +1062,7 @@ test.describe("Quick Chat", () => {
     await startQuickChatFromSetup(dialog, testPage);
     const first = (await (await firstStart).json()) as { session_id: string; task_id: string };
     const firstReference = `conversation:${first.session_id}`;
+    await waitForSessionSettledBaseline(apiClient, first.task_id, first.session_id);
 
     // The deterministic script calls the real title MCP endpoint through the
     // mock agent, then the task.updated event relabels the open tab.

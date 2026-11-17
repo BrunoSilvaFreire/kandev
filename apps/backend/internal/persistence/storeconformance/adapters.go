@@ -12,9 +12,9 @@ import (
 	"github.com/kandev/kandev/internal/auth/hostnames"
 	authstore "github.com/kandev/kandev/internal/auth/store"
 	"github.com/kandev/kandev/internal/automation"
-	"github.com/kandev/kandev/internal/azuredevops"
 	"github.com/kandev/kandev/internal/canvas"
 	"github.com/kandev/kandev/internal/common/logger"
+	"github.com/kandev/kandev/internal/coordinator"
 	"github.com/kandev/kandev/internal/db"
 	"github.com/kandev/kandev/internal/delivery"
 	editorstore "github.com/kandev/kandev/internal/editors/store"
@@ -120,10 +120,10 @@ var schemaInitializers = map[string]testconformance.Scenario{
 	"jira":                  jiraSchema,
 	"linear":                linearSchema,
 	"sentry":                sentrySchema,
-	"azure-devops":          azureDevOpsSchema,
 	"workflow-sync":         workflowSyncSchema,
 	"office-config-sync":    officeConfigSyncSchema,
 	"automation":            automationSchema,
+	"coordinator":           coordinatorSchema,
 }
 
 func schemaInitializerFor(descriptor requiredstores.Descriptor) testconformance.Scenario {
@@ -454,16 +454,6 @@ func sentrySchema(s testconformance.ScenarioContext) error {
 	return nil
 }
 
-func azureDevOpsSchema(s testconformance.ScenarioContext) error {
-	if err := providerDependencies(s); err != nil {
-		return err
-	}
-	if _, err := azuredevops.NewStore(s.DB, s.DB); err != nil {
-		return fmt.Errorf("azure devops schema: %w", err)
-	}
-	return nil
-}
-
 func workflowSyncSchema(s testconformance.ScenarioContext) error {
 	if err := workflowSchema(s); err != nil {
 		return err
@@ -487,6 +477,19 @@ func automationSchema(s testconformance.ScenarioContext) error {
 	}
 	if _, err := automation.NewStore(s.DB, s.DB); err != nil {
 		return fmt.Errorf("automation schema: %w", err)
+	}
+	return nil
+}
+
+func coordinatorSchema(s testconformance.ScenarioContext) error {
+	if err := taskSchema(s); err != nil {
+		return err
+	}
+	if err := agentSettingsSchema(s); err != nil {
+		return err
+	}
+	if _, err := coordinator.NewStore(s.DB, s.DB); err != nil {
+		return fmt.Errorf("coordinator schema: %w", err)
 	}
 	return nil
 }

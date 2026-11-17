@@ -2,6 +2,8 @@ package lifecycle
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -9,7 +11,6 @@ import (
 	"go.uber.org/zap"
 
 	agentctl "github.com/kandev/kandev/internal/agent/runtime/agentctl"
-	"github.com/kandev/kandev/internal/agentctl/acpcompat"
 	"github.com/kandev/kandev/internal/agentctl/tracing"
 	"github.com/kandev/kandev/internal/agentctl/types/streams"
 	"github.com/kandev/kandev/internal/events"
@@ -17,9 +18,10 @@ import (
 )
 
 const (
-	toolStatusComplete = "complete"
-	toolStatusFailed   = "failed"
-	toolStatusError    = "error"
+	toolStatusComplete  = "complete"
+	toolStatusFailed    = "failed"
+	toolStatusError     = "error"
+	agentEventReasoning = "reasoning"
 )
 
 // handleMessageChunkEvent handles a "message_chunk" agent event, accumulating and flushing on newlines.
@@ -38,16 +40,28 @@ func (m *Manager) handleMessageChunkEvent(execution *AgentExecution, event agent
 	if event.Role == "user" || event.Text == "" {
 		return
 	}
+	m.publishStreamEvidence(execution, event)
 	m.appendAssistantHistoryChunk(execution, event.Text)
-	if event.ProtocolMessageID != "" {
-		m.flushPendingLegacyMessage(execution, execution.promptGenerationSnapshot(), event.AttemptID)
-		m.publishProtocolMessage(execution, event.ProtocolMessageID, event.Text, event.ProviderDiagnosticCandidate, execution.promptGenerationSnapshot(), event.AttemptID)
+	if event.CanonicalProjection {
+		trackCanonicalResponseAttemptMessage(execution, event.CanonicalMessageID, event.CanonicalMessageAppend)
+		m.publishCanonicalStreamingContent(
+			execution,
+			"message_streaming",
+			event.CanonicalMessageID,
+			event.Text,
+			event.CanonicalMessageAppend,
+			false,
+			decodeCanonicalConversationReceipt(event.CanonicalConversationReceipt),
+		)
 		return
 	}
-	m.flushMessageBufferOnDiagnosticChange(execution, event.ProviderDiagnosticCandidate, execution.promptGenerationSnapshot(), event.AttemptID)
+	if event.ProtocolMessageID != "" {
+		m.flushPendingLegacyMessage(execution, execution.promptGenerationSnapshot(), event.AttemptID)
+		m.publishProtocolMessage(execution, event.ProtocolMessageID, event.Text, execution.promptGenerationSnapshot(), event.AttemptID)
+		return
+	}
 
 	execution.messageMu.Lock()
-	execution.messageBufferDiagnostic = event.ProviderDiagnosticCandidate
 	execution.messageBuffer.WriteString(event.Text)
 	bufferLenAfterWrite := execution.messageBuffer.Len()
 	m.logger.Debug("message_chunk written to buffer",
@@ -66,38 +80,27 @@ func (m *Manager) handleMessageChunkEvent(execution *AgentExecution, event agent
 	remainder := bufContent[lastNewline+1:]
 	execution.messageBuffer.Reset()
 	execution.messageBuffer.WriteString(remainder)
-	diagnostic := execution.messageBufferDiagnostic
 	execution.messageMu.Unlock()
 
 	if strings.TrimSpace(toFlush) != "" {
-		m.publishStreamingMessage(execution, toFlush, diagnostic, execution.promptGenerationSnapshot(), event.AttemptID)
+		m.publishStreamingMessage(execution, toFlush, execution.promptGenerationSnapshot(), event.AttemptID)
 	}
 }
 
-// flushMessageBufferOnDiagnosticChange publishes any buffered ID-less
-// message content ahead of a chunk whose ProviderDiagnosticCandidate marker
-// differs from what is already buffered. Without this, a diagnostic chunk
-// concatenated with adjacent ordinary text (or vice versa) would publish one
-// merged segment carrying only one of the two markers.
-func (m *Manager) flushMessageBufferOnDiagnosticChange(execution *AgentExecution, diagnostic bool, promptGeneration uint64, attemptID string) {
-	execution.messageMu.Lock()
-	if execution.messageBuffer.Len() == 0 || execution.messageBufferDiagnostic == diagnostic {
-		execution.messageMu.Unlock()
-		return
+// publishStreamEvidence keeps source diagnostic observations separate from
+// the already-persisted transcript notification.
+func (m *Manager) publishStreamEvidence(execution *AgentExecution, event agentctl.AgentEvent) {
+	if event.PromptGeneration == 0 {
+		event.PromptGeneration = execution.promptGenerationSnapshot()
 	}
-	pending := execution.messageBuffer.String()
-	pendingDiagnostic := execution.messageBufferDiagnostic
-	execution.messageBuffer.Reset()
-	execution.messageBufferDiagnostic = false
-	execution.currentMessageID = ""
-	execution.messageMu.Unlock()
-
-	if strings.TrimSpace(pending) != "" {
-		m.publishStreamingMessage(execution, pending, pendingDiagnostic, promptGeneration, attemptID)
-		execution.messageMu.Lock()
-		execution.currentMessageID = ""
-		execution.messageMu.Unlock()
+	if event.Type == agentEventReasoning {
+		event.Text = event.ReasoningText
 	}
+	event.CanonicalProjection = false
+	event.CanonicalConversationReceipt = nil
+	event.CanonicalMessageID = ""
+	event.CanonicalMessageAppend = false
+	m.eventPublisher.PublishAgentStreamEvent(execution, event)
 }
 
 // handleReasoningEvent handles a "reasoning" agent event, accumulating and
@@ -106,6 +109,20 @@ func (m *Manager) flushMessageBufferOnDiagnosticChange(execution *AgentExecution
 // one value across the call.
 func (m *Manager) handleReasoningEvent(execution *AgentExecution, event agentctl.AgentEvent) {
 	if event.ReasoningText == "" {
+		return
+	}
+	m.publishStreamEvidence(execution, event)
+	if event.CanonicalProjection {
+		trackCanonicalResponseAttemptMessage(execution, event.CanonicalMessageID, event.CanonicalMessageAppend)
+		m.publishCanonicalStreamingContent(
+			execution,
+			thinkingStreamingEventType,
+			event.CanonicalMessageID,
+			event.ReasoningText,
+			event.CanonicalMessageAppend,
+			false,
+			decodeCanonicalConversationReceipt(event.CanonicalConversationReceipt),
+		)
 		return
 	}
 	if event.ProtocolMessageID != "" {
@@ -180,7 +197,7 @@ func (m *Manager) handleCompleteEventMarkState(
 		// shows no red error banner. MarkCompleted applies the same guard, but
 		// routing here keeps the misleading "marking as failed" WARN out of logs.
 		if m.IsShuttingDown() {
-			_ = m.markStoppedDuringShutdown(execution, 1, errorMsg, event.TurnID)
+			_ = m.markStoppedDuringShutdownForEvent(execution, 1, errorMsg, event)
 			return
 		}
 		m.logger.Warn("error completion received, marking execution as failed",
@@ -192,7 +209,9 @@ func (m *Manager) handleCompleteEventMarkState(
 			zap.Any("event_data", event.Data),
 			zap.String("agent_command", execution.AgentCommand),
 			zap.String("acp_session_id", execution.ACPSessionID))
-		if err := m.markCompletedWithTurnIDAndAttempt(execution.ID, 1, errorMsg, event.TurnID, failureEvidence, event.AttemptID); err != nil {
+		if err := m.markCompletedWithTurnIDAndAttempt(
+			execution.ID, 1, errorMsg, event.TurnID, failureEvidence, event.AttemptID, event,
+		); err != nil {
 			m.logger.Error("failed to mark execution as failed after error completion",
 				zap.String("execution_id", execution.ID),
 				zap.Error(err))
@@ -225,7 +244,7 @@ func (m *Manager) handleCompleteEventMarkState(
 		m.eventPublisher.PublishAgentEvent(context.Background(), events.AgentRunning, execution)
 	}
 	if err := m.markReadyEventForExecution(
-		context.Background(), execution, events.AgentReady, false, event.AttemptID,
+		context.Background(), execution, events.AgentReady, false, event.AttemptID, event,
 	); err != nil {
 		m.logger.Error("failed to mark execution as ready after complete",
 			zap.String("execution_id", execution.ID),
@@ -270,13 +289,20 @@ func (m *Manager) claimPromptCompletion(
 	isError bool,
 ) (promptCompletionClaim, bool) {
 	claim := promptCompletionClaim{}
-	if event.PromptGeneration == 0 {
+	if event.PromptGeneration == 0 && event.DeliverySubmissionID == "" {
 		if execution.dispatchedPromptPending.Load() {
 			m.logger.Debug("ignoring unnumbered completion while a dispatched prompt is pending",
 				zap.String("execution_id", execution.ID))
 			return claim, false
 		}
 		return claim, true
+	}
+	if deliverySubmissionIdentityMismatch(execution, event.DeliverySubmissionID) {
+		m.logger.Debug("ignoring completion for superseded prompt submission",
+			zap.String("execution_id", execution.ID),
+			zap.String("event_submission_id", event.DeliverySubmissionID),
+			zap.String("current_submission_id", currentDeliverySubmissionID(execution)))
+		return claim, false
 	}
 
 	execution.promptLifecycleMu.Lock()
@@ -286,8 +312,20 @@ func (m *Manager) claimPromptCompletion(
 		if current != execution {
 			return
 		}
+		if event.PromptGeneration == 0 && event.DeliverySubmissionID != "" {
+			if current.deliverySubmissionIDSnapshot() != event.DeliverySubmissionID {
+				return
+			}
+			event.PromptGeneration = current.promptGeneration
+		}
 		if current.recoveredPromptGenerationPending.CompareAndSwap(true, false) {
 			current.promptGeneration = event.PromptGeneration
+			if event.TurnID != "" {
+				if current.promptTurnIDs == nil {
+					current.promptTurnIDs = make(map[uint64]string)
+				}
+				current.promptTurnIDs[event.PromptGeneration] = event.TurnID
+			}
 		}
 		if current.promptGeneration != event.PromptGeneration {
 			return
@@ -311,8 +349,17 @@ func (m *Manager) claimPromptCompletion(
 		current.Status = v1.AgentStatusReady
 		claim.readyPayload = newAgentEventPayloadWithTurnID(current, event.TurnID)
 		claim.readyPayload.AttemptID = event.AttemptID
+		copyDeliveryTerminalIdentity(&claim.readyPayload, event, current)
+		// The Office cause belongs to the launch's first turn. Preserve it on
+		// that completion event, then clear it so later user turns on this
+		// session cannot inherit stale run causation.
+		current.CausingRunID = ""
+		current.deleteMetadataValues(MetadataKeyCausingRunID)
 	})
 	if err == nil && claimed {
+		if m.turnChangeCaptureHandler != nil && eligibleTurnChangeExecution(execution) && event.TurnID != "" {
+			beginTurnChangeCaptureLocked(execution, event.PromptGeneration)
+		}
 		return claim, true
 	}
 
@@ -349,6 +396,7 @@ func (m *Manager) finishPromptCompletion(
 	if claim.locked && event.PromptGeneration != 0 && isError {
 		setProviderError(execution, event.ProviderError)
 		if payload, retained := m.retainPromptFailureRuntime(execution, event, failureEvidence); retained {
+			finishTurnChangeCaptureLocked(execution, event.PromptGeneration)
 			// Keep the prompt generation fenced through durable owner settlement,
 			// but do not hold the lifecycle lock across publication: explicit
 			// cancellation reads this generation while it owns the session guard.
@@ -395,6 +443,7 @@ func (m *Manager) finishPromptCompletion(
 			}
 			return
 		}
+		m.finishTurnChangeCapture(execution, event, isError, toolStatusError)
 		publication, err := m.preparePromptErrorCompletion(execution, event, failureEvidence)
 		if err != nil {
 			m.logger.Error("failed to mark execution as failed after error completion",
@@ -414,6 +463,7 @@ func (m *Manager) finishPromptCompletion(
 		return
 	}
 
+	m.startTurnChangeCapture(execution, event, isError, completeEventStopReason(event))
 	handleCompleteEventSignalLeased(execution, event, isError)
 	if claim.locked && event.PromptGeneration != 0 {
 		// Finalization and signal delivery are complete, so a later prompt can
@@ -437,10 +487,23 @@ func (m *Manager) finishPromptCompletion(
 		m.eventPublisher.publishAgentEventPayload(context.Background(), events.AgentRunning, claim.runningPayload)
 	}
 	m.eventPublisher.publishAgentEventPayload(context.Background(), events.AgentReady, claim.readyPayload)
+	// A session MCP selection may have arrived while this turn was active. The
+	// completion path transitions to Ready directly instead of going through
+	// MarkReady, so explicitly retry any deferred idle-session reconfiguration.
+	m.RequestSessionMCPReconfiguration(context.Background(), claim.execution.SessionID)
+}
+
+func completeEventStopReason(event *agentctl.AgentEvent) string {
+	if event == nil {
+		return "end_turn"
+	}
+	_, reason := completeEventResult(event)
+	return reason
 }
 
 const claudeACPAgentID = "claude-acp"
 const codexACPAgentID = "codex-acp"
+const openCodeACPAgentID = "opencode-acp"
 
 func (m *Manager) retainPromptFailureRuntime(
 	execution *AgentExecution,
@@ -463,6 +526,7 @@ func (m *Manager) retainPromptFailureRuntime(
 		current.ErrorMessage = ""
 		current.promptSettlementGeneration = event.PromptGeneration
 		payload = newAgentEventPayloadWithTurnIDAndEvidence(current, event.TurnID, failureEvidence)
+		copyDeliveryTerminalIdentity(&payload, event, current)
 		payload.ErrorMessage = extractErrorMessage(event)
 		payload.PromptFailureDisposition = event.PromptFailureDisposition
 		if event.AttemptID != "" {
@@ -494,8 +558,7 @@ func retainedPromptFailureExecutionEligible(execution *AgentExecution) bool {
 	return execution.isSessionInitialized() && client.HasAgentStream() &&
 		execution.TaskScope == TaskLaunchScopeTask &&
 		!execution.IsPassthrough && execution.TaskID != "" && execution.SessionID != "" &&
-		execution.AgentProfileID != "" && retainedTurnTaskOwnerMatches(execution) &&
-		isRetainableACPAgent(execution.AgentID)
+		execution.AgentProfileID != "" && retainedTurnTaskOwnerMatches(execution)
 }
 
 func retainedPromptFailureExecutionMatches(
@@ -524,15 +587,6 @@ func retainedTurnTaskOwnerMatches(execution *AgentExecution) bool {
 	}
 	return (execution.Owner.TaskID == "" || execution.Owner.TaskID == execution.TaskID) &&
 		(execution.Owner.SessionID == "" || execution.Owner.SessionID == execution.SessionID)
-}
-
-func isRetainableACPAgent(agentID string) bool {
-	switch agentID {
-	case claudeACPAgentID, codexACPAgentID, acpcompat.CursorAgentID, "mock-agent":
-		return true
-	default:
-		return false
-	}
 }
 
 func setProviderError(execution *AgentExecution, providerError *streams.ProviderError) {
@@ -565,7 +619,7 @@ func (m *Manager) handleCompleteEventLeased(execution *AgentExecution, event *ag
 	if event.TurnID == "" {
 		// Snapshot before publishing AgentReady. A queued successor may bind a
 		// new turn while the complete stream frame is still crossing the bus.
-		event.TurnID = execution.promptTurnIDSnapshot()
+		event.TurnID = execution.promptTurnIDForEvent(*event)
 	}
 	isError, stopReason := completeEventResult(event)
 	if isError && isUninitializedStartupFailure(execution, event) {
@@ -580,6 +634,10 @@ func (m *Manager) handleCompleteEventLeased(execution *AgentExecution, event *ag
 	if !claimed {
 		return false
 	}
+	if event.DeliverySubmissionID != "" {
+		execution.clearDeliverySubmissionID(event.DeliverySubmissionID)
+		clearInitialDeliverySubmissionID(execution, event.DeliverySubmissionID)
+	}
 	var failureEvidence *PromptAttemptEvidence
 	if isError {
 		evidence := execution.promptAttemptEvidenceSnapshot()
@@ -587,11 +645,20 @@ func (m *Manager) handleCompleteEventLeased(execution *AgentExecution, event *ag
 			snapshot := *event.ContinuationSafety
 			evidence.ContinuationSafety = &snapshot
 		}
+		if event.PromptGeneration != 0 && event.CapacityContinuation != nil &&
+			event.CapacityContinuation.PromptGeneration == event.PromptGeneration {
+			snapshot := *event.CapacityContinuation
+			evidence.CapacityContinuation = &snapshot
+		}
 		failureEvidence = &evidence
 	}
 	m.finishExecutionWorkspaceActivity(execution, "turn_complete")
 
-	execution.markAgentActivity()
+	if event.Recovered {
+		execution.markRecoveredAgentActivity(event.RecoveredActivityAt)
+	} else {
+		execution.markAgentActivity()
+	}
 
 	// Check buffer content BEFORE any processing
 	execution.messageMu.Lock()
@@ -759,7 +826,7 @@ func (m *Manager) handleAvailableCommandsEvent(execution *AgentExecution, event 
 // dedicated empty-turn fallback in handleCompleteEventMarkState.
 var turnContentEventTypes = map[string]struct{}{
 	"message_chunk":      {},
-	"reasoning":          {},
+	agentEventReasoning:  {},
 	"tool_call":          {},
 	"tool_update":        {},
 	"plan":               {},
@@ -779,6 +846,17 @@ func isTerminalToolUpdate(event agentctl.AgentEvent) bool {
 	}
 }
 
+// isStatuslessToolUpdate reports a tool_update whose ACP wire status was
+// missing. The adapter synthesizes in_progress for an update with a title,
+// input, content, or recognized shell output, so real progress still reaches
+// the finalizer. The lifecycle boundary must use the same evidence as the
+// finalizer, which ignores ToolStatusMissing updates: an empty or missing
+// status may not start a turn the finalizer will never close.
+func isStatuslessToolUpdate(event agentctl.AgentEvent) bool {
+	return event.Type == "tool_update" &&
+		(event.ToolStatus == "" || event.ToolStatusMissing)
+}
+
 // recordActivity updates the last-activity timestamp and, on the very first
 // event from an execution, publishes AgentRunning to transition STARTING → RUNNING.
 //
@@ -793,13 +871,39 @@ func isTerminalToolUpdate(event agentctl.AgentEvent) bool {
 //
 // The flip is gated on `turnContentEventTypes` so post-boot metadata events
 // (available_commands_update arriving 50ms after MarkBootReady, etc.) don't
-// accidentally re-arm a freshly-booted no-prompt session as Running.
+// accidentally re-arm a freshly-booted no-prompt session as Running. A
+// tool_update with no status carries metadata only and is treated like a
+// terminal update here: the finalizer ignores it, so it must not start a turn.
 func (m *Manager) recordActivity(execution *AgentExecution, event agentctl.AgentEvent) {
+	promptLifecycleLocked := false
+	unlockPromptLifecycle := func() {
+		if promptLifecycleLocked {
+			execution.promptLifecycleMu.Unlock()
+			promptLifecycleLocked = false
+		}
+	}
+	if event.PromptGeneration != 0 {
+		// A retained event can arrive after its prompt has completed. Keep it
+		// from reviving the execution or refreshing its activity timestamp.
+		execution.promptLifecycleMu.Lock()
+		promptLifecycleLocked = true
+		if execution.promptGeneration != event.PromptGeneration ||
+			execution.promptCompletionGeneration == event.PromptGeneration {
+			unlockPromptLifecycle()
+			return
+		}
+	}
+
 	_, isTurnContent := turnContentEventTypes[event.Type]
 	isProviderDiagnostic := event.Type == "message_chunk" && event.ProviderDiagnosticCandidate
 	if isTurnContent {
 		execution.lastActivityAtMu.Lock()
-		execution.lastActivityAt = time.Now()
+		if event.Recovered {
+			execution.setRecoveredActivityAtLocked(event.RecoveredActivityAt)
+		} else {
+			execution.lastActivityAt = time.Now()
+			execution.lastLiveActivityAt = execution.lastActivityAt
+		}
 		if isProviderDiagnostic {
 			execution.providerDiagnosticCandidate = true
 			if text := streams.SanitizeProviderMessage(event.Text); text != "" && execution.providerDiagnosticText == "" {
@@ -818,21 +922,30 @@ func (m *Manager) recordActivity(execution *AgentExecution, event agentctl.Agent
 	// during Initialize (before MarkBootReady), so firstActivityOnce fires
 	// while Status is still Running — this is defensive hardening.
 	if execution.Status != v1.AgentStatusReady {
+		publishRunning := false
 		execution.firstActivityOnce.Do(func() {
-			m.eventPublisher.PublishAgentEvent(context.Background(), events.AgentRunning, execution)
+			publishRunning = true
 		})
+		unlockPromptLifecycle()
+		if publishRunning {
+			m.eventPublisher.PublishAgentEvent(context.Background(), events.AgentRunning, execution)
+		}
 		return
 	}
 	if m.executionStore == nil {
+		unlockPromptLifecycle()
 		return
 	}
-	if isTerminalToolUpdate(event) {
+	if isTerminalToolUpdate(event) || isStatuslessToolUpdate(event) {
+		unlockPromptLifecycle()
 		return
 	}
 	if _, ok := turnContentEventTypes[event.Type]; !ok || isProviderDiagnostic {
+		unlockPromptLifecycle()
 		return
 	}
 	if err := m.UpdateStatus(execution.ID, v1.AgentStatusRunning); err != nil {
+		unlockPromptLifecycle()
 		m.logger.Warn("failed to persist wakeup-driven running status",
 			zap.String("execution_id", execution.ID),
 			zap.Error(err))
@@ -842,6 +955,7 @@ func (m *Manager) recordActivity(execution *AgentExecution, event agentctl.Agent
 		zap.String("execution_id", execution.ID),
 		zap.String("session_id", execution.SessionID),
 		zap.String("trigger_event_type", event.Type))
+	unlockPromptLifecycle()
 	m.eventPublisher.PublishAgentEvent(context.Background(), events.AgentRunning, execution)
 }
 
@@ -853,7 +967,7 @@ func (m *Manager) handleStreamDisconnect(
 	err error,
 	promptGeneration uint64,
 ) {
-	m.handleStreamDisconnectWithAttempt(execution, err, promptGeneration, "")
+	m.handleStreamDisconnectWithAttempt(execution, err, promptGeneration, "", nil)
 }
 
 func (m *Manager) handleStreamDisconnectWithAttempt(
@@ -861,7 +975,23 @@ func (m *Manager) handleStreamDisconnectWithAttempt(
 	err error,
 	promptGeneration uint64,
 	attemptID string,
+	startupGeneration *uint64,
 ) {
+	if !m.runtimeExecutionCurrent(execution) && !errors.Is(err, agentctl.ErrRuntimeLeaseRetired) {
+		m.logger.Debug("ignoring stream disconnect from a retired local runtime generation",
+			zap.String("execution_id", execution.ID), zap.String("session_id", execution.SessionID),
+			zap.Uint64("runtime_epoch", execution.runtimeEpoch))
+		return
+	}
+	ignoreRebindDisconnect := func() bool {
+		return startupGeneration != nil && execution.recordExpectedWorkspaceRebindDisconnect(*startupGeneration)
+	}
+	if ignoreRebindDisconnect() {
+		m.logger.Debug("ignoring expected workspace rebind stream disconnect",
+			zap.String("execution_id", execution.ID),
+			zap.Uint64("startup_generation", *startupGeneration))
+		return
+	}
 	disconnectFields := []zap.Field{
 		zap.String("execution_id", execution.ID),
 		zap.String("session_id", execution.SessionID),
@@ -877,28 +1007,60 @@ func (m *Manager) handleStreamDisconnectWithAttempt(
 	} else {
 		m.logger.Warn("agent updates stream disconnected", disconnectFields...)
 	}
+	if promptGeneration == 0 && currentDeliverySubmissionID(execution) != "" {
+		m.recordUncertainPromptFailure(execution, promptGeneration, currentDeliverySubmissionID(execution))
+		m.publishStreamDisconnectErrorWithAttempt(execution, errors.Join(ErrUncertainPromptDelivery, err), attemptID)
+		return
+	}
 
 	if promptGeneration != 0 {
 		execution.promptLifecycleMu.Lock()
-		defer execution.promptLifecycleMu.Unlock()
+		if ignoreRebindDisconnect() {
+			m.logger.Debug("ignoring expected workspace rebind stream disconnect",
+				zap.String("execution_id", execution.ID),
+				zap.Uint64("startup_generation", *startupGeneration))
+			execution.promptLifecycleMu.Unlock()
+			return
+		}
 
 		var claimed bool
-		var updated *AgentExecution
+		var cancelEscalation bool
+		uncertainSubmissionID := currentDeliverySubmissionID(execution)
+		uncertain := uncertainSubmissionID != "" || errors.Is(err, ErrUncertainPromptDelivery)
 		statusErr := m.executionStore.WithLock(execution.ID, func(current *AgentExecution) {
 			if current != execution || current.promptGeneration != promptGeneration {
 				return
 			}
-			current.Status = v1.AgentStatusFailed
-			updated = current
+			// A delayed transport close cannot replace a settled turn outcome.
+			// Unsettled durable submissions still require reconciliation.
+			if current.Status == v1.AgentStatusReady &&
+				current.promptCompletionGeneration == promptGeneration &&
+				current.promptSettlementGeneration == 0 && uncertainSubmissionID == "" {
+				return
+			}
+			if current.cancelEscalatedPromptGeneration.Load() == promptGeneration {
+				cancelEscalation = true
+				claimed = true
+				return
+			}
+			if current.Status == v1.AgentStatusFailed && current.FailureCode == durableDeliveryUncertainFailureCode {
+				return
+			}
+			if uncertain {
+				current.FailureCode = durableDeliveryUncertainFailureCode
+				current.FailureDetails = uncertainSubmissionID
+			}
 			claimed = true
 		})
 		if statusErr != nil {
+			execution.promptLifecycleMu.Unlock()
 			m.logger.Warn("failed to persist stream disconnect failed status",
 				zap.String("execution_id", execution.ID),
 				zap.Error(statusErr))
 			return
 		}
 		if !claimed {
+			execution.promptLifecycleMu.Unlock()
 			m.logger.Debug("ignoring stream disconnect for superseded prompt generation",
 				zap.String("execution_id", execution.ID),
 				zap.Uint64("disconnect_prompt_generation", promptGeneration))
@@ -907,17 +1069,48 @@ func (m *Manager) handleStreamDisconnectWithAttempt(
 
 		m.flushMessageBuffer(execution, promptGeneration, attemptID)
 		m.flushAssistantHistory(execution)
-		m.persistExecutorRunning(context.Background(), updated)
+		if cancelEscalation {
+			execution.promptLifecycleMu.Unlock()
+			m.logger.Debug("preserving execution after expected cancel disconnect",
+				zap.String("execution_id", execution.ID),
+				zap.Uint64("prompt_generation", promptGeneration))
+			return
+		}
+		if uncertain {
+			execution.promptLifecycleMu.Unlock()
+			m.publishStreamDisconnectErrorWithAttempt(execution, errors.Join(ErrUncertainPromptDelivery, err), attemptID)
+			return
+		}
+		var terminal *agentctl.AgentEvent
+		turnID := execution.promptTurnIDs[promptGeneration]
+		if turnID != "" && execution.promptCompletionGeneration != promptGeneration &&
+			m.turnChangeCaptureHandler != nil && eligibleTurnChangeExecution(execution) {
+			execution.promptCompletionGeneration = promptGeneration
+			beginTurnChangeCaptureLocked(execution, promptGeneration)
+			terminal = &agentctl.AgentEvent{PromptGeneration: promptGeneration, TurnID: turnID}
+		}
+		if terminal != nil {
+			m.finishTurnChangeCapture(execution, terminal, true, "stream_disconnected")
+		}
+		execution.promptLifecycleMu.Unlock()
+		if completionErr := m.markCompletedWithTurnIDAndAttempt(
+			execution.ID,
+			1,
+			err.Error(),
+			execution.promptTurnIDSnapshot(),
+			nil,
+			attemptID,
+		); completionErr != nil {
+			m.logger.Warn("failed to publish terminal stream disconnect outcome",
+				zap.String("execution_id", execution.ID), zap.Error(completionErr))
+		}
 		m.publishStreamDisconnectErrorWithAttempt(execution, err, attemptID)
 		return
 	}
-
 	// The stream callback may race with the caller starting another prompt
 	// after promptDoneCh is signaled. Drain the partial assistant transcript
 	// here as well as at prompt setup; the shared buffer lock makes either
 	// path the single owner and prevents a later reset from dropping it.
-	// This branch does not hold execution.promptLifecycleMu, so a fresh
-	// snapshot is safe.
 	m.flushMessageBuffer(execution, execution.promptGenerationSnapshot(), attemptID)
 	m.flushAssistantHistory(execution)
 
@@ -936,12 +1129,41 @@ func (m *Manager) handleStreamDisconnectWithStartupGeneration(
 	promptGeneration uint64,
 	startupGeneration uint64,
 ) {
+	if !m.runtimeExecutionCurrent(execution) && !errors.Is(err, agentctl.ErrRuntimeLeaseRetired) {
+		m.logger.Debug("ignoring stream disconnect from a retired local runtime generation",
+			zap.String("execution_id", execution.ID), zap.String("session_id", execution.SessionID),
+			zap.Uint64("runtime_epoch", execution.runtimeEpoch))
+		return
+	}
+	var retiredRecoveryIdentity DeliveryReconciliationIdentity
+	recordRetiredRecovery := false
 	accepted := execution.withStartupAttempt(startupGeneration, func(attemptID string) {
+		if execution.recordExpectedWorkspaceRebindDisconnect(startupGeneration) {
+			m.logger.Debug("ignoring expected workspace rebind stream disconnect",
+				zap.String("execution_id", execution.ID),
+				zap.Uint64("startup_generation", startupGeneration))
+			return
+		}
+		uncertainSubmissionID := currentDeliverySubmissionID(execution)
+		uncertain := uncertainSubmissionID != "" || errors.Is(err, ErrUncertainPromptDelivery)
+		if uncertain {
+			m.recordUncertainPromptFailure(execution, promptGeneration, uncertainSubmissionID)
+		}
+		signalError := "agent stream disconnected: " + err.Error()
+		if uncertain {
+			signalError = fmt.Sprintf(
+				"%s: %s; reconcile submission %q before retrying",
+				ErrUncertainPromptDelivery,
+				err,
+				uncertainSubmissionID,
+			)
+		}
 		if !execution.signalPromptCompletionForStartupGenerationLeased(
 			startupGeneration,
 			PromptCompletionSignal{
 				IsError:          true,
-				Error:            "agent stream disconnected: " + err.Error(),
+				Uncertain:        uncertain,
+				Error:            signalError,
 				PromptGeneration: promptGeneration,
 			},
 		) {
@@ -950,14 +1172,24 @@ func (m *Manager) handleStreamDisconnectWithStartupGeneration(
 		// A startup stream can disconnect before ACP session initialization. The
 		// startup caller owns that failure and may still perform the bounded npm
 		// recovery, so do not publish an intermediate failed state here.
-		if promptGeneration == 0 && !execution.isSessionInitialized() {
+		if promptGeneration == 0 && !execution.isSessionInitialized() &&
+			!errors.Is(err, agentctl.ErrRuntimeLeaseRetired) {
 			m.logger.Debug("ignoring startup stream disconnect before ACP initialization",
 				zap.String("execution_id", execution.ID),
 				zap.Uint64("startup_generation", startupGeneration),
 				zap.Error(err))
 			return
 		}
-		m.handleStreamDisconnectWithAttempt(execution, err, promptGeneration, attemptID)
+		if uncertain && promptGeneration > 0 && execution.DeliveryMode == DurableDeliveryV1 &&
+			errors.Is(err, agentctl.ErrRuntimeLeaseRetired) {
+			identity, identityErr := captureDeliveryReconciliationIdentity(execution)
+			if identityErr == nil && identity.SubmissionID == uncertainSubmissionID &&
+				identity.PromptGeneration == promptGeneration && identity.StartupGeneration == startupGeneration {
+				retiredRecoveryIdentity = identity
+				recordRetiredRecovery = true
+			}
+		}
+		m.handleStreamDisconnectWithAttempt(execution, err, promptGeneration, attemptID, &startupGeneration)
 	})
 	if !accepted {
 		m.logger.Debug("ignoring stale managed-runtime stream disconnect",
@@ -966,10 +1198,165 @@ func (m *Manager) handleStreamDisconnectWithStartupGeneration(
 			zap.Uint64("current_startup_generation", execution.startupAttemptSnapshot()))
 		return
 	}
+	if recordRetiredRecovery {
+		m.recordRetiredRuntimeDeliveryRecoveryForIdentity(execution, retiredRecoveryIdentity)
+	}
 }
 
-func (m *Manager) publishStreamDisconnectError(execution *AgentExecution, err error) {
-	m.publishStreamDisconnectErrorWithAttempt(execution, err, "")
+func (m *Manager) recordUncertainPromptFailure(
+	execution *AgentExecution,
+	promptGeneration uint64,
+	submissionID string,
+) {
+	matched := false
+	err := m.executionStore.WithLock(execution.ID, func(current *AgentExecution) {
+		if current != execution || (promptGeneration != 0 && current.promptGeneration != promptGeneration) {
+			return
+		}
+		if current.FailureCode != "" && current.FailureCode != durableDeliveryUncertainFailureCode &&
+			(current.FailureCode != durableDeliveryReconnectingFailureCode || current.FailureDetails != submissionID) {
+			return
+		}
+		current.FailureCode = durableDeliveryUncertainFailureCode
+		current.FailureDetails = submissionID
+		matched = true
+	})
+	if err != nil {
+		m.logger.Warn("failed to persist uncertain prompt outcome before completion signal",
+			zap.String("execution_id", execution.ID), zap.Error(err))
+		return
+	}
+	if !matched {
+		m.logger.Debug("ignoring uncertain prompt outcome for superseded prompt generation",
+			zap.String("execution_id", execution.ID),
+			zap.Uint64("prompt_generation", promptGeneration))
+	}
+}
+
+func (m *Manager) recordDeliveryReconciliationPhase(
+	execution *AgentExecution,
+	identity DeliveryReconciliationIdentity,
+	phase DeliveryReconciliationPhase,
+) {
+	m.recordDeliveryReconciliationPhaseWithRuntimeDisposition(execution, identity, phase, false)
+}
+
+func (m *Manager) recordDeliveryReconciliationPhaseWithRetiredRuntime(
+	execution *AgentExecution,
+	identity DeliveryReconciliationIdentity,
+	phase DeliveryReconciliationPhase,
+) {
+	if !m.isRetiredLocalExecution(execution) {
+		return
+	}
+	m.recordDeliveryReconciliationPhaseWithRuntimeDisposition(execution, identity, phase, true)
+}
+
+func (m *Manager) recordDeliveryReconciliationPhaseWithRuntimeDisposition(
+	execution *AgentExecution,
+	identity DeliveryReconciliationIdentity,
+	phase DeliveryReconciliationPhase,
+	allowRetiredRuntime bool,
+) {
+	if execution == nil || execution.ID != identity.ExecutionID || identity.SubmissionID == "" {
+		return
+	}
+	code := deliveryReconciliationFailureCode(phase)
+	if code == "" && phase != DeliveryReconciliationPhaseRecovered {
+		return
+	}
+	if !allowRetiredRuntime && !m.runtimeExecutionCurrent(execution) {
+		return
+	}
+	execution.startupCallbackMu.RLock()
+	execution.promptLifecycleMu.Lock()
+	submissionID := currentDeliverySubmissionID(execution)
+	matched := false
+	err := m.executionStore.WithLock(identity.ExecutionID, func(current *AgentExecution) {
+		matched = applyDeliveryReconciliationPhase(current, execution, identity, submissionID, phase, code)
+	})
+	execution.promptLifecycleMu.Unlock()
+	execution.startupCallbackMu.RUnlock()
+	if err != nil || !matched {
+		m.logger.Debug("delivery reconciliation phase no longer matches the current execution",
+			zap.String("execution_id", identity.ExecutionID),
+			zap.String("session_id", identity.SessionID),
+			zap.String("submission_id", identity.SubmissionID),
+			zap.String("phase", string(phase)),
+			zap.Error(err))
+		return
+	}
+	m.eventPublisher.PublishAgentctlDeliveryRecovery(context.Background(), execution, identity, phase)
+}
+
+func applyDeliveryReconciliationPhase(
+	current, expected *AgentExecution,
+	identity DeliveryReconciliationIdentity,
+	submissionID string,
+	phase DeliveryReconciliationPhase,
+	code string,
+) bool {
+	if !matchesDeliveryReconciliationExecution(current, expected, identity, submissionID) {
+		return false
+	}
+	if phase == DeliveryReconciliationPhaseRecovered {
+		if current.FailureDetails != "" && current.FailureDetails != identity.SubmissionID {
+			return false
+		}
+		if current.FailureCode != "" && current.FailureCode != durableDeliveryReconnectingFailureCode &&
+			current.FailureCode != durableDeliveryUncertainFailureCode {
+			return false
+		}
+		current.FailureCode = ""
+		current.FailureDetails = ""
+		return true
+	}
+	if !canUpdateDeliveryReconciliationFailure(current, code, identity.SubmissionID) {
+		return false
+	}
+	current.FailureCode = code
+	current.FailureDetails = identity.SubmissionID
+	return true
+}
+
+func deliveryReconciliationFailureCode(phase DeliveryReconciliationPhase) string {
+	switch phase {
+	case DeliveryReconciliationPhaseReconnecting:
+		return durableDeliveryReconnectingFailureCode
+	case DeliveryReconciliationPhaseUncertain:
+		return durableDeliveryUncertainFailureCode
+	default:
+		return ""
+	}
+}
+
+func matchesDeliveryReconciliationExecution(
+	current, expected *AgentExecution,
+	identity DeliveryReconciliationIdentity,
+	submissionID string,
+) bool {
+	return current == expected && current.SessionID == identity.SessionID && current.Owner == identity.Owner &&
+		current.DeliveryIncarnationID == identity.IncarnationID &&
+		current.DeliveryHarnessGeneration == identity.HarnessGeneration && current.DeliveryStreamID == identity.StreamID &&
+		submissionID == identity.SubmissionID && current.runtimeEpoch == identity.RuntimeEpoch &&
+		current.startupAttemptGeneration == identity.StartupGeneration && current.promptGeneration == identity.PromptGeneration
+}
+
+func canUpdateDeliveryReconciliationFailure(
+	current *AgentExecution,
+	code, submissionID string,
+) bool {
+	if current.FailureCode == "" {
+		return true
+	}
+	switch current.FailureCode {
+	case durableDeliveryReconnectingFailureCode:
+		return current.FailureDetails == submissionID
+	case durableDeliveryUncertainFailureCode:
+		return code == durableDeliveryUncertainFailureCode && current.FailureDetails == submissionID
+	default:
+		return false
+	}
 }
 
 func (m *Manager) publishStreamDisconnectErrorWithAttempt(
@@ -977,9 +1364,17 @@ func (m *Manager) publishStreamDisconnectErrorWithAttempt(
 	err error,
 	attemptID string,
 ) {
+	message := "agent stream disconnected: " + err.Error()
+	if submissionID := currentDeliverySubmissionID(execution); submissionID != "" || errors.Is(err, ErrUncertainPromptDelivery) {
+		message = fmt.Sprintf(
+			"%s: agent stream disconnected; reconcile submission %q before retrying",
+			ErrUncertainPromptDelivery,
+			submissionID,
+		)
+	}
 	m.eventPublisher.PublishAgentctlEvent(
 		WithResumeAttemptID(context.Background(), attemptID), events.AgentctlError, execution,
-		"agent stream disconnected: "+err.Error(),
+		message,
 	)
 }
 
@@ -1094,6 +1489,12 @@ func (m *Manager) handleAgentEventAtContextResetBoundaryInternal(
 	attemptID string,
 	idleSuspensionReplay bool,
 ) {
+	if !m.runtimeExecutionCurrent(execution) {
+		m.logger.Debug("ignoring agent event from a retired local runtime generation",
+			zap.String("execution_id", execution.ID), zap.String("session_id", execution.SessionID),
+			zap.String("event_type", event.Type), zap.Uint64("runtime_epoch", execution.runtimeEpoch))
+		return
+	}
 	event.AttemptID = attemptID
 	if !idleSuspensionReplay && execution.bufferIdleSuspensionEvent(idleSuspensionEvent{
 		event: event, enforceResetBoundary: enforceResetBoundary, attemptID: attemptID,
@@ -1166,6 +1567,7 @@ func (m *Manager) handleMCPAttachmentEvent(
 		attempt.SessionID = execution.SessionID
 		attempt.ExecutionID = execution.ID
 		attempt.AgentID = execution.AgentID
+		attempt.BuiltinPackages = execution.builtinMCPManifestSnapshot()
 		event.MCPAttachmentAttempt = &attempt
 	}
 	// Attachment diagnostics must not count as model activity or alter turn
@@ -1179,7 +1581,7 @@ func (m *Manager) handleAgentEventWithoutPublication(execution *AgentExecution, 
 	case "message_chunk":
 		m.handleMessageChunkEvent(execution, *event)
 		return true
-	case "reasoning":
+	case agentEventReasoning:
 		m.handleReasoningEvent(execution, *event)
 		return true
 	case streams.EventTypeResponseAttemptReset:
@@ -1209,12 +1611,17 @@ func (m *Manager) handleAgentEventWithoutPublication(execution *AgentExecution, 
 
 func (m *Manager) handleAgentEventState(execution *AgentExecution, event agentctl.AgentEvent) agentctl.AgentEvent {
 	switch event.Type {
+	case streams.EventTypePromptSuggestion:
+		// Bound only to its originating prompt; an unknown origin gets no turn.
+		if event.TurnID == "" {
+			event.TurnID = execution.promptTurnIDForGeneration(event.PromptGeneration)
+		}
 	case streams.EventTypeUsageObservation:
 		if event.TurnID == "" {
 			if event.PromptGeneration != 0 {
 				event.TurnID = execution.promptTurnIDForGeneration(event.PromptGeneration)
 			} else {
-				event.TurnID = execution.promptTurnIDSnapshot()
+				event.TurnID = execution.promptTurnIDForEvent(event)
 			}
 		}
 	case "tool_call":
@@ -1294,6 +1701,9 @@ func (m *Manager) handleAgentEventWithStartupGeneration(
 	startupGeneration uint64,
 ) {
 	accepted := execution.withStartupAttempt(startupGeneration, func(attemptID string) {
+		if agentEventBelongsToRetiredProcess(execution, event) {
+			return
+		}
 		event.AttemptID = attemptID
 		event.SessionSettingsSourceGeneration = startupGeneration
 		if !execution.isSessionInitialized() && event.PromptGeneration == 0 && event.Type == toolStatusComplete {
@@ -1330,41 +1740,68 @@ func (m *Manager) handleGitStatusUpdate(execution *AgentExecution, update *agent
 			zap.String("execution_id", execution.ID))
 		return
 	}
+	if !m.runtimeExecutionCurrent(execution) {
+		return
+	}
 	// Publish git status update to event bus for WebSocket streaming and persistence
 	m.eventPublisher.PublishGitStatus(execution, update)
 }
 
 // handleGitCommitCreated processes git commit events from the workspace tracker
 func (m *Manager) handleGitCommitCreated(execution *AgentExecution, commit *agentctl.GitCommitNotification) {
+	if !m.runtimeExecutionCurrent(execution) {
+		return
+	}
 	// Publish commit event to event bus for WebSocket streaming and orchestrator handling
 	m.eventPublisher.PublishGitCommit(execution, commit)
 }
 
 // handleGitResetDetected processes git reset events from the workspace tracker
 func (m *Manager) handleGitResetDetected(execution *AgentExecution, reset *agentctl.GitResetNotification) {
+	if !m.runtimeExecutionCurrent(execution) {
+		return
+	}
 	// Publish reset event to event bus for orchestrator handling (commit sync)
 	m.eventPublisher.PublishGitReset(execution, reset)
 }
 
 // handleBranchSwitch processes branch switch events from the workspace tracker
 func (m *Manager) handleBranchSwitch(execution *AgentExecution, branchSwitch *agentctl.GitBranchSwitchNotification) {
+	if !m.runtimeExecutionCurrent(execution) {
+		return
+	}
 	// Publish branch switch event to event bus for orchestrator handling (base commit update)
 	m.eventPublisher.PublishBranchSwitch(execution, branchSwitch)
 }
 
 // handleFileChangeNotification processes file change notifications from the workspace tracker
 func (m *Manager) handleFileChangeNotification(execution *AgentExecution, notification *agentctl.FileChangeNotification) {
+	if !m.runtimeExecutionCurrent(execution) {
+		return
+	}
 	m.eventPublisher.PublishFileChange(execution, notification)
+}
+
+// handleWorktreeInventory publishes a linked-worktree snapshot from a live,
+// current execution. Detection never starts, resumes, or prompts an agent.
+func (m *Manager) handleWorktreeInventory(execution *AgentExecution, inventory *agentctl.WorktreeInventory) {
+	if execution == nil || inventory == nil || !m.runtimeExecutionCurrent(execution) {
+		return
+	}
+	m.eventPublisher.PublishWorktreeInventory(execution, inventory)
 }
 
 // handleShellOutput processes shell output from the workspace stream
 func (m *Manager) handleShellOutput(execution *AgentExecution, data string) {
+	if !m.runtimeExecutionCurrent(execution) {
+		return
+	}
 	m.eventPublisher.PublishShellOutput(execution, data)
 }
 
 // handleProcessOutput processes script process output from the workspace stream
 func (m *Manager) handleProcessOutput(execution *AgentExecution, output *agentctl.ProcessOutput) {
-	if output == nil {
+	if output == nil || !m.runtimeExecutionCurrent(execution) {
 		return
 	}
 	m.logger.Debug("lifecycle received process output",
@@ -1379,7 +1816,7 @@ func (m *Manager) handleProcessOutput(execution *AgentExecution, output *agentct
 
 // handleProcessStatus processes script process status updates from the workspace stream
 func (m *Manager) handleProcessStatus(execution *AgentExecution, status *agentctl.ProcessStatusUpdate) {
-	if status == nil {
+	if status == nil || !m.runtimeExecutionCurrent(execution) {
 		return
 	}
 	m.logger.Debug("lifecycle received process status",
@@ -1393,5 +1830,8 @@ func (m *Manager) handleProcessStatus(execution *AgentExecution, status *agentct
 
 // handleShellExit processes shell exit events from the workspace stream
 func (m *Manager) handleShellExit(execution *AgentExecution, code int) {
+	if !m.runtimeExecutionCurrent(execution) {
+		return
+	}
 	m.eventPublisher.PublishShellExit(execution, code)
 }

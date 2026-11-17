@@ -6,7 +6,7 @@
  * registers a nav item, a top-level route, a `task-sidebar` slot component,
  * a `main-top-bar` slot component, a `task.created` WS handler, and the
  * `open-demo` keybinding (declared in manifest.yaml's `ui.keybindings`,
- * default `mod+shift+j`) which opens a `host.openModal(...)` demo modal
+ * default `mod+alt+shift+j`) which opens a `host.openModal(...)` demo modal
  * containing a `host.ui` Tooltip. Uses only host.React/host.jsx/host.ui.
  *
  * The plugin page also renders a `host.theme` readout kept current purely
@@ -22,8 +22,8 @@
  * (get on mount, debounced set, subscribe to pick up a write from another
  * tab/surface), task-card indicator/tag components, generic task-row metadata,
  * and task-menu actions under the "edit" and "primary" groups. It registers a
- * task-list facet (registerTaskListFacet) whose values a spec drives through
- * `window.__e2eFacetValues`, so /tasks facet sort and grouping can be exercised
+ * task-list facet (registerTaskListFacet) whose values come from a workspace
+ * user-state document, so /tasks facet sort and grouping can be exercised
  * against real plugin registrations. It also
  * registers one composer action on all three composer slots
  * (chat-input-actions, task-create-input-actions, new-session-input-actions),
@@ -38,12 +38,18 @@
 (function () {
   var moduleCount = 0;
   var listeners = new Set();
-  // Task-list facet plumbing. Values come from `window.__e2eFacetValues`
-  // (taskId -> [{value,label,color}]) so a spec can drive multi-value
-  // membership, colors, and the untagged fallback against task ids the
-  // fixture cannot know ahead of time. `window.__e2eFacetNotify()` fires
-  // the subscription so the reactive re-read path is exercised for real.
+  // Synchronous facet reads use a per-workspace cache, hydrated and refreshed
+  // through host.storage. The browser hook is only for getValues failure tests.
+  // The cache itself lives inside initialize(): the host revokes this plugin's
+  // storage subscriptions on disable, so a cache that outlived a re-enable would
+  // never be re-read or re-subscribed.
   var facetListeners = new Set();
+
+  function notifyFacetListeners() {
+    facetListeners.forEach(function (fn) {
+      fn();
+    });
+  }
 
   function emit() {
     listeners.forEach(function (fn) {
@@ -115,6 +121,75 @@
 
   window.registerKandevPlugin("kandev-plugin-e2e", {
     initialize: function (registry, host) {
+      registry.registerComponent(
+        "notification-formatter",
+        function FixtureFormatter({ slotProps: props }) {
+          const h = host.jsx;
+          const { t } = host.i18n.useTranslation();
+          const [notice, setNotice] = host.React.useState(null);
+          const [prepared, setPrepared] = host.React.useState(null);
+          const prepare = async () => {
+            const receipt = await host.api.invokeAction("notification.prepare", {
+              notificationProviderId: props.provider.id,
+              notificationFormatter: {
+                installationId: props.formatter.installation_id,
+                formatterKey: props.formatter.key,
+                expectedBindingRevision: props.binding?.revision ?? "",
+                mode: "candidate",
+              },
+              body: {},
+            });
+            setPrepared(receipt);
+            setNotice({ kind: "formatterPrepared" });
+            return receipt;
+          };
+          host.useSettingsSaveContributor({
+            id: `fixture-formatter:${props.provider.id}`,
+            order: 40,
+            revision: JSON.stringify([props.selectionChanged, prepared?.revision]),
+            isDirty: Boolean(props.selectionChanged && !prepared),
+            save: prepare,
+            discard: () => {
+              setPrepared(null);
+              setNotice(null);
+            },
+          });
+          let noticeText = "";
+          if (notice) noticeText = notice.kind === "preview" ? notice.title : t(notice.kind);
+          return h(
+            "div",
+            { "data-testid": "fixture-notification-formatter", className: "space-y-3" },
+            h(
+              host.ui.Button,
+              {
+                type: "button",
+                className: "cursor-pointer [@media(pointer:coarse)]:min-h-11",
+                "data-testid": "fixture-formatter-preview",
+                onClick: async () => {
+                  const result = await props.previewConfiguration({}, "session.failed", "normal");
+                  setNotice({ kind: "preview", title: result.title });
+                },
+              },
+              t("formatterPreview"),
+            ),
+            h(
+              host.ui.Button,
+              {
+                type: "button",
+                className: "cursor-pointer [@media(pointer:coarse)]:min-h-11",
+                "data-testid": "fixture-formatter-activate",
+                onClick: async () => {
+                  const receipt = prepared ?? (await prepare());
+                  await props.activateConfiguration(receipt, props.binding?.revision ?? "");
+                  setNotice({ kind: "formatterActive" });
+                },
+              },
+              t("formatterActivate"),
+            ),
+            h("p", { role: "status", "data-testid": "fixture-formatter-status" }, noticeText),
+          );
+        },
+      );
       var React = host.React;
       var jsx = host.jsx;
       var ui = host.ui;
@@ -555,6 +630,22 @@
         return Promise.resolve();
       }
 
+      function PluginFocusModalContent() {
+        return jsx(
+          "button",
+          { type: "button", "data-testid": "e2e-plugin-focus-modal-content" },
+          "Modal content action",
+        );
+      }
+
+      function openPluginFocusModal(title, presentation) {
+        host.openModal({
+          title: title,
+          content: PluginFocusModalContent,
+          presentation: presentation,
+        });
+      }
+
       function SidebarSlot() {
         return jsx("div", { id: "hello-sidebar" }, "Hello E2E sidebar");
       }
@@ -633,7 +724,19 @@
           standardActions,
           "Fixture workspace topbar actions",
         );
-        return jsx(React.Fragment, { children: [legacyButton, standardActionGroup] });
+        var focusModalAction = ui.Action
+          ? jsx(ui.Action, {
+              label: "Open workspace modal focus fixture",
+              icon: jsx(FixtureActionGlyph, {}),
+              "data-testid": "e2e-main-topbar-focus-action",
+              onClick: function () {
+                openPluginFocusModal("Fixture workspace modal");
+              },
+            })
+          : null;
+        return jsx(React.Fragment, {
+          children: [legacyButton, standardActionGroup, focusModalAction],
+        });
       }
 
       // Keeps source-derived legacy topbar shapes beside standard Actions:
@@ -780,6 +883,20 @@
             ]
           : [];
         var standardActionGroup = renderActionGroup(standardActions, "Fixture task topbar actions");
+        var focusModalAction = ui.Action
+          ? jsx(ui.Action, {
+              label: "Open task modal focus fixture",
+              icon: jsx(FixtureActionGlyph, {}),
+              "data-testid": "e2e-chat-top-bar-focus-action",
+              onClick: function () {
+                if (slotProps.presentation === "mobile") {
+                  openPluginFocusModal("Fixture task drawer", "drawer");
+                } else {
+                  openPluginFocusModal("Fixture task modal");
+                }
+              },
+            })
+          : null;
         var legacyMobileButton =
           slotProps.presentation === "mobile"
             ? jsx(
@@ -798,8 +915,10 @@
                 active ? "Fixture action complete" : "Run fixture task action",
               )
             : null;
-        if (!standardActionGroup && !legacyMobileButton) return null;
-        return jsx(React.Fragment, { children: [standardActionGroup, legacyMobileButton] });
+        if (!standardActionGroup && !focusModalAction && !legacyMobileButton) return null;
+        return jsx(React.Fragment, {
+          children: [standardActionGroup, focusModalAction, legacyMobileButton],
+        });
       }
 
       // Debounce delay for the Notes panel's autosave — short, so e2e specs
@@ -1255,7 +1374,20 @@
           );
         }
         var standardActionGroup = renderActionGroup(actions, "Fixture status actions");
-        return jsx(React.Fragment, { children: [legacyStatus, standardActionGroup] });
+        var focusModalAction =
+          slotProps.placement === "right" && ui.Action
+            ? jsx(ui.Action, {
+                label: "Open status modal focus fixture",
+                icon: jsx(FixtureActionGlyph, {}),
+                "data-testid": "e2e-status-right-focus-action",
+                onClick: function () {
+                  openPluginFocusModal("Fixture status modal");
+                },
+              })
+            : null;
+        return jsx(React.Fragment, {
+          children: [legacyStatus, standardActionGroup, focusModalAction],
+        });
       }
 
       // Drives PluginComposerCapability through native composers. Capturing
@@ -1457,12 +1589,9 @@
         section: FIXTURE_SIDEBAR_SECTION,
       });
       // Three more sidebar-footer items so this one plugin install alone
-      // produces P = 4 (budget MAX_INLINE_PLUGIN_FOOTER_ITEMS = 3, plus one
-      // over-budget item) — enough to drive the desktop footer's overflow
-      // trigger and menu with the real Radix DropdownMenu in a browser (see
-      // plugins.spec.ts's overflow test). The budget counts destinations,
-      // not distinct plugins, so one plugin registering 4 items exercises
-      // the same partition as 4 plugins registering 1 each. Labeled
+      // provides four ordered entries for the desktop utilities menu.
+      // The browser test verifies that every destination remains reachable.
+      // These entries are labeled
       // "E2E Overflow Item N" rather than a numbered suffix of the first
       // item's own label ("E2E Insights Tools") so Playwright's default
       // substring name matching can't accidentally match more than one of
@@ -1484,6 +1613,12 @@
         label: "E2E Overflow Item 4",
         path: FIXTURE_HELLO_PATH,
         section: FIXTURE_SIDEBAR_SECTION,
+      });
+      registry.registerNavItem({
+        id: "e2e-integration",
+        label: "E2E Integration",
+        path: FIXTURE_HELLO_PATH,
+        section: "integrations",
       });
       registry.registerRoute(FIXTURE_HELLO_PATH, PluginPage);
       registry.registerRoute(FIXTURE_MANAGED_CHAT_PATH, ManagedChatPage);
@@ -1587,6 +1722,10 @@
 
       registry.registerTranslations({
         en: {
+          formatterPreview: "Preview fixture formatter",
+          formatterActivate: "Activate fixture formatter",
+          formatterActive: "Fixture formatter active",
+          formatterPrepared: "Configuration prepared. Activate it explicitly.",
           promptHistoryTitle: "Prompt history fixture",
           loading: "Loading prompt history",
           retry: "Retry",
@@ -1609,7 +1748,48 @@
           profileWorkspaceLabelDescription:
             "A long optional label that verifies narrow form layouts.",
         },
+        ko: {
+          formatterPreview: "예제 포매터 미리보기",
+          formatterActivate: "예제 포매터 활성화",
+          formatterActive: "예제 포매터 활성화됨",
+          formatterPrepared: "설정이 준비됐습니다. 명시적으로 활성화하세요.",
+        },
+        ja: {
+          formatterPreview: "サンプルフォーマッターをプレビュー",
+          formatterActivate: "サンプルフォーマッターを有効化",
+          formatterActive: "サンプルフォーマッターは有効です",
+          formatterPrepared: "設定を準備しました。明示的に有効化してください。",
+        },
+        "pt-pt": {
+          formatterPreview: "Pré-visualizar o formatador de exemplo",
+          formatterActivate: "Ativar o formatador de exemplo",
+          formatterActive: "Formatador de exemplo ativo",
+          formatterPrepared: "Configuração preparada. Ative-a explicitamente.",
+        },
+        "zh-cn": {
+          formatterPreview: "预览示例格式器",
+          formatterActivate: "启用示例格式器",
+          formatterActive: "示例格式器已启用",
+          formatterPrepared: "配置已准备。请明确启用。",
+        },
+        // Generated from zh-cn with the shared OpenCC/glossary converter.
+        "zh-tw": {
+          formatterPreview: "預覽示例格式器",
+          formatterActivate: "啟用示例格式器",
+          formatterActive: "示例格式器已啟用",
+          formatterPrepared: "設定已準備。請明確啟用。",
+        },
+        "zh-hk": {
+          formatterPreview: "預覽示例格式器",
+          formatterActivate: "啓用示例格式器",
+          formatterActive: "示例格式器已啓用",
+          formatterPrepared: "設定已準備。請明確啓用。",
+        },
         pseudo: {
+          formatterPreview: "Ƥřḗṽīḗẇ ƒīẋŧŭřḗ ƒǿřḿȧŧŧḗř",
+          formatterActivate: "Ȧƈŧīṽȧŧḗ ƒīẋŧŭřḗ ƒǿřḿȧŧŧḗř",
+          formatterActive: "Ƒīẋŧŭřḗ ƒǿřḿȧŧŧḗř ȧƈŧīṽḗ",
+          formatterPrepared: "Ƈǿƞƒīɠŭřȧŧīǿƞ ƥřḗƥȧřḗḓ. Ȧƈŧīṽȧŧḗ īŧ ḗẋƥŀīƈīŧŀẏ.",
           promptHistoryTitle: "Ƥřǿɱƥŧ ħīşŧǿřẏ ƒīẋŧŭřḗ",
           loading: "Ŀǿȧḓīƞɠ ƥřǿɱƥŧ ħīşŧǿřẏ",
           retry: "Řḗŧřẏ",
@@ -1652,21 +1832,46 @@
         Component: NotesPanel,
         mobileEnabled: true,
       });
+      var facetByWorkspace = new Map();
+      function ensureFacetWorkspace(workspaceId) {
+        var cached = facetByWorkspace.get(workspaceId);
+        if (cached) return cached;
+        cached = { values: {}, generation: 0 };
+        facetByWorkspace.set(workspaceId, cached);
+        function refresh() {
+          var generation = ++cached.generation;
+          host.storage.get("workspace", workspaceId, "facet-values").then(
+            function (entry) {
+              if (generation !== cached.generation) return;
+              cached.values = entry ? entry.value : {};
+              notifyFacetListeners();
+            },
+            function () {
+              // Preserve the last available document if a refresh fails.
+            },
+          );
+        }
+        host.storage.subscribe(
+          { scope: "workspace", scopeId: workspaceId, key: "facet-values" },
+          refresh,
+        );
+        refresh();
+        return cached;
+      }
+
       registry.registerTaskListFacet({
         id: "fixture-tags",
         label: "Fixture tag",
         getValues: function (context) {
-          var byTask = window.__e2eFacetValues || {};
-          if (byTask.__throwFor === context.taskId) throw new Error("fixture facet boom");
-          return byTask[context.taskId] || [];
+          if (window.__e2eFacetValues?.__throwFor === context.taskId) {
+            throw new Error("fixture facet boom");
+          }
+          if (!context.workspaceId) return [];
+          return ensureFacetWorkspace(context.workspaceId).values[context.taskId] || [];
         },
         subscribe: function (listener) {
           facetListeners.add(listener);
-          window.__e2eFacetNotify = function () {
-            facetListeners.forEach(function (fn) {
-              fn();
-            });
-          };
+          window.__e2eFacetNotify = notifyFacetListeners;
           return function () {
             facetListeners.delete(listener);
           };

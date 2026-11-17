@@ -631,6 +631,23 @@ func cursorValueForTask(t *TaskRow, sortField TaskListSortField) string {
 	}
 }
 
+// GetTaskIDByIdentifier returns the id of the task carrying the given
+// human-readable identifier (e.g. "KAN-11") in a workspace. Identifiers are
+// only unique per workspace. Returns "", nil when no task matches.
+func (r *Repository) GetTaskIDByIdentifier(ctx context.Context, workspaceID, identifier string) (string, error) {
+	var id string
+	err := r.ro.QueryRowxContext(ctx, r.ro.Rebind(
+		`SELECT id FROM tasks WHERE workspace_id = ? AND identifier = ? ORDER BY created_at, id LIMIT 1`,
+	), workspaceID, identifier).Scan(&id)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("get task by identifier %s: %w", identifier, err)
+	}
+	return id, nil
+}
+
 // GetTaskByID returns a single task as a TaskRow.
 // Returns nil, nil when the task does not exist.
 func (r *Repository) GetTaskByID(ctx context.Context, taskID string) (*TaskRow, error) {
@@ -1161,6 +1178,18 @@ func (r *Repository) ListUnstartedTasks(
 	ctx context.Context, lookbackHours int, limit int, excludedTaskIDs ...string,
 ) ([]*UnstartedTaskRow, error) {
 	var rows []*UnstartedTaskRow
+	driver := r.ro.DriverName()
+	// The lookback placeholder is cast to INTEGER so Postgres does not infer
+	// it as text from the || concatenation (pgx then refuses to encode the
+	// int argument), and the run payload lookup goes through the dialect
+	// helper because json_extract does not exist on Postgres (#4741).
+	// created_at is a naive TIMESTAMP holding UTC; on Postgres it is pinned to
+	// UTC before comparing with NOW() so a non-UTC session time zone does not
+	// shift the window. SQLite keeps its existing comparison.
+	createdAt := "t.created_at"
+	if dialect.IsPostgres(driver) {
+		createdAt = dialect.NaiveUTCTimestampOf(driver, createdAt)
+	}
 	query := `
 		SELECT t.id,
 		       ` + RunnerProjection("t") + ` AS assignee_agent_profile_id,
@@ -1170,10 +1199,10 @@ func (r *Repository) ListUnstartedTasks(
 		  AND ` + taskrepo.IsFromOfficePredicate("t") + `
 		  AND ` + RunnerProjection("t") + ` != ''
 		  AND t.archived_at IS NULL` + andNotAutomationOriginT + `
-		  AND t.created_at >= datetime('now', '-' || ? || ' hours')
+		  AND ` + createdAt + ` >= ` + dialect.NowMinusHours(driver, "CAST(? AS INTEGER)") + `
 		  AND NOT EXISTS (
 		      SELECT 1 FROM runs w
-		      WHERE json_extract(w.payload, '$.task_id') = t.id
+		      WHERE ` + dialect.JSONExtract(driver, "w.payload", "task_id") + ` = t.id
 		        AND w.status IN ('queued', 'claimed', 'finished')
 		  )
 	`

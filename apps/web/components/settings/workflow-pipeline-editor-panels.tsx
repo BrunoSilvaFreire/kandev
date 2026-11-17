@@ -16,13 +16,15 @@ import {
   STEP_COLORS,
   hasOnEnterAction,
   hasOnExitAction,
+  stageTypeOnHoldToggle,
+  type TransitionEventKey,
 } from "./workflow-pipeline-editor-helpers";
 import {
   useStepActions,
   CompleteTaskOnEnterToggle,
   TurnStartSelect,
   TurnCompleteSelect,
-  ChildrenCompletedSelect,
+  EventTransitionSelect,
 } from "./workflow-pipeline-editor-step-actions";
 import { StepWipControls } from "./workflow-pipeline-editor-wip-controls";
 import { SessionConfigEditor, SessionConfigToggle } from "./workflow-session-config-editor";
@@ -327,7 +329,36 @@ function StepToggleRows({
         onUpdate={onUpdate}
         readOnly={readOnly}
       />
+      <StepHoldRow step={step} savedStep={savedStep} onUpdate={onUpdate} readOnly={readOnly} />
     </>
+  );
+}
+
+type StepHoldRowProps = {
+  step: WorkflowStep;
+  savedStep?: WorkflowStep;
+  onUpdate: (updates: Partial<WorkflowStep>) => void;
+  readOnly: boolean;
+};
+
+// The step's hold nature, stored as stage_type. Consumers read the stored value
+// instead of the step's name, so renaming a hold step keeps it a hold and naming
+// a step "hold" does not make it one.
+function StepHoldRow({ step, savedStep, onUpdate, readOnly }: StepHoldRowProps) {
+  const { t } = useTranslation();
+  const stageType = step.stage_type ?? "custom";
+  return (
+    <StepCheckboxRow
+      id={`${step.id}-hold-step`}
+      checked={stageType === "hold"}
+      onCheckedChange={(checked) =>
+        !readOnly && onUpdate({ stage_type: stageTypeOnHoldToggle(checked, savedStep?.stage_type) })
+      }
+      disabled={readOnly}
+      label={t("workflows:holdStep")}
+      helpText={t("workflows:holdStepHelp")}
+      isDirty={isWorkflowStepValueDirty(step, savedStep, (item) => item.stage_type ?? "custom")}
+    />
   );
 }
 
@@ -369,6 +400,50 @@ function StepBehaviorSection({
   );
 }
 
+// --- EventTransitionSelects ---
+
+type EventTransitionSelectsProps = {
+  step: WorkflowStep;
+  savedStep?: WorkflowStep;
+  otherSteps: WorkflowStep[];
+  onUpdate: (updates: Partial<WorkflowStep>) => void;
+  setEventTransition: (eventKey: TransitionEventKey, type: string, targetStepId?: string) => void;
+  readOnly: boolean;
+};
+
+/** Transition selectors for events raised outside agent turns. */
+function EventTransitionSelects(props: EventTransitionSelectsProps) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <EventTransitionSelect
+        {...props}
+        eventKey="on_children_completed"
+        testIdSegment="children-completed"
+        label={t("workflows:whenChildTasksComplete")}
+        help={t("workflows:childrenCompletedHelp")}
+        helpAria={t("workflows:childrenCompletedHelpAria")}
+      />
+      <EventTransitionSelect
+        {...props}
+        eventKey="on_pr_merged"
+        testIdSegment="pr-merged"
+        label={t("workflows:whenPRMerged")}
+        help={t("workflows:prMergedHelp")}
+        helpAria={t("workflows:prMergedHelpAria")}
+      />
+      <EventTransitionSelect
+        {...props}
+        eventKey="on_pr_closed"
+        testIdSegment="pr-closed"
+        label={t("workflows:whenPRClosed")}
+        help={t("workflows:prClosedHelp")}
+        helpAria={t("workflows:prClosedHelpAria")}
+      />
+    </>
+  );
+}
+
 // --- StepTransitionsSection ---
 
 type StepTransitionsSectionProps = {
@@ -378,7 +453,7 @@ type StepTransitionsSectionProps = {
   onUpdate: (updates: Partial<WorkflowStep>) => void;
   setTransition: (type: string) => void;
   setOnTurnStartTransition: (type: string) => void;
-  setChildrenCompletedTransition: (type: string) => void;
+  setEventTransition: (eventKey: TransitionEventKey, type: string, targetStepId?: string) => void;
   toggleDisablePlanMode: () => void;
   toggleOnExitAction: (type: string) => void;
   readOnly: boolean;
@@ -391,7 +466,7 @@ function StepTransitionsSection({
   onUpdate,
   setTransition,
   setOnTurnStartTransition,
-  setChildrenCompletedTransition,
+  setEventTransition,
   toggleDisablePlanMode,
   toggleOnExitAction,
   readOnly,
@@ -426,12 +501,12 @@ function StepTransitionsSection({
           planModeEnabled={planModeEnabled}
           readOnly={readOnly}
         />
-        <ChildrenCompletedSelect
+        <EventTransitionSelects
           step={step}
           savedStep={savedStep}
           otherSteps={otherSteps}
           onUpdate={onUpdate}
-          setChildrenCompletedTransition={setChildrenCompletedTransition}
+          setEventTransition={setEventTransition}
           readOnly={readOnly}
         />
       </div>
@@ -545,7 +620,7 @@ export function StepConfigPanel({
           onUpdate={onUpdate}
           setTransition={actions.setTransition}
           setOnTurnStartTransition={actions.setOnTurnStartTransition}
-          setChildrenCompletedTransition={actions.setChildrenCompletedTransition}
+          setEventTransition={actions.setEventTransition}
           toggleDisablePlanMode={actions.toggleDisablePlanMode}
           toggleOnExitAction={actions.toggleOnExitAction}
           readOnly={readOnly}

@@ -1,7 +1,14 @@
+import {
+  readJourneyRepositories,
+  readJourneyWorkspaces,
+  readJourneyWorkflows,
+  readJourneyUserSettings,
+} from "@/hooks/journey-metadata-resources";
 /* eslint-disable max-lines -- route dispatch and its bootstrap remain one public boundary */
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { isRangeKey } from "@/app/stats/stats-utils";
 import type { RangeKey } from "@/app/stats/stats-utils";
+import { TasksWorkspaceError } from "@/app/tasks/tasks-workspace-error";
 import {
   AUTOMATIONS_HREF,
   LEGACY_RUNS_PREFIX,
@@ -11,15 +18,13 @@ import {
 import {
   parseTasksListGroup,
   parseTasksListSort,
+  isTaskListFacetOption,
   sortTasksForList,
 } from "@/lib/tasks/tasks-list-options";
 import { useAppStore, useAppStoreApi } from "@/components/state-provider";
 import { useFeature } from "@/hooks/domains/features/use-feature";
 import type { BootRouteData } from "./boot-payload";
 import { fetchJson } from "@/lib/api/client";
-import { listWorkflows } from "@/lib/api/domains/kanban-api";
-import { fetchUserSettings } from "@/lib/api/domains/settings-api";
-import { listRepositories, listWorkspaces } from "@/lib/api/domains/workspace-api";
 import { resolveDesiredWorkflowId } from "@/lib/kanban/resolve-workflow";
 import { usePathname, useSearchParams } from "@/lib/routing/client-router";
 import { pluginRegistry, usePluginRegistry } from "@/lib/plugins/registry";
@@ -30,6 +35,7 @@ import {
 import { PluginPageFrame } from "@/components/plugins/plugin-page";
 import { safeDecodePathSegment } from "@/lib/routing/path";
 import {
+  mapWorkflowItem,
   mapWorkspaceItem,
   promoteLegacyWorkspaceSelection,
   readActiveWorkspaceCookie,
@@ -50,10 +56,18 @@ import type {
 } from "@/lib/types/http";
 import { TaskDetailRoute } from "./task-detail-route";
 import { CanvasRoute } from "./canvas-route";
+import { CoordinatorRoute } from "./coordinator-route";
 import { NeedsYouInboxRoute } from "./needs-you-inbox-route";
 import { AuthRouteRedirect, RouteChunkLoading, RouteLoading } from "./spa-route-chrome";
 import { NEEDS_YOU_INBOX_HREF } from "@/lib/navigation/needs-you-inbox-destination";
 import { generateUUID } from "@/lib/utils";
+import { canUseTasksListBootData, type TasksListMetadataReady } from "@/lib/tasks/tasks-list-query";
+import { isIntegratedControlPath } from "@/lib/navigation/integrated-control";
+const IntegratedControlPage = lazy(() =>
+  import("@/components/integrated-control/integrated-control-page").then((mod) => ({
+    default: mod.IntegratedControlPage,
+  })),
+);
 
 const OfficeRoutes = lazy(() =>
   import("./office-routes").then((mod) => ({ default: mod.OfficeRoutes })),
@@ -75,11 +89,6 @@ const GitHubPageClient = lazy(() =>
 );
 const GitLabPageClient = lazy(() =>
   import("@/app/gitlab/gitlab-page-client").then((mod) => ({ default: mod.GitLabPageClient })),
-);
-const AzureDevOpsPageClient = lazy(() =>
-  import("@/app/azure-devops/azure-devops-page-client").then((mod) => ({
-    default: mod.AzureDevOpsPageClient,
-  })),
 );
 const JiraPageClient = lazy(() =>
   import("@/app/jira/jira-page-client").then((mod) => ({ default: mod.JiraPageClient })),
@@ -115,6 +124,8 @@ const RunsPageClient = lazy(() =>
   import("@/components/runs/runs-page-client").then((mod) => ({ default: mod.RunsPageClient })),
 );
 const EMPTY_REPOSITORIES: Repository[] = [];
+const EMPTY_TASKS_METADATA: TasksListMetadataReady = { workflows: false, repositories: false };
+const READY_TASKS_METADATA: TasksListMetadataReady = { workflows: true, repositories: true };
 
 type SpaRoute =
   | {
@@ -139,7 +150,6 @@ type SpaRoute =
   | { kind: "threads" }
   | { kind: "github" }
   | { kind: "gitlab" }
-  | { kind: "azure-devops" }
   | { kind: "jira" }
   | { kind: "linear" }
   | { kind: "stats"; range?: RangeKey }
@@ -148,7 +158,14 @@ type SpaRoute =
   | { kind: "runDetail"; automationId: string; tab?: string; runId?: string }
   | { kind: "canvas"; canvasId: string }
   | { kind: "canvasSettings"; workspaceId: string }
+  | {
+      kind: "coordinator";
+      workspaceId: string;
+      coordinatorId: string | null;
+      view: "needs-you" | "queue";
+    }
   | { kind: "needsYouInbox" }
+  | { kind: "integratedControl" }
   | { kind: "settings"; pathname: string }
   | { kind: "office"; pathname: string }
   | { kind: "plugin"; path: string }
@@ -163,7 +180,9 @@ type DataBackedSpaRoute = Exclude<
       | "kanban"
       | "canvas"
       | "canvasSettings"
+      | "coordinator"
       | "needsYouInbox"
+      | "integratedControl"
       | "settings"
       | "office"
       | "login"
@@ -181,9 +200,16 @@ type RouteDataState = {
   repositories: Repository[];
 };
 
+type RouteBootstrapState = RouteDataState & {
+  workspaceStatus: "loading" | "ready" | "not_found" | "error";
+  metadataLoaded: TasksListMetadataReady;
+};
+
 type SpaRouteOptions = {
   canvasesEnabled?: boolean;
   needsYouInboxEnabled?: boolean;
+  coordinatorEnabled?: boolean;
+  integratedControlEnabled?: boolean;
 };
 
 export function resolveSpaRoute(
@@ -194,11 +220,15 @@ export function resolveSpaRoute(
   const normalized = normalizePath(pathname);
   return (
     resolveQuickChatDetailRoute(normalized, searchParams) ??
+    (options.integratedControlEnabled && isIntegratedControlPath(normalized)
+      ? { kind: "integratedControl" as const }
+      : null) ??
     resolveTaskDetailRoute(normalized, searchParams) ??
     resolveRunsRoute(normalized, searchParams) ??
     resolveTopLevelRoute(normalized, searchParams) ??
     resolveCanvasRoute(normalized, options.canvasesEnabled === true) ??
     resolveNeedsYouInboxRoute(normalized, options.needsYouInboxEnabled === true) ??
+    resolveCoordinatorRoute(normalized, options.coordinatorEnabled === true) ??
     resolveNestedRoute(normalized) ??
     resolvePluginRoute(normalized) ??
     resolveKanbanRoute(searchParams)
@@ -210,6 +240,39 @@ export function resolveSpaRoute(
 function resolveNeedsYouInboxRoute(normalized: string, enabled: boolean): SpaRoute | null {
   if (!enabled) return null;
   return normalized === NEEDS_YOU_INBOX_HREF ? { kind: "needsYouInbox" } : null;
+}
+
+// The destination resolves only where the flag is enabled; disabled falls
+// through to the kanban catch-all like an unrecognized path would (same
+// shape as resolveNeedsYouInboxRoute).
+function resolveCoordinatorRoute(normalized: string, enabled: boolean): SpaRoute | null {
+  if (!enabled) return null;
+
+  const queueMatch = normalized.match(/^\/workspaces\/([^/]+)\/coordinator\/([^/]+)\/queue$/);
+  if (queueMatch) {
+    const workspaceId = safeDecodePathSegment(queueMatch[1]);
+    const coordinatorId = safeDecodePathSegment(queueMatch[2]);
+    if (!workspaceId || !coordinatorId) return null;
+    return { kind: "coordinator", workspaceId, coordinatorId, view: "queue" };
+  }
+
+  const withId = normalized.match(/^\/workspaces\/([^/]+)\/coordinator\/([^/]+)$/);
+  if (withId) {
+    const workspaceId = safeDecodePathSegment(withId[1]);
+    const coordinatorId = safeDecodePathSegment(withId[2]);
+    if (!workspaceId || !coordinatorId) return null;
+    return { kind: "coordinator", workspaceId, coordinatorId, view: "needs-you" };
+  }
+
+  const generic = normalized.match(/^\/workspaces\/([^/]+)\/coordinator$/);
+  if (generic) {
+    const workspaceId = safeDecodePathSegment(generic[1]);
+    return workspaceId
+      ? { kind: "coordinator", workspaceId, coordinatorId: null, view: "needs-you" }
+      : null;
+  }
+
+  return null;
 }
 
 function resolveCanvasRoute(normalized: string, canvasesEnabled: boolean): SpaRoute | null {
@@ -325,8 +388,6 @@ function resolveTopLevelRoute(normalized: string, searchParams: URLSearchParams)
       return { kind: "github" };
     case "/gitlab":
       return { kind: "gitlab" };
-    case "/azure-devops":
-      return { kind: "azure-devops" };
     case "/jira":
       return { kind: "jira" };
     case "/linear":
@@ -366,15 +427,63 @@ function resolveKanbanRoute(searchParams: URLSearchParams): SpaRoute {
   };
 }
 
-export function SpaRoutes({ routeData }: { routeData?: BootRouteData }) {
-  // Subscribe so a plugin route registered after first paint (async bundle
-  // load) re-resolves without requiring a navigation.
-  usePluginRegistry();
+/** The location resolved with the feature options the router itself uses, so
+ *  every reader of "what page is this" agrees with `SpaRoutes`. */
+export function useResolvedSpaRoute(): SpaRoute {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const canvasesEnabled = useFeature("canvases");
   const needsYouInboxEnabled = useFeature("needsYouInbox");
-  const route = resolveSpaRoute(pathname, searchParams, { canvasesEnabled, needsYouInboxEnabled });
+  const coordinatorEnabled = useFeature("coordinator");
+  const integratedControlEnabled = useFeature("integratedControl");
+  return resolveSpaRoute(pathname, searchParams, {
+    canvasesEnabled,
+    needsYouInboxEnabled,
+    coordinatorEnabled,
+    integratedControlEnabled,
+  });
+}
+
+export function SpaRoutes({ routeData }: { routeData?: BootRouteData }) {
+  // Subscribe so a plugin route registered after first paint (async bundle
+  // load) re-resolves without requiring a navigation.
+  usePluginRegistry();
+  const route = useResolvedSpaRoute();
+  const tasksPage = useTasksBootPage(route, routeData?.tasksPage);
+  if (route.kind === "integratedControl") {
+    return (
+      <Suspense fallback={<RouteLoading routeNameKey="sidebar:integratedControl.title" />}>
+        <IntegratedControlPage />
+      </Suspense>
+    );
+  }
+  return <StandardSpaRoutes route={route} routeData={routeData && { ...routeData, tasksPage }} />;
+}
+
+function useTasksBootPage(route: SpaRoute, tasksPage: BootRouteData["tasksPage"]) {
+  const bootPage = useRef(tasksPage);
+  const activeWorkspaceId = useAppStore((state) => state.workspaces.activeId);
+  const requestedWorkspaceId = useSearchParams().get("workspace");
+  if (
+    route.kind !== "tasks" ||
+    bootPage.current?.activeWorkspaceId !== activeWorkspaceId ||
+    (requestedWorkspaceId !== null && requestedWorkspaceId !== activeWorkspaceId)
+  ) {
+    bootPage.current = undefined;
+  }
+  return bootPage.current;
+}
+
+function StandardSpaRoutes({
+  route,
+  routeData,
+}: {
+  route: Exclude<SpaRoute, { kind: "integratedControl" }>;
+  routeData?: BootRouteData;
+}) {
+  const canvasesEnabled = useFeature("canvases");
+  const needsYouInboxEnabled = useFeature("needsYouInbox");
+  const coordinatorEnabled = useFeature("coordinator");
 
   // Reaching /login, /setup, or /invite here means the pre-auth gate in
   // main.tsx already decided the app shell should render (authenticated, or
@@ -387,6 +496,16 @@ export function SpaRoutes({ routeData }: { routeData?: BootRouteData }) {
   }
   if (route.kind === "needsYouInbox") {
     return <NeedsYouInboxRoute enabled={needsYouInboxEnabled} />;
+  }
+  if (route.kind === "coordinator") {
+    return (
+      <CoordinatorRoute
+        enabled={coordinatorEnabled}
+        view={route.view}
+        workspaceId={route.workspaceId}
+        coordinatorId={route.coordinatorId}
+      />
+    );
   }
   if (route.kind === "plugin") {
     return <PluginRoute path={route.path} />;
@@ -469,8 +588,10 @@ function DataBackedRoute({
 }) {
   const tasksPage = route.kind === "tasks" ? routeData?.tasksPage : undefined;
   const routeContext = routeData?.routeContext;
+  const searchParams = useSearchParams();
   const bootstrapped = useRouteData({
-    skipBootstrap: Boolean(tasksPage || routeContext),
+    skipBootstrap: Boolean(tasksPage || (route.kind !== "tasks" && routeContext)),
+    requestedWorkspaceId: route.kind === "tasks" ? searchParams.get("workspace") : null,
   });
   if (route.kind === "tasks") {
     return <TasksDataRoute bootstrapped={bootstrapped} tasksPage={tasksPage} />;
@@ -484,7 +605,7 @@ function TasksDataRoute({
   bootstrapped,
   tasksPage,
 }: {
-  bootstrapped: RouteDataState;
+  bootstrapped: RouteBootstrapState;
   tasksPage?: BootRouteData["tasksPage"];
 }) {
   const searchParams = useSearchParams();
@@ -494,7 +615,22 @@ function TasksDataRoute({
     tasksPage,
     userSettings,
   );
-  const initialData = resolveTasksDataRouteInitialData(bootstrapped, tasksPage, initialSort);
+  const initialData = resolveTasksDataRouteInitialData(
+    bootstrapped,
+    tasksPage,
+    initialSort,
+    searchParams,
+  );
+  if (bootstrapped.workspaceStatus === "error" || bootstrapped.workspaceStatus === "not_found") {
+    return <TasksWorkspaceError missing={bootstrapped.workspaceStatus === "not_found"} />;
+  }
+  const requestedWorkspaceId = searchParams.get("workspace");
+  if (
+    bootstrapped.workspaceStatus !== "ready" ||
+    (requestedWorkspaceId !== null && requestedWorkspaceId !== bootstrapped.activeWorkspaceId)
+  ) {
+    return <RouteLoading routeNameKey="common:tasks" />;
+  }
   return (
     <Suspense fallback={<RouteChunkLoading />}>
       <TasksPageClient
@@ -523,16 +659,26 @@ function resolveTasksDataRoutePreferences(
 }
 
 function resolveTasksDataRouteInitialData(
-  bootstrapped: RouteDataState,
+  bootstrapped: RouteBootstrapState,
   tasksPage: BootRouteData["tasksPage"] | undefined,
   initialSort: ReturnType<typeof parseTasksListSort>,
+  searchParams: URLSearchParams,
 ) {
+  const seed = tasksPage ?? bootstrapped;
+  const workspaceId = searchParams.get("workspace") ?? seed.activeWorkspaceId;
+  const eligible =
+    tasksPage !== undefined &&
+    canUseTasksListBootData(searchParams, seed.activeWorkspaceId, workspaceId);
+  const tasks = eligible ? (tasksPage.tasks ?? []) : [];
   return {
-    initialWorkspaceId: tasksPage?.activeWorkspaceId ?? bootstrapped.activeWorkspaceId ?? undefined,
-    initialRepositories: tasksPage?.repositories ?? bootstrapped.repositories,
-    initialTasks: sortTasksForList(tasksPage?.tasks ?? [], initialSort),
-    initialTotal: tasksPage?.total ?? 0,
-    initialDataLoaded: Boolean(tasksPage),
+    initialWorkspaceId: seed.activeWorkspaceId ?? undefined,
+    initialRepositories: seed.repositories ?? bootstrapped.repositories,
+    initialTasks: isTaskListFacetOption(initialSort)
+      ? [...tasks]
+      : sortTasksForList(tasks, initialSort),
+    initialTotal: eligible ? (tasksPage.total ?? 0) : 0,
+    initialDataLoaded: eligible,
+    initialMetadataLoaded: tasksPage ? READY_TASKS_METADATA : bootstrapped.metadataLoaded,
   };
 }
 
@@ -560,17 +706,6 @@ function ExternalDataRoute({
       return (
         <Suspense fallback={<RouteChunkLoading />}>
           <GitLabPageClient
-            workspaceId={workspaceId}
-            workflows={data.workflows}
-            steps={data.steps}
-            repositories={data.repositories}
-          />
-        </Suspense>
-      );
-    case "azure-devops":
-      return (
-        <Suspense fallback={<RouteChunkLoading />}>
-          <AzureDevOpsPageClient
             workspaceId={workspaceId}
             workflows={data.workflows}
             steps={data.steps}
@@ -651,9 +786,11 @@ function resolveEffectiveRouteData(
 // eslint-disable-next-line max-lines-per-function, complexity -- route bootstrap owns one guarded async lifecycle
 function useRouteData({
   skipBootstrap = false,
+  requestedWorkspaceId = null,
 }: {
   skipBootstrap?: boolean;
-} = {}): RouteDataState {
+  requestedWorkspaceId?: string | null;
+} = {}): RouteBootstrapState {
   const store = useAppStoreApi();
   const bootstrappedRef = useRef(false);
   const [workflows, setRouteWorkflows] = useState<Workflow[]>([]);
@@ -662,6 +799,12 @@ function useRouteData({
   const workspaceContextRetryVersion = useAppStore(
     (state) => state.workspaceContextRead.retryVersion,
   );
+  const [resolution, setResolution] = useState({
+    requestedWorkspaceId,
+    retryVersion: workspaceContextRetryVersion,
+    status: "loading" as RouteBootstrapState["workspaceStatus"],
+    metadataLoaded: EMPTY_TASKS_METADATA,
+  });
   const repositories = useAppStore((state) =>
     activeWorkspaceId
       ? (state.repositories.itemsByWorkspaceId[activeWorkspaceId] ?? EMPTY_REPOSITORIES)
@@ -675,6 +818,7 @@ function useRouteData({
     if (skipBootstrap) return;
     bootstrappedRef.current = true;
     let cancelled = false;
+    const controller = new AbortController();
     const requestIds = new Map<
       "workflows" | "repositories" | "steps",
       { workspaceId: string; generation: number; requestId: string }
@@ -683,10 +827,26 @@ function useRouteData({
     // eslint-disable-next-line max-lines-per-function, complexity -- each branch preserves a distinct workspace read outcome
     async function bootstrap() {
       const [workspacesResponse, settingsResponse] = await Promise.all([
-        listWorkspaces({ cache: "no-store" }).catch(() => null),
-        fetchUserSettings({ cache: "no-store" }).catch(() => null),
+        readJourneyWorkspaces(store, { signal: controller.signal }).catch(() => null),
+        readJourneyUserSettings(store, { signal: controller.signal }).catch(() => null),
       ]);
       if (cancelled) return;
+
+      const nextResolution = {
+        requestedWorkspaceId,
+        retryVersion: workspaceContextRetryVersion,
+        metadataLoaded: EMPTY_TASKS_METADATA,
+      };
+      if (requestedWorkspaceId !== null) {
+        if (!workspacesResponse) {
+          setResolution({ ...nextResolution, status: "error" });
+          return;
+        }
+        if (!workspacesResponse.workspaces.some((item) => item.id === requestedWorkspaceId)) {
+          setResolution({ ...nextResolution, status: "not_found" });
+          return;
+        }
+      }
 
       const settingsWorkspaceId = settingsResponse?.settings?.workspace_id || null;
       const settingsWorkflowId = settingsResponse?.settings?.workflow_filter_id || null;
@@ -700,14 +860,15 @@ function useRouteData({
       // later boots are decoupled (legacy name itself stays untouched).
       promoteLegacyWorkspaceSelection(workspaceItems);
       const workspaceId =
-        workspaceItems.length > 0
+        requestedWorkspaceId ??
+        (workspaceItems.length > 0
           ? resolveActiveId(
               workspaceItems,
               storeWorkspaceId,
               cookieWorkspaceId,
               settingsWorkspaceId,
             )
-          : firstKnownWorkspaceId(storeWorkspaceId, cookieWorkspaceId, settingsWorkspaceId);
+          : firstKnownWorkspaceId(storeWorkspaceId, cookieWorkspaceId, settingsWorkspaceId));
       const workspaceBeforeHydration = store.getState().workspaces.activeId;
       store.getState().hydrate({
         workspaces: { items: workspaceItems, activeId: workspaceBeforeHydration },
@@ -717,7 +878,10 @@ function useRouteData({
       if (workspaceId !== workspaceBeforeHydration) {
         store.getState().setActiveWorkspace(workspaceId);
       }
-      if (!workspaceId) return;
+      if (!workspaceId) {
+        setResolution({ ...nextResolution, status: "ready" });
+        return;
+      }
 
       const generation = store.getState().workspaceContextGeneration;
       for (const collection of ["workflows", "repositories", "steps"] as const) {
@@ -735,8 +899,13 @@ function useRouteData({
           );
       }
       const [workflowsResult, repositoriesResult, stepsResult] = await Promise.all([
-        settleRouteRead(listWorkflows(workspaceId, { cache: "no-store" })),
-        settleRouteRead(listRepositories(workspaceId, undefined, { cache: "no-store" })),
+        settleRouteRead(readJourneyWorkflows(store, workspaceId, { signal: controller.signal })),
+        settleRouteRead(
+          readJourneyRepositories(store, workspaceId, {
+            signal: controller.signal,
+            retryTransient: false,
+          }),
+        ),
         settleRouteRead(listWorkspaceWorkflowSteps(workspaceId)),
       ]);
       if (cancelled || !isCurrentWorkspaceContext(store.getState(), workspaceId, generation)) {
@@ -791,11 +960,17 @@ function useRouteData({
         store.getState().setRepositories(workspaceId, repositoriesResult.value.repositories);
       }
       if (stepsResult.ok) setSteps(stepsResult.value.steps);
+      setResolution({
+        ...nextResolution,
+        status: "ready",
+        metadataLoaded: { workflows: workflowsResult.ok, repositories: repositoriesResult.ok },
+      });
     }
 
     void bootstrap();
     return () => {
       cancelled = true;
+      controller.abort();
       const state = store.getState();
       for (const [collection, request] of requestIds) {
         state.setWorkspaceContextRead(
@@ -809,9 +984,25 @@ function useRouteData({
       }
       bootstrappedRef.current = false;
     };
-  }, [skipBootstrap, store, workspaceContextRetryVersion]);
+  }, [skipBootstrap, requestedWorkspaceId, store, workspaceContextRetryVersion]);
 
-  return { activeWorkspaceId, workflows, steps, repositories };
+  const currentResolution =
+    resolution.requestedWorkspaceId === requestedWorkspaceId &&
+    resolution.retryVersion === workspaceContextRetryVersion;
+  let workspaceStatus: RouteBootstrapState["workspaceStatus"] = "loading";
+  let metadataLoaded = EMPTY_TASKS_METADATA;
+  if (currentResolution) workspaceStatus = resolution.status;
+  if (currentResolution) metadataLoaded = resolution.metadataLoaded;
+  if (skipBootstrap) workspaceStatus = "ready";
+  if (skipBootstrap) metadataLoaded = READY_TASKS_METADATA;
+  return {
+    activeWorkspaceId,
+    workflows,
+    steps,
+    repositories,
+    workspaceStatus,
+    metadataLoaded,
+  };
 }
 
 type RouteReadResult<T> = { ok: true; value: T } | { ok: false; error: unknown };
@@ -836,19 +1027,6 @@ function firstKnownWorkspaceId(...ids: (string | null | undefined)[]): string | 
     if (value) return value;
   }
   return null;
-}
-
-function mapWorkflowItem(workflow: Workflow) {
-  return {
-    id: workflow.id,
-    workspaceId: workflow.workspace_id,
-    name: workflow.name,
-    description: workflow.description ?? null,
-    sortOrder: workflow.sort_order ?? 0,
-    ...(workflow.agent_profile_id ? { agent_profile_id: workflow.agent_profile_id } : {}),
-    ...(workflow.hidden !== undefined ? { hidden: workflow.hidden } : {}),
-    ...(workflow.style !== undefined ? { style: workflow.style } : {}),
-  };
 }
 
 function normalizePath(pathname: string): string {

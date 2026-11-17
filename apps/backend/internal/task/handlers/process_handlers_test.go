@@ -83,6 +83,9 @@ func (m *mockRepository) CreateWorkspace(ctx context.Context, workspace *models.
 func (m *mockRepository) GetWorkspace(ctx context.Context, id string) (*models.Workspace, error) {
 	return nil, nil
 }
+func (m *mockRepository) UpdateWorkspaceFields(_ context.Context, _ string, _ models.WorkspaceFieldUpdate, _ *time.Time) (*models.Workspace, error) {
+	return nil, nil
+}
 func (m *mockRepository) UpdateWorkspace(ctx context.Context, workspace *models.Workspace) error {
 	return nil
 }
@@ -156,6 +159,9 @@ func (m *mockRepository) ListExpiredQuickChatTasks(ctx context.Context, cutoff t
 }
 func (m *mockRepository) DeleteExpiredQuickChatTask(ctx context.Context, id string, cutoff time.Time) (bool, error) {
 	return false, nil
+}
+func (m *mockRepository) ListCoordinatorOriginTasks(ctx context.Context, workspaceID string) ([]*models.Task, error) {
+	return nil, nil
 }
 func (m *mockRepository) CountOpenWatcherCreatedTasks(_ context.Context, _, _ string) (int, error) {
 	return 0, nil
@@ -285,6 +291,9 @@ func (m *mockRepository) GetWorkflow(ctx context.Context, id string) (*models.Wo
 func (m *mockRepository) UpdateWorkflow(ctx context.Context, workflow *models.Workflow) error {
 	return nil
 }
+func (m *mockRepository) UpdateWorkflowFields(ctx context.Context, id string, update models.WorkflowFieldUpdate) (*models.Workflow, error) {
+	return nil, fmt.Errorf("workflow field updates are not configured in this fixture")
+}
 func (m *mockRepository) DeleteWorkflow(ctx context.Context, id string) error {
 	return nil
 }
@@ -343,6 +352,16 @@ func (m *mockRepository) CompleteActiveClarificationBundle(
 ) ([]*models.Message, bool, error) {
 	return nil, false, nil
 }
+func (m *mockRepository) CompleteActiveClarificationBundleWithAttachments(
+	context.Context,
+	string,
+	string,
+	map[string]interface{},
+	[]models.ClarificationAttachmentClaim,
+	models.ClarificationAttachmentScope,
+) ([]*models.Message, bool, []string, error) {
+	return nil, false, nil, nil
+}
 func (m *mockRepository) FinalizeClarificationResponseDelivery(
 	context.Context,
 	string,
@@ -361,6 +380,9 @@ func (m *mockRepository) RestoreActiveClarificationBundle(
 }
 func (m *mockRepository) UpdateMessage(ctx context.Context, message *models.Message) error {
 	return nil
+}
+func (m *mockRepository) UpdatePermissionPresentation(context.Context, models.PermissionPresentationUpdate) (*models.Message, bool, error) {
+	return nil, false, nil
 }
 func (m *mockRepository) ClaimPermissionResolution(context.Context, models.PermissionResolutionClaimRequest) (*models.PermissionResolutionClaimResult, error) {
 	return &models.PermissionResolutionClaimResult{Outcome: models.PermissionClaimNotFound}, nil

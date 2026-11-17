@@ -16,6 +16,10 @@ import type { PermissionKey } from "@/lib/agent-permissions";
 import { normalizeAgentProfile } from "@/lib/api/domains/agent-profile-normalize";
 import type { AgentProfileKind } from "@/lib/types/agent-profile";
 import type { AgentMcpDiscoveryResponse } from "@/lib/types/agent-mcp-discovery";
+import type {
+  CopilotPluginDiscoveryRequest,
+  CopilotPluginDiscoveryResponse,
+} from "@/lib/types/copilot-plugin-discovery";
 import type { MCPSelectionMode } from "@/lib/types/agent-profile";
 
 type ProfilePermissions = Record<PermissionKey, boolean>;
@@ -55,6 +59,21 @@ export async function listAgentDiscoveryAction(): Promise<ListAgentDiscoveryResp
   return agentSettingsRequest<ListAgentDiscoveryResponse>(`${apiBaseUrl}/api/v1/agents/discovery`);
 }
 
+export async function getCopilotPluginDiscoveryAction(
+  agentId: string,
+  payload: CopilotPluginDiscoveryRequest,
+  signal?: AbortSignal,
+): Promise<CopilotPluginDiscoveryResponse> {
+  return agentSettingsRequest<CopilotPluginDiscoveryResponse>(
+    `${apiBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/plugin-discovery`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+      signal: signal ?? AbortSignal.timeout(30_000),
+    },
+  );
+}
+
 export async function getAgentMcpDiscoveryAction(
   agentId: string,
 ): Promise<AgentMcpDiscoveryResponse> {
@@ -66,6 +85,19 @@ export async function getAgentMcpDiscoveryAction(
 export async function listAgentsAction(): Promise<ListAgentsResponse> {
   const res = await agentSettingsRequest<ListAgentsResponse>(`${apiBaseUrl}/api/v1/agents`);
   return { ...res, agents: (res.agents ?? []).map(normalizeAgentInPlace) };
+}
+export async function reorderAgentProfilesAction(
+  agentId: string,
+  profileIds: string[],
+): Promise<{ agent_id: string; profile_ids: string[]; revision: number }> {
+  return agentSettingsRequest<{ agent_id: string; profile_ids: string[]; revision: number }>(
+    `${apiBaseUrl}/api/v1/agents/${encodeURIComponent(agentId)}/profiles/order`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ profile_ids: profileIds }),
+      signal: AbortSignal.timeout(15_000),
+    },
+  );
 }
 
 export async function createAgentAction(payload: {
@@ -82,6 +114,7 @@ export async function createAgentAction(payload: {
       cursor_plugins_mcp_enabled?: boolean;
       mcp_selection_mode?: MCPSelectionMode;
       mcp_selected_servers?: string[];
+      copilot_selected_plugins?: string[];
       cli_flags?: CLIFlag[];
       command_prefix?: string;
       env_vars?: ProfileEnvVar[];
@@ -131,6 +164,7 @@ export async function createAgentProfileAction(
     cursor_plugins_mcp_enabled?: boolean;
     mcp_selection_mode?: MCPSelectionMode;
     mcp_selected_servers?: string[];
+    copilot_selected_plugins?: string[];
     cli_flags?: CLIFlag[];
     command_prefix?: string;
     provider_kind?: string;
@@ -169,6 +203,7 @@ export async function updateAgentProfileAction(
     cursor_plugins_mcp_enabled?: boolean;
     mcp_selection_mode?: MCPSelectionMode;
     mcp_selected_servers?: string[];
+    copilot_selected_plugins?: string[];
     enabled?: boolean;
     cli_flags?: CLIFlag[];
     command_prefix?: string;
@@ -288,9 +323,11 @@ function deleteAgentProfileError(error: unknown): DeleteProfileResult {
 
 export async function getAgentProfileMcpConfigAction(
   profileId: string,
+  init?: RequestInit,
 ): Promise<AgentProfileMcpConfig> {
   return agentSettingsRequest<AgentProfileMcpConfig>(
     `${apiBaseUrl}/api/v1/agent-profiles/${profileId}/mcp-config`,
+    init,
   );
 }
 
@@ -317,6 +354,7 @@ export type CommandPreviewRequest = {
   cli_passthrough: boolean;
   cli_flags: CLIFlag[];
   command_prefix?: string;
+  copilot_selected_plugins?: string[];
 };
 
 export type CommandPreviewResponse = {
@@ -328,6 +366,9 @@ export type CommandPreviewResponse = {
    * bridge, not the agent CLI it wraps.
    */
   flag_destination?: "agent_cli" | "acp_bridge";
+  deferred_plugin_ids?: string[];
+  deferred_plugin_count?: number;
+  command_incomplete?: boolean;
 };
 
 export async function previewAgentCommandAction(

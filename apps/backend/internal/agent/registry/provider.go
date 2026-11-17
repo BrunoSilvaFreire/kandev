@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/kandev/kandev/internal/agent/agents"
+	"github.com/kandev/kandev/internal/agent/managedruntime"
 	"github.com/kandev/kandev/internal/agent/runtime/routingerr"
 	agentruntime "github.com/kandev/kandev/internal/agentruntime"
 	"github.com/kandev/kandev/internal/common/logger"
@@ -47,6 +48,33 @@ func Provide(log *logger.Logger, codexAppServerEnabled ...bool) (*Registry, func
 		_ = reg.Register(agents.NewDynamicAgent())
 		_ = reg.Register(agents.NewMockAgent())
 		_ = reg.Register(agents.NewCodexAppServer(false))
+		if strings.EqualFold(os.Getenv("KANDEV_E2E_MOCK"), "true") &&
+			strings.EqualFold(os.Getenv("KANDEV_E2E_MOCK_COPILOT"), "true") {
+			// Browser coverage needs a disposable Copilot settings identity.
+			// Use the mock ACP peer so capability probes and accidental task
+			// launches never require a native Copilot install or authentication.
+			copilot := agents.NewMockAgentWithID(agents.CopilotACPAgentID, "Copilot", "Copilot")
+			// Keep the disposable identity out of the default-profile seed,
+			// which selects the first launchable profile by display order.
+			copilot.SetDisplayOrder(1000)
+			if err := reg.Register(copilot); err != nil {
+				return nil, nil, err
+			}
+			configureMockAgent(reg, agents.CopilotACPAgentID, log)
+		}
+		if strings.EqualFold(os.Getenv("KANDEV_E2E_MOCK"), "true") &&
+			strings.EqualFold(os.Getenv("KANDEV_E2E_MOCK_DEVIN"), "true") {
+			// Browser coverage needs a disposable Devin settings identity. The
+			// mock ACP peer supplies deterministic modes and capability
+			// snapshots without a native install or account.
+			devin := agents.NewMockAgentWithID(agents.DevinACPAgentID, "Devin", "Devin")
+			// Keep the disposable identity out of the default-profile seed.
+			devin.SetDisplayOrder(1001)
+			if err := reg.Register(devin); err != nil {
+				return nil, nil, err
+			}
+			configureMockAgent(reg, agents.DevinACPAgentID, log)
+		}
 		configureMockAgent(reg, "mock-agent", log)
 		if strings.EqualFold(os.Getenv("KANDEV_E2E_MOCK"), "true") &&
 			strings.EqualFold(os.Getenv("KANDEV_E2E_MOCK_AUGGIE"), "true") {
@@ -141,6 +169,23 @@ func (r *Registry) resolveProviderCommand(
 		Runtime:               agentruntime.RuntimeStandalone,
 		ManagedRuntimeVersion: managedRuntimeVersion,
 	}
+	if openCode, isOpenCode := ag.(*agents.OpenCodeACP); isOpenCode {
+		selection, err := openCode.ResolveSelectedRuntime(ctx)
+		if err != nil {
+			return nil, nil, false
+		}
+		opts.ManagedRuntimeFamily = selection.Family
+		opts.ManagedRuntimeSource = selection.Source
+		opts.ManagedRuntimeVersion = selection.Version
+		if selection.Source == managedruntime.OpenCodeSourceNative && selection.Spec.NativeBinaryOnPath() {
+			native, found, err := agents.DetectOpenCodeNativeRuntime(ctx)
+			if err != nil || !found {
+				return nil, nil, false
+			}
+			opts.PreferNativeBinary = true
+			opts.NativeRuntimeVersion = native.Version
+		}
+	}
 	cmd := ag.BuildCommand(opts)
 	if cmd.IsEmpty() {
 		return nil, nil, false
@@ -163,6 +208,13 @@ func (r *Registry) resolveManagedProviderVersion(
 	managed, ok := ag.(agents.ManagedNPMRuntimeAgent)
 	if !ok {
 		return "", true
+	}
+	if openCode, ok := ag.(*agents.OpenCodeACP); ok {
+		selection, err := openCode.ResolveSelectedRuntime(ctx)
+		if err != nil {
+			return "", false
+		}
+		return selection.Version, true
 	}
 	selectionStore := r.managedRuntimeSelectionReader()
 	if selectionStore == nil {

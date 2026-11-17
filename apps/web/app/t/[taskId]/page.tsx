@@ -1,5 +1,4 @@
 import { StateHydrator } from "@/components/state-hydrator";
-import { readLayoutDefaults } from "@/lib/layout/read-layout-defaults";
 import {
   type FetchedSessionData,
   extractInitialRepositories,
@@ -30,7 +29,6 @@ export default async function TaskPage({
 }) {
   const { taskId } = await params;
   const search = await searchParams;
-  const defaultLayouts = await readLayoutDefaults();
 
   let fetchedData: FetchedSessionData | null = null;
   try {
@@ -64,7 +62,7 @@ export default async function TaskPage({
           initialRepositories={extractInitialRepositories(initialState, task)}
           initialScripts={extractInitialScripts(initialState, task)}
           initialTerminals={initialTerminals}
-          defaultLayouts={defaultLayouts}
+          defaultLayouts={{}}
           initialLayout={search.layout}
           urlSimple={search.simple}
           urlMode={search.mode}

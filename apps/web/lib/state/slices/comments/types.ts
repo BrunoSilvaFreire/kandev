@@ -86,6 +86,7 @@ export type WalkthroughComment = CommentBase & {
   taskId: string;
   walkthroughId?: string;
   walkthroughTitle?: string;
+  walkthroughUpdatedAt?: string;
   stepIndex: number;
   stepCount: number;
   repo?: string;
@@ -109,9 +110,12 @@ export type MessageTextAnchor = {
 
 export type AgentMessageComment = CommentBase & {
   source: "agent-message";
+  /** Chat message ID, or the Office thread comment ID when `authorName` is set. */
   messageId: string;
   selectedText: string;
   anchor: MessageTextAnchor;
+  /** Set for extracts taken from an Office thread comment: the comment author's display name. */
+  authorName?: string;
 };
 
 /** A selection in a non-plan task document, carried as pending chat context. */
@@ -121,6 +125,11 @@ export type DocumentComment = CommentBase & {
   revision: number;
   selectedText: string;
 };
+
+/** Comment-store scope for pending extracts of an Office task thread (no chat session exists). */
+export function officeTaskCommentScope(taskId: string): string {
+  return `office-task:${taskId}`;
+}
 
 export type Comment =
   | DiffComment
@@ -184,6 +193,7 @@ export type CommentsActions = {
   clearPending: () => void;
   setEditingComment: (commentId: string | null) => void;
   markCommentsSent: (commentIds: string[]) => void;
+  markCommentsSentIfUnchanged: (comments: AgentMessageComment[]) => void;
   clearSessionComments: (sessionId: string) => void;
   hydrateSession: (sessionId: string) => void;
   /** Remove an acknowledged legacy plan row from memory without rewriting storage. */

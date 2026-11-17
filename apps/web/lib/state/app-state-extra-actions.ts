@@ -2,11 +2,11 @@ import type { UISliceActions as UIA } from "./slices/ui/types";
 import type {
   SystemSliceActions,
   AutomationsSliceActions,
+  CoordinatorsSliceActions,
   FeaturesSliceActions,
   AuthSliceActions,
   GitHubSliceActions,
   GitLabSliceActions,
-  AzureDevOpsSliceActions,
   JiraSliceActions,
   LinearSliceActions,
   OfficeSliceActions,
@@ -27,11 +27,11 @@ export type AppStateExtraActions = Pick<UIA, "setThreadActiveView" | "createThre
   LinearSliceActions &
   OfficeSliceActions &
   import("./store-reexports").WorkspaceSourceStoreState &
-  AzureDevOpsSliceActions &
   SystemSliceActions &
   FeaturesSliceActions &
   AuthSliceActions &
   AutomationsSliceActions &
+  CoordinatorsSliceActions &
   PluginsSliceActions &
   ReviewSliceActions &
   NeedsYouInboxSliceActions &

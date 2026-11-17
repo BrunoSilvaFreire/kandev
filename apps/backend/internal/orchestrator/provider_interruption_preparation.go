@@ -39,12 +39,20 @@ func (s *Service) stopFailedContinuationRestore(ctx context.Context, taskID, ses
 }
 
 func (s *Service) retryContinuationPreparation(ctx context.Context, taskID, sessionID string, entry *transientRetryEntry, failure error) bool {
-	if ctx.Err() != nil || entry.attempt >= transientMaxAttempts {
+	if ctx.Err() != nil || entry.attempt >= entry.policy.maxAttempts() {
 		return false
 	}
-	classified := routingerr.Classify(routingerr.Input{Phase: routingerr.PhaseSessionInit, Stderr: failure.Error()})
+	classificationFailure := failure
+	var restoreFailure *agentruntime.RestoreRequiredError
+	if errors.As(failure, &restoreFailure) {
+		if restoreFailure.Decision.Reason != agentruntime.RestoreReasonTransport || restoreFailure.Cause == nil {
+			return false
+		}
+		classificationFailure = restoreFailure.Cause
+	}
+	classified := routingerr.Classify(routingerr.Input{Phase: routingerr.PhaseSessionInit, Stderr: classificationFailure.Error()})
 	var typed *routingerr.Error
-	if errors.As(failure, &typed) {
+	if errors.As(classificationFailure, &typed) {
 		classified = typed
 	}
 	if classified.Confidence != routingerr.ConfHigh || routingerr.Decide(routingerr.ContextKanban, classified, time.Now().UTC()) != routingerr.DecisionShortRetry {
@@ -98,7 +106,7 @@ func (s *Service) createContinuationRecoveryMessage(ctx context.Context, data wa
 	entry.mu.Unlock()
 	if data.RecoveryDisposition == "" {
 		data.RecoveryDisposition = recoveryDispositionManual
-		if data.RecoveryAttemptsStarted >= transientMaxAttempts {
+		if data.RecoveryAttemptsStarted >= entry.policy.maxAttempts() {
 			data.RecoveryDisposition = recoveryDispositionExhausted
 		}
 	}

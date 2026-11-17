@@ -54,11 +54,8 @@ export function SidebarFilterBar() {
   const { t } = useTranslation();
   const filterTriggerRef = useRef<HTMLButtonElement>(null);
   const workspaceId = useAppStore((state) => state.workspaces.activeId);
-  const draft = useAppStore((s) => selectSidebarViews(s).draft);
-  const activeViewId = useAppStore((s) => selectSidebarViews(s).activeViewId);
   const views = useAppStore((s) => selectSidebarViews(s).views);
   const setActiveView = useAppStore((s) => s.setSidebarActiveView);
-  const hasDraft = !!draft && draft.baseViewId === activeViewId;
   const {
     open,
     onOpenChange,
@@ -132,12 +129,6 @@ export function SidebarFilterBar() {
               aria-label={t("task:sidebarFilters")}
             >
               <IconAdjustments className="h-4 w-4" />
-              {hasDraft && (
-                <span
-                  className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-amber-500 md:right-1 md:top-1"
-                  data-testid="sidebar-filter-gear-indicator"
-                />
-              )}
             </Button>
           }
         />

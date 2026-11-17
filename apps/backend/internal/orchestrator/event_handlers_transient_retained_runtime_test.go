@@ -18,6 +18,7 @@ import (
 func TestTransientReplayUsesRetainedRuntime(t *testing.T) {
 	svc, _ := newTransientTestService(t)
 	t.Cleanup(svc.cancelAllTransientRetries)
+	installInterruptionTurnService(t, svc)
 	mgr := configureRetainedReplayRuntime(t, svc)
 	armTransientPromptEvidence(svc)
 	svc.rememberTurnPrompt("s1", "retry the request", "", false, nil)
@@ -39,6 +40,40 @@ func TestTransientReplayUsesRetainedRuntime(t *testing.T) {
 	require.Empty(t, mgr.stopAgentArgs, "a live retained runtime must not be stopped before replay")
 	require.Len(t, mgr.capturedPromptCalls, 1)
 	require.Equal(t, "execution-1", mgr.capturedPromptCalls[0].ExecutionID)
+}
+
+func TestRetainedRetryCancellationAfterFailedReplayKeepsRuntime(t *testing.T) {
+	svc, messages := newTransientTestService(t)
+	t.Cleanup(svc.cancelAllTransientRetries)
+	mgr := configureRetainedReplayRuntime(t, svc)
+	armTransientPromptEvidence(svc)
+	svc.rememberTurnPrompt("s1", "retry the request", "", false, nil)
+	svc.handleAgentTurnFailed(context.Background(), retainedTurnFailureDataForReplay())
+
+	value, ok := svc.transientRetries.Load("s1")
+	require.True(t, ok)
+	entry := value.(*transientRetryEntry)
+	entry.mu.Lock()
+	entry.started = 1
+	entry.mu.Unlock()
+	require.Empty(t, entry.acceptedExecution)
+
+	require.True(t, svc.CancelTransientRetry(context.Background(), "t1", "s1"))
+	_, active := svc.transientRetries.Load("s1")
+	require.False(t, active)
+	require.Zero(t, mgr.cancelAgentCalls.Load())
+	require.Empty(t, mgr.stopAgentArgs)
+	require.Empty(t, mgr.stopAgentWithReasonArgs)
+	require.True(t, mgr.isAgentRunning)
+	var failures []map[string]interface{}
+	for _, message := range messages.sessionMessages {
+		if message.metadata["runtime_retained"] == true {
+			failures = append(failures, message.metadata)
+		}
+	}
+	require.Len(t, failures, 1)
+	require.Equal(t, "cancelled", failures[0]["recovery_disposition"])
+	require.Equal(t, 1, failures[0]["attempts_started"])
 }
 
 func TestRetainedFailureAcknowledgesAcceptedRetryOwnership(t *testing.T) {
@@ -237,7 +272,10 @@ func TestRetainedRuntimeConfirmedAbsenceUsesExistingReplayFallback(t *testing.T)
 	probe := &retainedRuntimeProbeAgentManager{mockAgentManager: mgr, running: false}
 	svc.agentManager = probe
 
-	svc.handleAgentTurnFailed(context.Background(), retainedTurnFailureDataForReplay())
+	data := retainedTurnFailureDataForReplay()
+	data.ErrorMessage = overloaded529
+	data.ProviderError = nil
+	svc.handleAgentTurnFailed(context.Background(), data)
 	value, ok := svc.transientRetries.Load("s1")
 	require.True(t, ok)
 	entry := value.(*transientRetryEntry)
@@ -411,4 +449,39 @@ func retainedTurnFailureDataForReplay() watcher.AgentEventData {
 		},
 		EvidenceKnown: true,
 	}
+}
+
+func TestRetainedRuntimeResourceRefusal(t *testing.T) {
+	svc, messageCreator := newTransientTestService(t)
+	t.Cleanup(svc.cancelAllTransientRetries)
+	mgr := configureRetainedReplayRuntime(t, svc)
+	probe := &retainedRuntimeProbeAgentManager{mockAgentManager: mgr, err: errors.New("readiness failed")}
+	svc.agentManager = probe
+	armTransientPromptEvidence(svc)
+	svc.rememberTurnPrompt("s1", "retry the request", "", false, nil)
+
+	data := watcher.AgentEventData{
+		TaskID: "t1", SessionID: "s1", AgentExecutionID: "execution-1", AgentID: "cursor-acp",
+		OwnerKind: "task", AgentProfileID: "profile-cursor", TurnID: "turn-1", PromptGeneration: 7,
+		ErrorMessage:             "Error: RetriableError: [resource_exhausted] Error",
+		PromptFailureDisposition: streams.PromptFailureDispositionRetainRuntime,
+		ProviderError: &streams.ProviderError{
+			Source: streams.ProviderErrorSourceCursorACP, ProviderID: "cursor-acp",
+			Message: "Error: RetriableError: [resource_exhausted] Error",
+		},
+		EvidenceKnown: true,
+	}
+
+	svc.handleAgentTurnFailed(context.Background(), data)
+	value, ok := svc.transientRetries.Load("s1")
+	require.True(t, ok)
+	entry := value.(*transientRetryEntry)
+	require.True(t, entry.claim())
+	svc.retryTransientPrompt(entry.retryCtx, "t1", "s1", "execution-1")
+
+	_, ok = svc.transientRetries.Load("s1")
+	require.False(t, ok, "refused retry must clear transient retry entry")
+	require.NotEmpty(t, messageCreator.sessionMessages)
+	last := messageCreator.sessionMessages[len(messageCreator.sessionMessages)-1]
+	require.Equal(t, "refused", last.metadata["recovery_disposition"])
 }

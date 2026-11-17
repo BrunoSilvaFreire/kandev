@@ -52,8 +52,9 @@ type Service struct {
 }
 
 type sessionAdmission struct {
-	mu   sync.Mutex
-	refs int
+	gate       *sessionAdmissionGate
+	refs       int
+	promptRefs int
 }
 
 type sessionAdmissionContextKey struct{}
@@ -328,7 +329,8 @@ func (s *Service) SetSessionAutoMerge(
 // WithSessionAdmission runs fn under the per-session queue admission lock.
 // All queue insertion and mutation paths use the same lock. The callback must
 // complete synchronously; queue methods called with its context reuse the held
-// lock.
+// lock. Acquisition has its own bounded context; admitted work retains the
+// caller's context and error semantics.
 func (s *Service) WithSessionAdmission(ctx context.Context, sessionID string, fn func(context.Context) error) error {
 	if fn == nil {
 		return errors.New("session admission callback is nil")
@@ -338,47 +340,101 @@ func (s *Service) WithSessionAdmission(ctx context.Context, sessionID string, fn
 		if token.sessionID == sessionID {
 			return fn(ctx)
 		}
-		return s.withSessionAdmissionLock(ctx, sessionID, token.afterLifecycleUnlock, fn)
+		waitCtx, cancel, ownBudget := admissionWaitBudget(ctx)
+		defer cancel()
+		return s.withSessionAdmissionLock(waitCtx, ctx, sessionID, token.afterLifecycleUnlock, ownBudget, fn)
 	}
 
 	var afterLifecycleUnlock []func()
-	s.lifecycleMu.RLock()
+	waitCtx, cancel, ownBudget := admissionWaitBudget(ctx)
+	defer cancel()
+	if err := rlockWithContext(waitCtx, &s.lifecycleMu); err != nil {
+		return admissionWaitError(err, ownBudget)
+	}
 	defer func() {
 		s.lifecycleMu.RUnlock()
 		for _, callback := range afterLifecycleUnlock {
 			callback()
 		}
 	}()
-	return s.withSessionAdmissionLock(ctx, sessionID, &afterLifecycleUnlock, fn)
+	return s.withSessionAdmissionLock(waitCtx, ctx, sessionID, &afterLifecycleUnlock, ownBudget, fn)
+}
+
+// WithPromptAdmission marks prompt dispatches while they wait for or hold the
+// shared session admission gate. Other queue operations do not count as work
+// that a user cancellation must interrupt.
+func (s *Service) WithPromptAdmission(ctx context.Context, sessionID string, fn func(context.Context) error) error {
+	if sessionID == "" {
+		return s.WithSessionAdmission(ctx, sessionID, fn)
+	}
+	s.admissionMu.Lock()
+	entry := s.admissions[sessionID]
+	if entry == nil {
+		entry = &sessionAdmission{gate: newSessionAdmissionGate()}
+		s.admissions[sessionID] = entry
+	}
+	entry.promptRefs++
+	s.admissionMu.Unlock()
+	defer func() {
+		s.admissionMu.Lock()
+		entry.promptRefs--
+		if entry.refs == 0 && entry.promptRefs == 0 && s.admissions[sessionID] == entry {
+			delete(s.admissions, sessionID)
+		}
+		s.admissionMu.Unlock()
+	}()
+	return s.WithSessionAdmission(ctx, sessionID, fn)
+}
+
+// SessionAdmissionActive reports whether sessionID's prompt admission gate is
+// held by or awaiting a prompt dispatch. Generic queue admissions are excluded.
+func (s *Service) SessionAdmissionActive(sessionID string) bool {
+	if s == nil || sessionID == "" {
+		return false
+	}
+	s.admissionMu.Lock()
+	defer s.admissionMu.Unlock()
+	entry := s.admissions[sessionID]
+	return entry != nil && entry.promptRefs > 0
 }
 
 func (s *Service) withSessionAdmissionLock(
-	ctx context.Context,
+	waitCtx context.Context,
+	callbackCtx context.Context,
 	sessionID string,
 	afterLifecycleUnlock *[]func(),
+	ownBudget bool,
 	fn func(context.Context) error,
 ) error {
 	s.admissionMu.Lock()
 	entry := s.admissions[sessionID]
 	if entry == nil {
-		entry = &sessionAdmission{}
+		entry = &sessionAdmission{gate: newSessionAdmissionGate()}
 		s.admissions[sessionID] = entry
 	}
 	entry.refs++
 	s.admissionMu.Unlock()
 
-	entry.mu.Lock()
-	defer func() {
-		entry.mu.Unlock()
+	if err := entry.gate.lock(waitCtx); err != nil {
 		s.admissionMu.Lock()
 		entry.refs--
-		if entry.refs == 0 && s.admissions[sessionID] == entry {
+		if entry.refs == 0 && entry.promptRefs == 0 && s.admissions[sessionID] == entry {
+			delete(s.admissions, sessionID)
+		}
+		s.admissionMu.Unlock()
+		return admissionWaitError(err, ownBudget)
+	}
+	defer func() {
+		entry.gate.unlock()
+		s.admissionMu.Lock()
+		entry.refs--
+		if entry.refs == 0 && entry.promptRefs == 0 && s.admissions[sessionID] == entry {
 			delete(s.admissions, sessionID)
 		}
 		s.admissionMu.Unlock()
 	}()
 
-	admittedCtx := context.WithValue(ctx, sessionAdmissionContextKey{}, sessionAdmissionToken{
+	admittedCtx := context.WithValue(callbackCtx, sessionAdmissionContextKey{}, sessionAdmissionToken{
 		service: s, sessionID: sessionID, afterLifecycleUnlock: afterLifecycleUnlock,
 	})
 	return fn(admittedCtx)
@@ -1353,16 +1409,6 @@ func (s *Service) resolveAdmissionAutoMergePolicy(
 	return nil
 }
 
-func (s *Service) autoMergeCandidate(
-	ctx context.Context,
-	identity *QueueSessionIdentity,
-	candidate *QueuedMessage,
-	claim *QueueAttachmentClaim,
-	policy *AutoMergePolicy,
-) (*QueuedMessage, bool, error) {
-	return s.autoMergeCandidateAtWorkflowEntry(ctx, identity, nil, candidate, claim, policy)
-}
-
 func (s *Service) autoMergeCandidateAtWorkflowEntry(
 	ctx context.Context,
 	identity *QueueSessionIdentity,
@@ -1535,17 +1581,6 @@ func (s *Service) finalizeAutoMerge(
 		return merged
 	}
 	return source
-}
-
-func (s *Service) insertQueueMessage(
-	ctx context.Context,
-	identity *QueueSessionIdentity,
-	msg *QueuedMessage,
-	claim *QueueAttachmentClaim,
-	maxPerSession int,
-	policy *AutoMergePolicy,
-) error {
-	return s.insertQueueMessageAtWorkflowEntry(ctx, identity, nil, msg, claim, maxPerSession, policy)
 }
 
 func (s *Service) insertQueueMessageAtWorkflowEntry(
@@ -2832,10 +2867,64 @@ func (s *Service) AcknowledgeSendNowClaim(ctx context.Context, claim *SendNowCla
 	return nil
 }
 
+// CanReleaseSendNowClaim reports whether an unrestorable claim still owns its
+// sources and can be released. It does not mutate the queue, so a status write
+// that follows it can retry while the claim remains available.
+func (s *Service) CanReleaseSendNowClaim(ctx context.Context, claim *SendNowClaim) (bool, error) {
+	if claim == nil {
+		return false, nil
+	}
+	sessionID, err := sendNowClaimSessionID(claim)
+	if err != nil {
+		return false, err
+	}
+	var canRelease bool
+	if err := s.WithSessionAdmission(ctx, sessionID, func(admittedCtx context.Context) error {
+		var releaseErr error
+		canRelease, releaseErr = s.repo.CanReleaseSendNowClaim(admittedCtx, claim)
+		return releaseErr
+	}); err != nil {
+		return false, err
+	}
+	return canRelease, nil
+}
+
+// ReleaseSendNowClaim removes an unrestorable claim and any source rows it
+// still owns. A false settled result means a successor owns a surviving source,
+// so the message must not be marked not delivered.
+func (s *Service) ReleaseSendNowClaim(ctx context.Context, claim *SendNowClaim) (bool, error) {
+	if claim == nil {
+		return false, nil
+	}
+	sessionID, err := sendNowClaimSessionID(claim)
+	if err != nil {
+		return false, err
+	}
+	var settled bool
+	if err := s.WithSessionAdmission(ctx, sessionID, func(admittedCtx context.Context) error {
+		var releaseErr error
+		settled, releaseErr = s.repo.ReleaseSendNowClaim(admittedCtx, claim)
+		return releaseErr
+	}); err != nil {
+		return false, err
+	}
+	if settled {
+		s.logger.Info("released unrestorable send-now queue claim",
+			zap.String("session_id", sessionID),
+			zap.String("claim_id", claim.ClaimID),
+			zap.Int("source_count", len(claim.Sources)))
+	}
+	return settled, nil
+}
+
 type pendingSendNowClaimRepository interface {
 	ListPendingSendNowClaims(context.Context) ([]PendingSendNowClaim, error)
 	MarkPendingSendNowClaimAccepted(context.Context, *SendNowClaim) error
 	DeletePendingSendNowClaim(context.Context, *SendNowClaim) error
+}
+
+type pendingSendNowClaimDeliveryRepository interface {
+	SetPendingSendNowClaimDelivery(context.Context, *SendNowClaim, string, string, string) error
 }
 
 // PendingSendNowClaimPersistenceAvailable reports whether ordinary claimed
@@ -2887,10 +2976,40 @@ func (s *Service) DeletePendingSendNowClaim(ctx context.Context, claim *SendNowC
 	})
 }
 
+// SetPendingSendNowClaimDelivery records the negotiated protocol and immutable
+// submission hash before the replacement prompt reaches the harness.
+func (s *Service) SetPendingSendNowClaimDelivery(
+	ctx context.Context,
+	claim *SendNowClaim,
+	protocol, submissionID, payloadHash string,
+) error {
+	repo, ok := s.repo.(pendingSendNowClaimDeliveryRepository)
+	if !ok {
+		if protocol != DeliveryProtocolV1 {
+			return nil
+		}
+		return errors.New("pending Send Now claim delivery persistence unavailable")
+	}
+	if claim == nil {
+		return ErrSendNowClaimChanged
+	}
+	sessionID, err := sendNowClaimSessionID(claim)
+	if err != nil {
+		return err
+	}
+	return s.WithSessionAdmission(ctx, sessionID, func(admittedCtx context.Context) error {
+		return repo.SetPendingSendNowClaimDelivery(admittedCtx, claim, protocol, submissionID, payloadHash)
+	})
+}
+
 type pendingQueueDispatchRepository interface {
 	ListPendingQueueDispatches(context.Context) ([]PendingQueueDispatch, error)
 	MarkPendingQueueDispatchAccepted(context.Context, *QueuedMessage) error
 	DeletePendingQueueDispatch(context.Context, *QueuedMessage) error
+}
+
+type pendingQueueDispatchDeliveryRepository interface {
+	SetPendingQueueDispatchDelivery(context.Context, *QueuedMessage, string, string, string) error
 }
 
 // PendingQueueDispatchPersistenceAvailable reports whether ordinary dequeues
@@ -2921,11 +3040,53 @@ func (s *Service) MarkPendingQueueDispatchAccepted(
 	})
 }
 
+// SetPendingQueueDispatchDelivery records the negotiated protocol and
+// immutable submission hash before the ordinary prompt reaches the harness.
+func (s *Service) SetPendingQueueDispatchDelivery(
+	ctx context.Context,
+	msg *QueuedMessage,
+	protocol, submissionID, payloadHash string,
+) error {
+	repo, ok := s.repo.(pendingQueueDispatchDeliveryRepository)
+	if !ok {
+		if protocol != DeliveryProtocolV1 {
+			return nil
+		}
+		return errors.New("pending queue dispatch delivery persistence unavailable")
+	}
+	if msg == nil {
+		return ErrQueueDispatchClaimChanged
+	}
+	return s.WithSessionAdmission(ctx, msg.SessionID, func(admittedCtx context.Context) error {
+		return repo.SetPendingQueueDispatchDelivery(admittedCtx, msg, protocol, submissionID, payloadHash)
+	})
+}
+
 // DeletePendingQueueDispatch acknowledges the exact recovered or accepted
 // ordinary dispatch attempt carried by msg.
 func (s *Service) DeletePendingQueueDispatch(ctx context.Context, msg *QueuedMessage) error {
 	return s.WithSessionAdmission(ctx, msg.SessionID, func(admittedCtx context.Context) error {
 		return s.deletePendingQueueDispatch(admittedCtx, msg)
+	})
+}
+
+// AcknowledgeDurablePendingQueueDispatch removes the exact pending claim only
+// after its matching retained submission has authoritative terminal evidence.
+// Ordinary dispatch recovery deliberately keeps this claim until then.
+func (s *Service) AcknowledgeDurablePendingQueueDispatch(ctx context.Context, msg *QueuedMessage) error {
+	if msg == nil {
+		return errors.New("queued message is nil")
+	}
+	protocol, submissionID, _ := msg.DeliverySubmission()
+	if protocol != DeliveryProtocolV1 || submissionID == "" {
+		return errors.New("durable queue claim identity is incomplete")
+	}
+	repo, ok := s.repo.(pendingQueueDispatchRepository)
+	if !ok {
+		return errors.New("pending queue dispatch persistence unavailable")
+	}
+	return s.WithSessionAdmission(ctx, msg.SessionID, func(admittedCtx context.Context) error {
+		return repo.DeletePendingQueueDispatch(admittedCtx, msg)
 	})
 }
 
@@ -3257,6 +3418,28 @@ func (s *Service) PurgeDeletedSession(ctx context.Context, identity QueueSession
 	})
 }
 
+// ListEntries returns the current queue entries for a session. Unlike
+// GetStatus, it preserves storage and admission errors so callers can fail
+// closed when queue ownership must be proven.
+func (s *Service) ListEntries(ctx context.Context, sessionID string) ([]QueuedMessage, error) {
+	if s == nil {
+		return nil, errors.New("message queue is unavailable")
+	}
+	var entries []QueuedMessage
+	err := s.WithSessionAdmission(ctx, sessionID, func(admittedCtx context.Context) error {
+		listed, listErr := s.repo.ListBySession(admittedCtx, sessionID)
+		if listErr != nil {
+			return listErr
+		}
+		entries = listed
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
 // GetStatus returns the full pending list and capacity info for a session.
 func (s *Service) GetStatus(ctx context.Context, sessionID string) *QueueStatus {
 	maxPerSession := s.MaxPerSession()
@@ -3389,12 +3572,18 @@ func (s *Service) Snapshot(ctx context.Context, identity QueueSessionIdentity) (
 func (s *Service) CountPendingByTaskIDs(ctx context.Context, taskIDs []string) (map[string]int, error) {
 	counts, err := s.repo.CountPendingByTaskIDs(ctx, taskIDs)
 	if err != nil {
-		s.logger.Error("count pending by task ids failed",
-			zap.Int("task_count", len(taskIDs)),
-			zap.Error(err))
+		if !isCanceledRequestError(ctx, err) {
+			s.logger.Error("count pending by task ids failed",
+				zap.Int("task_count", len(taskIDs)),
+				zap.Error(err))
+		}
 		return nil, err
 	}
 	return counts, nil
+}
+
+func isCanceledRequestError(ctx context.Context, err error) bool {
+	return errors.Is(ctx.Err(), context.Canceled) && errors.Is(err, context.Canceled)
 }
 
 // CountPendingByTask returns the pending prompt count for one task.

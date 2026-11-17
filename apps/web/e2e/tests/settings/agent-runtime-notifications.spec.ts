@@ -1,6 +1,25 @@
 import { test } from "../../fixtures/test-base";
 import { managedFallbackAwareness } from "./agent-runtime-fallback-helpers";
-import { runtimeAwareness } from "./agent-runtime-notifications-helpers";
+import { backendRuntimeUpdateSummary } from "./agent-runtime-summary-backend-helpers";
+import { localizedReleaseNotice, runtimeAwareness } from "./agent-runtime-notifications-helpers";
+
+// @covers AC-PLATFORM-I18N-001.1
+test("application release notices use the active language", async ({
+  testPage,
+  backend,
+  prCapture,
+}) => {
+  await localizedReleaseNotice(testPage, backend.frontendUrl, prCapture);
+});
+
+test("backend startup and reconnect deliver one delayed runtime summary", async ({
+  testPage,
+  backend,
+  apiClient,
+}) => {
+  test.setTimeout(120_000);
+  await backendRuntimeUpdateSummary(testPage, backend, apiClient, false);
+});
 
 test("runtime notices, saved consent and native guidance work outside Settings", async ({
   testPage,

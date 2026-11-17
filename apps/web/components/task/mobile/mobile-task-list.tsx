@@ -8,10 +8,12 @@ import { applyView } from "@/lib/sidebar/apply-view";
 import { useAppStore } from "@/components/state-provider";
 import { useEffectiveSidebarView } from "@/hooks/domains/sidebar/use-effective-sidebar-view";
 import { useSidebarTaskPrefs } from "@/hooks/domains/sidebar/use-sidebar-task-prefs";
+import { useUnreadTaskDotDisplay } from "@/hooks/domains/sidebar/use-unread-task-dot-display";
 import { buildMobileTaskSwitcherProps } from "./session-task-switcher-sheet-props";
 import { SidebarTaskQueryStatus } from "../sidebar-task-query-status";
 import { SidebarTaskPagination } from "../sidebar-task-pagination";
 import { groupSidebarTaskPage } from "../task-session-sidebar-grouped-view";
+import { sidebarSortHasKey } from "@/lib/sidebar/sidebar-sort-chain";
 import type { SidebarTaskPageEntry, SidebarTaskPageResponse } from "@/lib/types/http";
 function useSidebarGroupToggle(viewId: string) {
   const toggleSidebarGroupCollapsed = useAppStore((s) => s.toggleSidebarGroupCollapsed);
@@ -37,8 +39,6 @@ export type MobileTaskListProps = {
   onArchiveTask: (taskId: string, opts?: { cascade?: boolean }) => void;
   onDeleteTask: (taskId: string) => Promise<void> | void;
   onDetachTask: (taskId: string) => Promise<void> | void;
-  archivingTaskId?: string | null;
-  isArchiving?: boolean;
   onNestTask?: (taskId: string, parentTaskId: string) => void;
   onLinkPullRequest?: (taskId: string, taskTitle?: string) => void;
   onLinkIssue?: (taskId: string, taskTitle?: string) => void;
@@ -54,6 +54,7 @@ export type MobileTaskListProps = {
   pageEntries?: SidebarTaskPageEntry[];
   page?: SidebarTaskPageResponse | null;
   pagePending?: boolean;
+  pageTransitioning?: boolean;
   pageError?: string | null;
   pageCanRetry?: boolean;
   onPageChange?: (page: number, afterSuccess: () => void) => void;
@@ -77,6 +78,7 @@ export function MobileTaskList(props: MobileTaskListProps) {
   } = useSidebarTaskPrefs();
   const collapsedSubtaskParents = useAppStore((s) => s.collapsedSubtaskParents);
   const toggleSubtaskCollapsed = useAppStore((s) => s.toggleSubtaskCollapsed);
+  const unreadDotDisplay = useUnreadTaskDotDisplay();
   const handleToggleGroup = useSidebarGroupToggle(view.id);
   // See useGroupedSidebarView: the executorType group label is catalog-backed.
   const { i18n } = useTranslation();
@@ -113,8 +115,10 @@ export function MobileTaskList(props: MobileTaskListProps) {
     onReorderGroup: handleReorderGroup,
     onReorderSubtasks: handleReorderSubtasks,
     pinnedTaskIds,
-    showActivityTime: view.sort.key === "lastActivityAt",
+    showActivityTime: sidebarSortHasKey(view.sort, "lastActivityAt"),
+    groupIndent: view.groupIndent,
     taskRowPresentation: view.taskRow,
+    ...unreadDotDisplay,
   });
   return (
     <>
@@ -131,7 +135,7 @@ export function MobileTaskList(props: MobileTaskListProps) {
       {!(props.pageError && !props.page && !props.loadError) && <TaskSwitcher {...switcherProps} />}
       <SidebarTaskPagination
         page={props.page ?? null}
-        pending={props.pagePending ?? false}
+        pending={props.pagePending === true || props.pageTransitioning === true}
         onPageChange={(nextPage) =>
           props.onPageChange?.(nextPage, () =>
             props.scrollContainerRef?.current?.scrollTo({ top: 0 }),

@@ -31,6 +31,7 @@ type Config struct {
 	// live under this root.
 	HomeDir                string                       `mapstructure:"homeDir"`
 	Server                 ServerConfig                 `mapstructure:"server"`
+	Notifications          NotificationsConfig          `mapstructure:"notifications"`
 	Tasks                  TasksConfig                  `mapstructure:"tasks"`
 	Credentials            CredentialsConfig            `mapstructure:"credentials"`
 	Limits                 LimitsConfig                 `mapstructure:"limits"`
@@ -57,6 +58,13 @@ type Config struct {
 	Source                 ConfigSource                 `mapstructure:"-" json:"-"`
 }
 
+// NotificationsConfig contains process-wide notification delivery settings.
+type NotificationsConfig struct {
+	WebPushSubject              string `mapstructure:"webPushSubject"`
+	WebPushAllowedHosts         string `mapstructure:"webPushAllowedHosts"`
+	WebhookAllowPrivateNetworks bool   `mapstructure:"webhookAllowPrivateNetworks"`
+}
+
 // TasksConfig contains task lifecycle startup limits.
 type TasksConfig struct {
 	PreparationTimeout time.Duration `mapstructure:"preparationTimeout"`
@@ -64,7 +72,18 @@ type TasksConfig struct {
 	// session reconciliation sweep classifies an active session with no live
 	// execution as stalled (issue #3712). The orphaned-session healing grace
 	// window is twice this value.
-	StallDetectionThreshold time.Duration `mapstructure:"stallDetectionThreshold"`
+	StallDetectionThreshold time.Duration           `mapstructure:"stallDetectionThreshold"`
+	DeliveryRetention       DeliveryRetentionConfig `mapstructure:"deliveryRetention"`
+}
+
+// DeliveryRetentionConfig bounds the backend's redundant durable-delivery evidence.
+type DeliveryRetentionConfig struct {
+	PayloadGrace time.Duration `mapstructure:"payloadGrace"`
+	ReplayAge    time.Duration `mapstructure:"replayAge"`
+	ReplayEvents int           `mapstructure:"replayEvents"`
+	Interval     time.Duration `mapstructure:"interval"`
+	BatchRows    int           `mapstructure:"batchRows"`
+	BatchBytes   int           `mapstructure:"batchBytes"`
 }
 
 // CredentialsConfig contains operator-managed credential file settings.
@@ -387,6 +406,10 @@ type DatabaseConfig struct {
 	SSLMode  string `mapstructure:"sslMode"`
 	MaxConns int    `mapstructure:"maxConns"`
 	MinConns int    `mapstructure:"minConns"`
+	// SQLiteReaderConns is the SQLite read-only pool size. It is resolved
+	// once at startup and ignored for PostgreSQL. The raw YAML value is parsed
+	// after driver selection so a PostgreSQL selection cannot fail decoding.
+	SQLiteReaderConns int `mapstructure:"-"`
 }
 
 // NATSConfig holds NATS messaging configuration.
@@ -493,8 +516,9 @@ type OfficeConfig struct {
 //
 // See docs/decisions/0007-runtime-feature-flags.md for the pattern and rollout policy.
 type FeaturesConfig struct {
-	// ProviderInterruptionContinuation enables conservative native conversation recovery.
-	ProviderInterruptionContinuation bool `mapstructure:"provider_interruption_continuation" json:"providerInterruptionContinuation"`
+	ProviderKeywordContext bool `mapstructure:"provider_keyword_context" json:"providerKeywordContext"`
+	// IntegratedControl gates the cross-workspace navigation and existing-conversation surface.
+	IntegratedControl bool `mapstructure:"integrated_control" json:"integratedControl"`
 
 	// LSPBrowserContinuity gates runtime-owned language-server leases that stay
 	// connected across browser attachment loss. Off in every embedded profile.
@@ -503,6 +527,9 @@ type FeaturesConfig struct {
 	// Office gates the autonomous-agent feature: backend service construction,
 	// HTTP/WS route registration, and frontend nav/route visibility.
 	Office bool `mapstructure:"office" json:"office"`
+
+	// WorkspaceCollaboration narrows conversation callers with explicit grants.
+	WorkspaceCollaboration bool `mapstructure:"workspace_collaboration" json:"workspaceCollaboration"`
 
 	// Auth is the on/off switch for opt-in authentication and per-user
 	// workspaces. When on, every visitor must sign in (the first becomes the
@@ -568,6 +595,28 @@ type FeaturesConfig struct {
 	// as-is). Off in e2e so tests never depend on a live extraction.
 	ColdCacheAutoHandoff bool `mapstructure:"cold_cache_auto_handoff" json:"coldCacheAutoHandoff"`
 
+	// Coordinator gates workspace coordinators: a per-workspace agent
+	// configuration whose copilot conversation proposes ordinary, unstarted
+	// tasks for a human to approve. Off in prod/dev until the feature is
+	// user-ready; on in e2e so tests exercise it.
+	Coordinator bool `mapstructure:"coordinator" json:"coordinator"`
+
+	// CoordinatorPhase2 gates the coordinator control surface (policy,
+	// watches, standing orders, goals, activity log and the new proposal
+	// kinds). It only takes effect together with Coordinator.
+	CoordinatorPhase2 bool `mapstructure:"coordinator_phase2" json:"coordinatorPhase2"`
+
+	// CoordinatorPhase3 gates coordinator autonomy (unattended wakes, the
+	// spend ceiling, automatic decisions). It only takes effect together
+	// with Coordinator and CoordinatorPhase2.
+	CoordinatorPhase3 bool `mapstructure:"coordinator_phase3" json:"coordinatorPhase3"`
+
+	// CoordinatorPhase31 gates the phase 3.1 surfaces: pausing a coordinator,
+	// the Projects scope editor, and everything that reads or acts on the
+	// recorded turn ledger. Recording itself runs without it. It only takes
+	// effect together with Coordinator, CoordinatorPhase2 and CoordinatorPhase3.
+	CoordinatorPhase31 bool `mapstructure:"coordinator_phase31" json:"coordinatorPhase31"`
+
 	// CodexAppServer enables the separate native Codex app-server agent. It is
 	// off in every shipped profile and requires a restart because its protocol
 	// adapter and profile catalogue are composed at startup.
@@ -576,6 +625,10 @@ type FeaturesConfig struct {
 	// AgentBackgroundWork enables normalized background work tracking,
 	// interactive controls, and subagent observation.
 	AgentBackgroundWork bool `mapstructure:"agent_background_work" json:"agentBackgroundWork"`
+
+	// OpenCodePlugin supplies the Kandev integration plugin to supported
+	// OpenCode v2 launches. Off in every shipped profile and restart-required.
+	OpenCodePlugin bool `mapstructure:"opencode_plugin" json:"opencodePlugin"`
 }
 
 // LoggingConfig holds logging configuration.
@@ -690,6 +743,9 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("server.writeTimeout", 30)
 	v.SetDefault("server.webInternalUrl", "")
 	v.SetDefault("server.webTitlePrefix", "")
+	v.SetDefault("notifications.webPushSubject", "mailto:admin@localhost.invalid")
+	v.SetDefault("notifications.webPushAllowedHosts", "")
+	v.SetDefault("notifications.webhookAllowPrivateNetworks", false)
 
 	// HomeDir default — empty means resolve from KANDEV_HOME_DIR env or ~/.kandev
 	v.SetDefault("homeDir", "")
@@ -872,8 +928,10 @@ func loadWithPath(configPath, homeDir string) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("select configuration file: %w", err)
 	}
+	var yamlConfig map[string]interface{}
 	if found {
-		if err := readSelectedConfig(v, selection); err != nil {
+		yamlConfig, err = readSelectedConfig(v, selection)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -888,6 +946,16 @@ func loadWithPath(configPath, homeDir string) (*Config, error) {
 		return nil, fmt.Errorf("error unmarshaling config: %w", err)
 	}
 	sources := applyStartupDefaultsAndEnvironment(&cfg, yamlKeys, profileDefaults, envSnapshot)
+	fromYAML, err := applySQLiteReaderConns(&cfg, yamlConfig, yamlKeys, envSnapshot, sources)
+	if err != nil {
+		if fromYAML && found {
+			return nil, fmt.Errorf("config validation failed for %q: %w", selection.path, err)
+		}
+		return nil, fmt.Errorf("config validation failed: %w", err)
+	}
+	if err := applyDeliveryRetentionEnvironment(&cfg, envSnapshot, sources); err != nil {
+		return nil, fmt.Errorf("config validation failed: %w", err)
+	}
 	if err := applySurvivalRecoveryEnv(&cfg, envSnapshot, sources); err != nil {
 		return nil, fmt.Errorf("config validation failed: %w", err)
 	}

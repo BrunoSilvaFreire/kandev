@@ -18,11 +18,22 @@ import type {
   TaskSessionAgentctlPayload,
 } from "@/lib/types/backend";
 import { syncKanbanPrimarySessionState } from "@/lib/ws/handlers/agent-session-kanban-sync";
-import { parseContextWindowEntry } from "@/lib/state/slices/session-runtime/context-window";
+import {
+  mergeCompactionCountValue,
+  mergeCompactionReportingValue,
+  reconcileContextWindowMetadata,
+  sameContextWindowEntry,
+} from "@/lib/state/slices/session-runtime/context-window";
 import { ROUTE_SESSION_FIELDS } from "@/lib/ws/handlers/agent-session-route-fields";
 import { t } from "@/lib/i18n";
 import { maybeMarkQuickChatUnseenIdle } from "@/lib/ws/handlers/quick-chat-unseen";
 import { readLastAgentError } from "@/lib/session-last-agent-error";
+import {
+  isStaleSessionStateEvent,
+  sessionStateConfirmsAgentctlExecutionReady,
+} from "@/lib/session-state";
+import { isSessionRestartPending } from "@/lib/session/session-restart-state";
+import { getSessionWorkspacePath } from "@/lib/session-workspace-path";
 import {
   sanitizeWorkspaceRestorationDetails,
   type WorkspaceRestorationAttempt,
@@ -36,11 +47,6 @@ const TERMINAL_SESSION_STATES: ReadonlySet<TaskSessionState> = new Set([
   "CANCELLED",
   "FAILED",
 ]);
-
-// States that imply agentctl is up and processing (or has fully processed) input.
-// If we observe a session in one of these, agentctl must be ready even if we
-// missed the agentctl_ready WS event (e.g. it fired before our subscription).
-const AGENT_LIVE_STATES: ReadonlySet<TaskSessionState> = new Set(["RUNNING", "WAITING_FOR_INPUT"]);
 
 export function isTerminalSessionState(state: TaskSessionState | undefined): boolean {
   return !!state && TERMINAL_SESSION_STATES.has(state);
@@ -134,9 +140,19 @@ function maybePromoteAgentctlReady(
   newState: TaskSessionState | undefined,
   timestamp: string | undefined,
 ): void {
-  if (!newState || !AGENT_LIVE_STATES.has(newState)) return;
-  const current = store.getState().sessionAgentctl?.itemsBySessionId?.[sessionId];
-  if (current?.status === "ready") return;
+  const state = store.getState();
+  const current = state.sessionAgentctl?.itemsBySessionId?.[sessionId];
+  const session = state.taskSessions?.items?.[sessionId];
+  if (
+    !sessionStateConfirmsAgentctlExecutionReady(
+      newState,
+      session?.agent_execution_id,
+      current?.agentExecutionId,
+    )
+  ) {
+    return;
+  }
+  if (current?.status === "ready" && !current.startingExecutionId) return;
   store.getState().setSessionAgentctlStatus(sessionId, {
     status: "ready",
     agentExecutionId: current?.agentExecutionId,
@@ -214,20 +230,6 @@ export function pickPrimarySessionReplacement(
   return primary && primary !== retiredSessionId ? primary : null;
 }
 
-/** Ignore subscribe snapshots that were read before a newer state landed. */
-export function isStaleSessionStateEvent(
-  existing: { updated_at?: string } | null | undefined,
-  payloadUpdatedAt: string | undefined,
-): boolean {
-  if (!payloadUpdatedAt || !existing?.updated_at) return false;
-  const payloadTime = Date.parse(payloadUpdatedAt);
-  const existingTime = Date.parse(existing.updated_at);
-  if (Number.isNaN(payloadTime) || Number.isNaN(existingTime)) return false;
-  // Strict less-than: equal timestamps are treated as not-stale so identical
-  // events upsert idempotently rather than being silently dropped.
-  return payloadTime < existingTime;
-}
-
 // Fields carried onto the update object verbatim whenever the payload defines
 // them (undefined = key omitted so it never clobbers live client state).
 // `name` is present here so a rename event's cleared label ("") still applies;
@@ -236,6 +238,7 @@ export function isStaleSessionStateEvent(
 // composer can switch affordance without a refetch; cancellation_* carry the
 // backend-owned cancellation projection.
 const CARRIED_WHEN_DEFINED = [
+  "session_recovery_blocks",
   "review_status",
   "error_message",
   "is_passthrough",
@@ -245,6 +248,8 @@ const CARRIED_WHEN_DEFINED = [
   "supports_steering",
   "cancellation_pending",
   "cancellation_revision",
+  "runtime_storage_health",
+  "agent_workspace_path",
   "execution_profile_id",
   "route_generation",
   "route_state",
@@ -272,7 +277,10 @@ function buildSessionUpdate(payload: any): Record<string, unknown> {
   if (payload.agent_profile_id) update.agent_profile_id = payload.agent_profile_id;
   if (payload.agent_profile_snapshot)
     update.agent_profile_snapshot = payload.agent_profile_snapshot;
-  if (payload.session_metadata !== undefined) update.metadata = payload.session_metadata;
+  const metadataSources = [payload.session_metadata, payload.metadata].filter(
+    (candidate) => candidate && typeof candidate === "object",
+  ) as Array<Record<string, unknown>>;
+  if (metadataSources.length > 0) update.metadata = Object.assign({}, ...metadataSources);
   if (payload.task_environment_id) update.task_environment_id = payload.task_environment_id;
   if (payload.updated_at) update.updated_at = payload.updated_at;
   carryDefinedFields(update, payload);
@@ -333,17 +341,41 @@ function extractContextWindow(store: StoreApi<AppState>, sessionId: string, payl
     (candidate) =>
       candidate &&
       typeof candidate === "object" &&
-      Object.prototype.hasOwnProperty.call(candidate, "context_window"),
+      (Object.prototype.hasOwnProperty.call(candidate, "context_window") ||
+        Object.prototype.hasOwnProperty.call(candidate, "context_compaction_count") ||
+        Object.prototype.hasOwnProperty.call(candidate, "context_compaction_reporting")),
   ) as Record<string, unknown> | undefined;
   if (!metadata) return;
-  const contextWindow = metadata.context_window;
-  const entry = parseContextWindowEntry(
-    contextWindow,
-    new Date().toISOString(),
+  const existing = store.getState().contextWindow?.bySessionId?.[sessionId];
+  const sessionMetadata = store.getState().taskSessions?.items?.[sessionId]?.metadata as
+    | Record<string, unknown>
+    | undefined;
+  const count = mergeCompactionCountValue(
     metadata.context_compaction_count,
+    sessionMetadata?.context_compaction_count,
   );
-  if (entry) store.getState().setContextWindow(sessionId, entry);
-  else store.getState().clearContextWindow(sessionId);
+  const reporting = mergeCompactionReportingValue(
+    metadata.context_compaction_reporting,
+    sessionMetadata?.context_compaction_reporting,
+  );
+  const hasGauge = Object.prototype.hasOwnProperty.call(metadata, "context_window");
+  const next = reconcileContextWindowMetadata({
+    current: existing,
+    gauge: metadata.context_window,
+    hasGauge,
+    count,
+    reporting,
+    timestamp: new Date().toISOString(),
+    allowExplicitClear: true,
+  });
+  if (next === undefined) return;
+  if (next === null) {
+    store.getState().clearContextWindow(sessionId);
+    return;
+  }
+  if (!sameContextWindowEntry(next, existing)) {
+    store.getState().setContextWindow(sessionId, next);
+  }
 }
 
 /** Copy agentctl "ready" status from one session to another (same-task switch). */
@@ -352,6 +384,21 @@ function inheritAgentctlStatus(state: AppState, fromSessionId: string, toSession
   if (oldAgentctl?.status === "ready") {
     state.setSessionAgentctlStatus(toSessionId, oldAgentctl);
   }
+}
+
+/** Retains the active restart target or a protected user pin during automatic adoption. */
+function shouldPreserveSessionSelection(
+  store: StoreApi<AppState>,
+  taskId: string,
+  incoming: { sessionId: string; newState: TaskSessionState | undefined },
+) {
+  const state = store.getState();
+  return (
+    (state.tasks.activeTaskId === taskId &&
+      isSessionRestartPending(store, state.tasks.activeSessionId)) ||
+    (state.tasks.pinnedSessionId !== incoming.sessionId &&
+      shouldPreservePinnedSessionForTask(state, taskId, incoming))
+  );
 }
 
 /**
@@ -372,12 +419,7 @@ function maybeAdoptSessionOnTransition(
   previousState: TaskSessionState | undefined,
 ): void {
   const state = store.getState();
-  if (
-    state.tasks.pinnedSessionId !== sessionId &&
-    shouldPreservePinnedSessionForTask(state, taskId, { sessionId, newState })
-  ) {
-    return;
-  }
+  if (shouldPreserveSessionSelection(store, taskId, { sessionId, newState })) return;
 
   if (!wasKnownToStore && shouldAdoptNewSession(state, taskId, newState)) {
     const oldSessionId = state.tasks.activeSessionId;
@@ -457,6 +499,9 @@ function syncEnvFromAgentctlPayload(
     task_environment_id: envId,
     ...getAgentctlWorktreeFields(payload, isSibling),
     workspace_path: payload.workspace_path ?? payload.task_workspace_path ?? payload.worktree_path,
+    ...(payload.agent_workspace_path !== undefined
+      ? { agent_workspace_path: payload.agent_workspace_path }
+      : {}),
   });
   store.getState().reconcileWorkflowSessionFocus?.(taskId);
 }
@@ -471,6 +516,11 @@ function buildAgentctlReadySessionUpdate(
   isSibling: boolean,
 ): Record<string, unknown> {
   const update: Record<string, unknown> = {};
+  if (payload.agent_workspace_path !== undefined) {
+    // The launched execution keeps running in its original checkout even when
+    // the ready event promotes the Files root to the task root.
+    update.agent_workspace_path = payload.agent_workspace_path;
+  }
   if (isSibling) {
     const workspacePath = payload.workspace_path ?? payload.task_workspace_path;
     if (workspacePath) update.workspace_path = workspacePath;
@@ -496,7 +546,10 @@ function recordAgentctlReadyWorktree(
   store.getState().setWorktree({
     id: payload.worktree_id,
     sessionId: payload.session_id,
-    repositoryId: existingSession.repository_id ?? undefined,
+    // The sibling's repository identity comes from the materializer. Falling
+    // back to the session's primary repository would attach both worktrees to
+    // one repository and erase the source-qualified link prefixes.
+    repositoryId: payload.worktree_repository_id ?? existingSession.repository_id ?? undefined,
     path: payload.worktree_path ?? existingSession.worktree_path ?? undefined,
     branch: payload.worktree_branch ?? existingSession.worktree_branch ?? undefined,
   });
@@ -522,11 +575,21 @@ function recordAgentctlReadyWorktree(
  *       (each commit then carries its repo/branch slug for grouping).
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-function handleAgentctlReady(store: StoreApi<AppState>, payload: any): void {
+function handleAgentctlReady(
+  store: StoreApi<AppState>,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  payload: any,
+  sessionBeforeSync?: TaskSession,
+): void {
   const existingSession = store.getState().taskSessions.items[payload.session_id];
   if (!existingSession) return;
 
   const isSibling = isSiblingWorktree(existingSession, payload);
+  const previousWorkspacePath = getSessionWorkspacePath(sessionBeforeSync);
+  const rootPromoted = !!(
+    payload.task_workspace_path &&
+    (!previousWorkspacePath || previousWorkspacePath !== payload.task_workspace_path)
+  );
 
   const sessionUpdate = buildAgentctlReadySessionUpdate(payload, isSibling);
   if (Object.keys(sessionUpdate).length > 0) {
@@ -536,12 +599,13 @@ function handleAgentctlReady(store: StoreApi<AppState>, payload: any): void {
   recordAgentctlReadyWorktree(store, payload, existingSession);
 
   if (isSibling) {
-    // Drop the pre-multi-repo git-status snapshot — the backend just
-    // transitioned this session from single-repo to multi-repo and the legacy
-    // (empty-repo-name) tracker is gone. Without this the Changes panel keeps
-    // surfacing the frozen snapshot until the user reloads the tab, masking
-    // the per-repo updates streaming in for both the primary and the sibling.
-    store.getState().clearLegacyGitStatusEntry(payload.session_id);
+    // A promoted root retires the old empty-name Git scope, so drop its frozen
+    // snapshot instead of masking the per-repo updates. A root-preserving
+    // attachment keeps a valid unnamed root and only rebuilds the inventory.
+    if (rootPromoted) {
+      store.getState().clearLegacyGitStatusEntry(payload.session_id);
+    }
+    store.getState().invalidateGitStatusInventory(payload.session_id);
     store.getState().bumpSessionGitCheckoutGeneration(payload.session_id);
     store.getState().bumpSessionCommitsRefetch(payload.session_id);
   }
@@ -562,6 +626,7 @@ function resolveWorkspaceEventEnvironmentId(
 function workspaceRestorationTarget(
   store: StoreApi<AppState>,
   payload: TaskSessionAgentctlPayload,
+  includeFailed = false,
 ): { sessionId: string; attempt: WorkspaceRestorationAttempt } | null {
   const sessionId = payload.session_id?.trim() ?? "";
   if (!sessionId) return null;
@@ -573,7 +638,13 @@ function workspaceRestorationTarget(
   );
   if (!environmentId) return null;
   const attempt = state.workspaceRestoration?.byEnvironmentId?.[environmentId];
-  if (!attempt || attempt.status !== "pending" || attempt.sessionId !== sessionId) return null;
+  if (
+    !attempt ||
+    (attempt.status !== "pending" && !(includeFailed && attempt.status === "error")) ||
+    attempt.sessionId !== sessionId
+  ) {
+    return null;
+  }
   return { sessionId, attempt };
 }
 
@@ -583,7 +654,9 @@ function settleWorkspaceRestorationFromAgentctl(
   payload: TaskSessionAgentctlPayload,
   status: "ready" | "error",
 ): void {
-  const target = workspaceRestorationTarget(store, payload);
+  // Readiness from the same environment also supersedes a local restore error
+  // recorded while an accepted server-side recovery was still running.
+  const target = workspaceRestorationTarget(store, payload, status === "ready");
   if (!target) return;
   const state = store.getState();
 
@@ -664,6 +737,11 @@ function handleWorkspaceSourcesUpdated(
     adopted_session_ids: adoptedSessionIds,
   } = payload;
   const existing = store.getState().taskSessions.items[sessionId];
+  const previousWorkspacePath = getSessionWorkspacePath(existing);
+  const rootPromoted = !!(
+    workspacePath &&
+    (!previousWorkspacePath || previousWorkspacePath !== workspacePath)
+  );
   if (existing && workspacePath) {
     store.getState().setTaskSession({ ...existing, workspace_path: workspacePath });
   }
@@ -675,7 +753,10 @@ function handleWorkspaceSourcesUpdated(
     .getState()
     .reconcileWorkspaceSourcesAdopted(adoptedSessionIds ?? [sessionId], boundaryTimestamp);
   store.getState().bumpWorkspaceFilesRefresh(sessionId);
-  store.getState().clearLegacyGitStatusEntry(sessionId);
+  if (rootPromoted) {
+    store.getState().clearLegacyGitStatusEntry(sessionId);
+  }
+  store.getState().invalidateGitStatusInventory(sessionId);
   store.getState().bumpSessionGitCheckoutGeneration(sessionId);
   store.getState().bumpSessionCommitsRefetch(sessionId);
 }
@@ -912,6 +993,20 @@ export function registerTaskSessionHandlers(store: StoreApi<AppState>): WsHandle
       syncKanbanPrimarySessionState(store, taskId, sessionId, newState);
       extractContextWindow(store, sessionId, payload);
       maybePromoteAgentctlReady(store, sessionId, newState, message.timestamp);
+      if (newState === "STARTING") {
+        const agentctl = store.getState().sessionAgentctl?.itemsBySessionId?.[sessionId];
+        store
+          .getState()
+          .invalidateConfirmedConfigOptions(
+            sessionId,
+            agentctl?.startingExecutionId ??
+              (agentctl?.status === "starting" ? agentctl.agentExecutionId : undefined),
+          );
+        if (agentctl?.startingExecutionId) {
+          const { startingExecutionId: _startingExecutionId, ...status } = agentctl;
+          store.getState().setSessionAgentctlStatus(sessionId, status);
+        }
+      }
 
       // A confirmed RUNNING transition clears the resume-skipped marker
       // (prevent-auto-start-on-open). STARTING deliberately does NOT clear
@@ -947,6 +1042,9 @@ export function registerTaskSessionHandlers(store: StoreApi<AppState>): WsHandle
     "session.agentctl_starting": (message) => {
       const payload = message.payload;
       if (!payload?.session_id) return;
+      store
+        .getState()
+        .invalidateConfirmedConfigOptions(payload.session_id, payload.agent_execution_id);
       store.getState().setSessionAgentctlStatus(payload.session_id, {
         status: "starting",
         agentExecutionId: payload.agent_execution_id,
@@ -957,6 +1055,7 @@ export function registerTaskSessionHandlers(store: StoreApi<AppState>): WsHandle
     "session.agentctl_ready": (message) => {
       const payload = message.payload;
       if (!payload?.session_id) return;
+      const sessionBeforeSync = store.getState().taskSessions.items[payload.session_id];
       store.getState().setSessionAgentctlStatus(payload.session_id, {
         status: "ready",
         agentExecutionId: payload.agent_execution_id,
@@ -964,7 +1063,7 @@ export function registerTaskSessionHandlers(store: StoreApi<AppState>): WsHandle
       });
       syncEnvFromAgentctlPayload(store, payload);
       settleWorkspaceRestorationFromAgentctl(store, payload, "ready");
-      handleAgentctlReady(store, payload);
+      handleAgentctlReady(store, payload, sessionBeforeSync);
     },
     "session.agentctl_error": (message) => {
       const payload = message.payload;

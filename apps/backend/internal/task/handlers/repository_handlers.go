@@ -41,6 +41,7 @@ func (h *RepositoryHandlers) registerHTTP(router *gin.Engine) {
 	api.POST("/workspaces/:id/repository-checkout-capabilities", h.httpRepositoryCheckoutCapabilities)
 	api.GET("/workspaces/:id/repositories", h.httpListRepositories)
 	api.POST("/workspaces/:id/repositories", h.httpCreateRepository)
+	api.POST("/workspaces/:id/repositories/remote", h.httpRegisterRemoteRepository)
 	api.POST("/workspaces/:id/repositories/initialize-local", h.httpInitializeLocalRepository)
 	api.GET("/workspaces/:id/repositories/discover", h.httpDiscoverRepositories)
 	api.GET("/workspaces/:id/repositories/discovery", h.httpGetDiscoverySnapshot)
@@ -64,6 +65,7 @@ func (h *RepositoryHandlers) registerHTTP(router *gin.Engine) {
 	api.GET("/repositories/:id", h.httpGetRepository)
 	api.GET("/repositories/:id/branches", h.httpListRepositoryBranches)
 	api.GET("/repositories/:id/active-session-count", h.httpGetRepositoryActiveSessionCount)
+	api.POST("/repositories/:id/remote-url/validate", h.httpValidateRepositoryRemoteURL)
 	api.PATCH("/repositories/:id", h.httpUpdateRepository)
 	api.DELETE("/repositories/:id", h.httpDeleteRepository)
 	api.GET("/repositories/:id/scripts", h.httpListRepositoryScripts)
@@ -78,6 +80,7 @@ func (h *RepositoryHandlers) registerWS(dispatcher *ws.Dispatcher) {
 	dispatcher.RegisterFunc(ws.ActionRepositoryCreate, h.wsCreateRepository)
 	dispatcher.RegisterFunc(ws.ActionRepositoryGet, h.wsGetRepository)
 	dispatcher.RegisterFunc(ws.ActionRepositoryUpdate, h.wsUpdateRepository)
+	dispatcher.RegisterFunc(ws.ActionRepositoryValidateRemoteURL, h.wsValidateRepositoryRemoteURL)
 	dispatcher.RegisterFunc(ws.ActionRepositoryDelete, h.wsDeleteRepository)
 	dispatcher.RegisterFunc(ws.ActionRepositoryScriptList, h.wsListRepositoryScripts)
 	dispatcher.RegisterFunc(ws.ActionRepositoryScriptCreate, h.wsCreateRepositoryScript)
@@ -288,10 +291,12 @@ func (h *RepositoryHandlers) httpRemoveDiscoveryRoot(c *gin.Context) {
 // to $HOME). The picker deliberately allows browsing any directory the
 // kandev process has read access to — kandev runs locally on the user's
 // own machine, and the repo-less starting-folder flow legitimately wants
-// /tmp, /var/log/foo, etc. Hidden (dotfile) directories are excluded.
+// /tmp, /var/log/foo, etc. Hidden (dotfile) directories are excluded unless
+// ?include_hidden is exactly "true"; any other value keeps the current
+// contract, so a display-only setting can never turn into a request error.
 func (h *RepositoryHandlers) httpListDirectory(c *gin.Context) {
 	path := c.Query("path")
-	result, err := h.service.ListDirectory(c.Request.Context(), path)
+	result, err := h.service.ListDirectory(c.Request.Context(), path, includeHiddenRequested(c))
 	if err != nil {
 		// Log the raw OS error for debugging but return a generic message —
 		// otherwise we leak host paths and access patterns to the client (e.g.
@@ -306,6 +311,14 @@ func (h *RepositoryHandlers) httpListDirectory(c *gin.Context) {
 		"entries":   directoryEntriesResponse(result.Entries),
 		"choosable": result.Choosable,
 	})
+}
+
+// includeHiddenRequested reports whether the caller asked to reveal hidden
+// (".") directories. Only the exact value "true" activates it: a total
+// comparison cannot fail, so an absent or mis-spelled value falls back to the
+// default listing instead of rejecting a display-only request.
+func includeHiddenRequested(c *gin.Context) bool {
+	return c.Query("include_hidden") == "true"
 }
 
 func directoryEntriesResponse(entries []service.DirectoryEntry) []gin.H {
@@ -686,6 +699,7 @@ type httpUpdateRepositoryRequest struct {
 	ProviderScope          *string                                 `json:"provider_scope"`
 	ProviderOwner          *string                                 `json:"provider_owner"`
 	ProviderName           *string                                 `json:"provider_name"`
+	RemoteURL              *string                                 `json:"remote_url"`
 	DefaultBranch          *string                                 `json:"default_branch"`
 	WorktreeBranchPrefix   *string                                 `json:"worktree_branch_prefix"`
 	WorktreeBranchTemplate *string                                 `json:"worktree_branch_template"`
@@ -716,6 +730,7 @@ func (h *RepositoryHandlers) httpUpdateRepository(c *gin.Context) {
 		ProviderScope:          body.ProviderScope,
 		ProviderOwner:          body.ProviderOwner,
 		ProviderName:           body.ProviderName,
+		RemoteURL:              body.RemoteURL,
 		DefaultBranch:          body.DefaultBranch,
 		WorktreeBranchPrefix:   body.WorktreeBranchPrefix,
 		WorktreeBranchTemplate: body.WorktreeBranchTemplate,
@@ -727,11 +742,7 @@ func (h *RepositoryHandlers) httpUpdateRepository(c *gin.Context) {
 		SecretBindings:         body.SecretBindings,
 	})
 	if err != nil {
-		if errors.Is(err, service.ErrInvalidRepositorySettings) {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid repository settings"})
-			return
-		}
-		handleNotFound(c, h.logger, err, "repository not found")
+		h.writeRepositoryMutationError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, dto.FromRepository(repository))
@@ -881,6 +892,7 @@ type wsUpdateRepositoryRequest struct {
 	ProviderScope          *string                                 `json:"provider_scope,omitempty"`
 	ProviderOwner          *string                                 `json:"provider_owner,omitempty"`
 	ProviderName           *string                                 `json:"provider_name,omitempty"`
+	RemoteURL              *string                                 `json:"remote_url,omitempty"`
 	DefaultBranch          *string                                 `json:"default_branch,omitempty"`
 	WorktreeBranchPrefix   *string                                 `json:"worktree_branch_prefix,omitempty"`
 	WorktreeBranchTemplate *string                                 `json:"worktree_branch_template,omitempty"`
@@ -912,6 +924,7 @@ func (h *RepositoryHandlers) wsUpdateRepository(ctx context.Context, msg *ws.Mes
 		ProviderScope:          req.ProviderScope,
 		ProviderOwner:          req.ProviderOwner,
 		ProviderName:           req.ProviderName,
+		RemoteURL:              req.RemoteURL,
 		DefaultBranch:          req.DefaultBranch,
 		WorktreeBranchPrefix:   req.WorktreeBranchPrefix,
 		WorktreeBranchTemplate: req.WorktreeBranchTemplate,
@@ -922,11 +935,7 @@ func (h *RepositoryHandlers) wsUpdateRepository(ctx context.Context, msg *ws.Mes
 		SecretBindings:         req.SecretBindings,
 	})
 	if err != nil {
-		if errors.Is(err, service.ErrInvalidRepositorySettings) {
-			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "Invalid repository settings", nil)
-		}
-		h.logger.Error("failed to update repository", zap.Error(err))
-		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "Failed to update repository", nil)
+		return h.repositoryMutationWSError(msg, err)
 	}
 	return ws.NewResponse(msg.ID, msg.Action, dto.FromRepository(repository))
 }

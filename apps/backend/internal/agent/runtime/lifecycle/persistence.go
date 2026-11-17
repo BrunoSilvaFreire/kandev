@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"errors"
+	mcpprofile "github.com/kandev/kandev/internal/mcp/profile"
 	"net/url"
 	"strconv"
 	"strings"
@@ -80,11 +81,28 @@ func buildRunningFromExecution(execution *AgentExecution, prior *models.Executor
 	}
 
 	metadata := execution.MetadataSnapshot()
+	activityAt, _, _ := execution.promptActivitySnapshot()
+	if metadata == nil {
+		metadata = make(map[string]interface{})
+	}
+	delete(metadata, idleActivityMetadataKey)
+	if !activityAt.IsZero() {
+		metadata[idleActivityMetadataKey] = map[string]interface{}{
+			"execution_id": execution.ID,
+			"activity_at":  activityAt.UTC().Format(time.RFC3339Nano),
+		}
+	}
 	if execution.OfficeAgentProfileID != "" {
 		if metadata == nil {
 			metadata = make(map[string]interface{})
 		}
 		metadata[MetadataKeyOfficeAgentProfileID] = execution.OfficeAgentProfileID
+	}
+	if execution.OriginalWorkspacePath != "" {
+		if metadata == nil {
+			metadata = make(map[string]interface{})
+		}
+		metadata[MetadataKeyOriginalWorkspacePath] = execution.OriginalWorkspacePath
 	}
 	running := &models.ExecutorRunning{
 		ID:                 executionInventorySessionID(execution),
@@ -105,6 +123,12 @@ func buildRunningFromExecution(execution *AgentExecution, prior *models.Executor
 		WorktreeBranch:     getMetadataString(metadata, MetadataKeyWorktreeBranch),
 		Metadata:           FilterPersistentMetadata(metadata),
 		LastSeenAt:         lastSeenAt,
+	}
+	if execution.TaskEnvironmentID != "" {
+		if running.Metadata == nil {
+			running.Metadata = make(map[string]interface{})
+		}
+		running.Metadata[MetadataKeyTaskEnvironmentID] = execution.TaskEnvironmentID
 	}
 	if officeProfileID := strings.TrimSpace(execution.OfficeAgentProfileID); officeProfileID != "" {
 		if running.Metadata == nil {
@@ -137,6 +161,14 @@ func buildRunningFromExecution(execution *AgentExecution, prior *models.Executor
 			running.Metadata = make(map[string]interface{})
 		}
 		for k, v := range prior.Metadata {
+			if k == metadataKeyPassthroughMCPClaims || k == idleActivityMetadataKey || k == mcpprofile.BuiltinBindingMetadataKey ||
+				k == MetadataKeySSHLaunchReceipt {
+				// Current execution metadata owns claim state. Copying an absent
+				// claim or clock from a prior row would undo its removal. The SSH
+				// launch receipt is the same shape of fact: a replacement launch
+				// that cleared it must never inherit the predecessor's proof.
+				continue
+			}
 			if _, ok := running.Metadata[k]; !ok {
 				running.Metadata[k] = v
 			}
@@ -184,6 +216,9 @@ func (m *Manager) resolveLocalPID(execution *AgentExecution) int {
 		return 0
 	}
 	if execution.RuntimeName == agentruntime.RuntimeStandalone {
+		if execution.standaloneHostPID > 0 {
+			return execution.standaloneHostPID
+		}
 		return int(m.standaloneHostPID.Load())
 	}
 	return 0
@@ -512,6 +547,10 @@ type pluginExecutorRunningLister interface {
 	ListExecutorsRunningPluginRemote(ctx context.Context) ([]*models.ExecutorRunning, error)
 }
 
+type executorRunningInventoryLister interface {
+	ListExecutorsRunning(ctx context.Context) ([]*models.ExecutorRunning, error)
+}
+
 // ListLiveStandaloneExecutorsRunning returns the startup recovery inventory:
 // every live standalone executors_running row, read at startup step 3 before
 // any control-server contact, so the recovery guard can be taken against it
@@ -536,6 +575,29 @@ func (m *Manager) ListLivePluginExecutorsRunning(ctx context.Context) ([]*models
 	return lister.ListExecutorsRunningPluginRemote(ctx)
 }
 
+// ListLiveRemoteExecutorsRunning returns supported remote runtime rows from a
+// single persisted inventory snapshot. Plugin rows keep their separate
+// lister because it intentionally includes terminal rows for plugin cleanup.
+func (m *Manager) ListLiveRemoteExecutorsRunning(ctx context.Context) ([]*models.ExecutorRunning, error) {
+	lister, ok := m.runningWriter.(executorRunningInventoryLister)
+	if !ok {
+		return nil, nil
+	}
+	rows, err := lister.ListExecutorsRunning(ctx)
+	if err != nil {
+		return nil, err
+	}
+	remote := make([]*models.ExecutorRunning, 0, len(rows))
+	for _, row := range rows {
+		if row == nil || remoteRecoveryOwnerUnsupported(row) || !isRemoteRecoveryRuntime(row.Runtime) || row.Runtime == agentruntime.RuntimePluginRemote ||
+			row.SessionID == "" || row.AgentExecutionID == "" || isTerminalExecutorRunningStatus(row.Status) {
+			continue
+		}
+		remote = append(remote, cloneRemoteRecoveryRecord(row))
+	}
+	return remote, nil
+}
+
 type executorRunningCASWriter interface {
 	RepairExecutorRunningDeadIfCurrent(
 		ctx context.Context,
@@ -546,5 +608,24 @@ type executorRunningCASWriter interface {
 		ctx context.Context,
 		sessionID, expectedExecutionID string,
 		expectedUpdatedAt time.Time,
+	) error
+}
+
+type executorRunningOwnerCASWriter interface {
+	RepairExecutorRunningDeadIfOwnerCurrent(
+		ctx context.Context,
+		sessionID, expectedExecutionID string,
+		expectedUpdatedAt time.Time,
+		owner models.RemoteRecoveryOwnerLockIDs,
+		validateOwner func(context.Context) error,
+	) error
+}
+
+type executorRunningOwnerAbsentWriter interface {
+	ConfirmExecutorRunningAbsentIfOwnerCurrent(
+		ctx context.Context,
+		sessionID string,
+		owner models.RemoteRecoveryOwnerLockIDs,
+		validateOwner func(context.Context) error,
 	) error
 }

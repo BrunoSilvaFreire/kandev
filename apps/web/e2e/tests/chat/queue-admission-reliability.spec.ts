@@ -11,10 +11,13 @@ import {
 import { routeSessionEntryRecovery } from "../../helpers/session-entry-recovery";
 import { typeWhileBusy, waitForComposerQueueMode } from "../../helpers/type-while-busy";
 import { routeMainWebSocketWithQueueAdmissionDrops } from "../../helpers/ws-drop";
+import { waitForAgentMessage } from "../../helpers/session";
 import {
   openQuickChatSetup,
   sendQuickChatMessage,
   startQuickChatFromSetup,
+  waitForQuickChatDirectInput,
+  waitForSessionSettledBaseline,
 } from "./quick-chat-helpers";
 import { SessionPage } from "../../pages/session-page";
 
@@ -54,6 +57,14 @@ async function queueFromTaskComposer(
 
 test.describe("queue admission reliability", () => {
   test.describe.configure({ retries: 1 });
+
+  test.afterEach(async ({ backend }, testInfo) => {
+    if (testInfo.status === testInfo.expectedStatus) return;
+    await testInfo.attach("queue-admission-backend.log", {
+      path: backend.logPath,
+      contentType: "text/plain",
+    });
+  });
 
   test("clears an attached Task draft after a six second admission response", async ({
     testPage,
@@ -110,6 +121,15 @@ test.describe("queue admission reliability", () => {
       const dialog = await openQuickChatSetup(testPage);
       const started = await startQuickChatFromSetup(dialog, testPage);
       const identity = await apiClient.getQueueSessionIdentity(started.task_id, started.session_id);
+      // Startup can report WAITING_FOR_INPUT before its opening prompt completes.
+      await waitForAgentMessage(
+        apiClient,
+        started.session_id,
+        "I've completed the analysis of your request:",
+        30_000,
+      );
+      await waitForSessionSettledBaseline(apiClient, started.task_id, started.session_id);
+      await waitForQuickChatDirectInput(dialog);
       await sendQuickChatMessage(dialog, testPage, "/sleep 30");
       await expect(
         testPage.getByRole("status", { name: /Agent is (starting|running)/ }),
@@ -151,7 +171,7 @@ test.describe("queue admission reliability", () => {
       apiClient,
       seedData,
       "Queue admission final uncertainty",
-      { sleepSeconds: 60 },
+      { sleepSeconds: 60, startWithGeneratingTurn: true },
     );
     await waitForComposerQueueMode(session.activeChat());
 

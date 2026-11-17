@@ -22,6 +22,8 @@ import { pluginRegistry, usePluginRegistry } from "@/lib/plugins/registry";
 import { parsePluginPanelId } from "@/lib/state/layout-manager/plugin-panels";
 import { PluginPanelPicker } from "./plugin-panel-picker";
 import { registrationIsVisible } from "../plugin-task-panel";
+import { useOptionalPortForwardingVisibility } from "../port-forwarding-visibility-provider";
+import { useFeature } from "@/hooks/domains/features/use-feature";
 
 type SessionMobileBottomNavProps = {
   activePanel: MobileSessionPanel;
@@ -45,6 +47,7 @@ type SessionMobileBottomNavProps = {
 
 type NavItem = {
   label: string;
+  testId?: string;
   icon: React.ReactNode;
   badge?: React.ReactNode;
   active?: boolean;
@@ -105,6 +108,8 @@ function buildMobileNavItems({
   showTaskHistory,
   showCompletionRequirements,
   hasTaskCanvases,
+  hasPortForwarding,
+  hasBackgroundWork,
   mobilePluginPanelsAvailable,
   connectionIssueSeverity,
   t,
@@ -121,6 +126,8 @@ function buildMobileNavItems({
   showTaskHistory: boolean;
   showCompletionRequirements: boolean;
   hasTaskCanvases: boolean;
+  hasPortForwarding: boolean;
+  hasBackgroundWork: boolean;
   connectionIssueSeverity: ConnectionIssueSeverity;
   t: (key: string) => string;
   mobilePluginPanelsAvailable: boolean;
@@ -177,6 +184,8 @@ function buildMobileNavItems({
     showTaskHistory ||
     showCompletionRequirements ||
     hasTaskCanvases ||
+    hasPortForwarding ||
+    hasBackgroundWork ||
     mobilePluginPanelsAvailable
       ? [panelsNavItem(activePanel, onOpenPluginPicker, t)]
       : []),
@@ -213,6 +222,12 @@ export function SessionMobileBottomNav({
   sessionKind = null,
 }: SessionMobileBottomNavProps) {
   const { t } = useTranslation();
+  const portForwarding = useOptionalPortForwardingVisibility();
+  const hasPortForwarding = Boolean(taskId && portForwarding);
+  const backgroundWorkEnabled = useFeature("agentBackgroundWork");
+  const hasBackgroundWork = Boolean(
+    taskId && sessionId && sessionKind === "managed" && backgroundWorkEnabled,
+  );
   usePluginRegistry();
   const registryVersion = pluginRegistry.getVersion();
   const [pluginPickerOpen, setPluginPickerOpen] = useState(false);
@@ -232,6 +247,8 @@ export function SessionMobileBottomNav({
         showTaskHistory,
         showCompletionRequirements,
         hasTaskCanvases: taskCanvases.length > 0,
+        hasPortForwarding,
+        hasBackgroundWork,
         mobilePluginPanelsAvailable,
         connectionIssueSeverity,
         t,
@@ -251,14 +268,16 @@ export function SessionMobileBottomNav({
       showCompletionRequirements,
       taskCanvases.length,
       mobilePluginPanelsAvailable,
+      hasPortForwarding,
+      hasBackgroundWork,
       t,
     ],
   );
 
   return (
     <nav
+      className="fixed bottom-0 left-0 right-0 z-40 flex items-center overflow-x-auto overscroll-x-contain border-t border-border bg-background"
       data-testid="session-mobile-bottom-nav"
-      className="fixed bottom-0 left-0 right-0 z-40 flex items-center justify-around border-t border-border bg-background"
       style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
     >
       {items.map((item) => (
@@ -282,6 +301,7 @@ export function SessionMobileBottomNav({
         taskId={taskId}
         sessionId={sessionId}
         sessionKind={sessionKind}
+        backgroundWorkAvailable={hasBackgroundWork}
       />
     </nav>
   );
@@ -303,10 +323,14 @@ function MobileNavButton({
       type="button"
       onClick={item.onClick ?? (() => onPanelChange(item.panel))}
       className={cn(
-        "flex min-h-11 min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 px-3 py-2 transition-colors",
+        "flex min-h-11 min-w-11 flex-1 shrink-0 cursor-pointer flex-col items-center justify-center gap-0.5 px-2 py-2 transition-colors",
         mobileNavColorClass(item, activePanel, issueDetails !== null),
       )}
       aria-label={issueDetails?.description}
+      onFocus={(event) =>
+        event.currentTarget.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+      }
+      data-testid={item.panel === "changes" ? "mobile-session-nav-changes" : item.testId}
       data-connection-severity={item.connectionIssueSeverity}
     >
       <span className="relative">

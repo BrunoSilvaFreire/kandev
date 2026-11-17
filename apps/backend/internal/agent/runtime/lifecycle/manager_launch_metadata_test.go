@@ -64,6 +64,21 @@ func TestBuildLaunchMetadataExecutorConfigWinsForTrustedKeys(t *testing.T) {
 		"untrusted executor-config keys still fill in when the caller supplied nothing")
 }
 
+func TestBuildLaunchMetadataUsesTrustedCausingRunID(t *testing.T) {
+	metadata := buildLaunchMetadata(&LaunchRequest{
+		CausingRunID: "office-run-1",
+		Metadata:     map[string]interface{}{MetadataKeyCausingRunID: "untrusted-run"},
+	}, "", "", "")
+	require.Equal(t, "office-run-1", metadata[MetadataKeyCausingRunID])
+	require.Equal(t, "office-run-1", metadata[MetadataKeyTerminalCausingRunID])
+
+	metadata = buildLaunchMetadata(&LaunchRequest{
+		Metadata: map[string]interface{}{MetadataKeyCausingRunID: "untrusted-run"},
+	}, "", "", "")
+	require.NotContains(t, metadata, MetadataKeyCausingRunID)
+	require.NotContains(t, metadata, MetadataKeyTerminalCausingRunID)
+}
+
 func TestBuildLaunchMetadataExecutorConfigWinsForKubernetesConnectionKeys(t *testing.T) {
 	req := &LaunchRequest{
 		ExecutorType: string(models.ExecutorTypeKubernetes),
@@ -119,6 +134,8 @@ func TestLaunchBuildExecutorRequestUsesAuthoritativeKubernetesProfileConfig(t *t
 	req := &LaunchRequest{
 		ExecutorType:         string(models.ExecutorTypeKubernetes),
 		EnvironmentFinalized: true,
+		SessionID:            "session-1",
+		TaskEnvironmentID:    "environment-1",
 		Metadata: map[string]interface{}{
 			"executor_id":                              "executor-1",
 			MetadataKeyExecutorProfileID:               "profile-1",
@@ -140,6 +157,8 @@ func TestLaunchBuildExecutorRequestUsesAuthoritativeKubernetesProfileConfig(t *t
 	require.NoError(t, err)
 	require.Equal(t, []string{"profile-1"}, reader.profileArgs)
 	require.NotNil(t, backend.lastRequest)
+	require.Equal(t, "session-1", backend.lastRequest.DurableJournalOwnerID,
+		"sibling sessions sharing an environment must not contend on one bbolt journal")
 	metadata := backend.lastRequest.Metadata
 	require.Equal(t, "linux/arm64", metadata[MetadataKeyKubernetesProfilePlatform])
 	require.Equal(t, "trusted-main", metadata[MetadataKeyKubernetesProfileMainContainer])
@@ -514,10 +533,12 @@ func TestCollectRemoteContributionsEmptyInputs(t *testing.T) {
 // request-level one, and an entry with one keeps it.
 func TestBuildEnvPrepareRequestForwardsMultiRepoSpecs(t *testing.T) {
 	req := &LaunchRequest{
-		TaskID:      "task-1",
-		WorkspaceID: "ws-1",
-		SessionID:   "session-1",
-		TaskTitle:   "Fix the widget",
+		TaskID:                "task-1",
+		WorkspaceID:           "ws-1",
+		SessionID:             "session-1",
+		TaskTitle:             "Fix the widget",
+		WorkspaceLayout:       "repository",
+		WorkspaceRelativePath: "widget/kandev/gadget",
 		Metadata: map[string]interface{}{
 			MetadataKeyRepoSetupScript: "shared-setup.sh",
 			MetadataKeyWorktreeBranch:  "kandev/fix-widget",
@@ -535,6 +556,8 @@ func TestBuildEnvPrepareRequestForwardsMultiRepoSpecs(t *testing.T) {
 	require.Equal(t, "Fix the widget", prep.TaskTitle)
 	require.Equal(t, executor.NameStandalone, prep.ExecutorType)
 	require.Equal(t, "/work/task-1", prep.WorkspacePath)
+	require.Equal(t, "repository", prep.WorkspaceLayout)
+	require.Equal(t, "widget/kandev/gadget", prep.WorkspaceRelativePath)
 	require.Equal(t, "shared-setup.sh", prep.RepoSetupScript)
 	require.Equal(t, "kandev/fix-widget", prep.WorktreeBranch,
 		"the worktree branch is read out of launch metadata, not a request field")
@@ -550,17 +573,21 @@ func TestBuildEnvPrepareRequestForwardsMultiRepoSpecs(t *testing.T) {
 
 func TestBuildEnvPrepareRequestSingleRepoLeavesRepositoriesEmpty(t *testing.T) {
 	req := &LaunchRequest{
-		TaskID:         "task-1",
-		RepositoryPath: "/repos/widget",
-		UseWorktree:    true,
-		BaseBranch:     "main",
-		Env:            map[string]string{"FOO": "bar"},
+		TaskID:                "task-1",
+		RepositoryPath:        "/repos/widget",
+		WorkspaceLayout:       "repository",
+		WorkspaceRelativePath: "widget/gadget",
+		UseWorktree:           true,
+		BaseBranch:            "main",
+		Env:                   map[string]string{"FOO": "bar"},
 	}
 
 	prep := buildEnvPrepareRequest(req, "/work/task-1", executor.NameDocker)
 
 	require.Empty(t, prep.Repositories, "a legacy single-repo launch carries no per-repo spec list")
 	require.Equal(t, "/repos/widget", prep.RepositoryPath)
+	require.Equal(t, "repository", prep.WorkspaceLayout)
+	require.Equal(t, "widget/gadget", prep.WorkspaceRelativePath)
 	require.True(t, prep.UseWorktree)
 	require.Equal(t, map[string]string{"FOO": "bar"}, prep.Env)
 	require.Empty(t, prep.RepoSetupScript)
@@ -660,6 +687,18 @@ func TestSetExecutionDescriptionFeedsPassthroughPromptInjection(t *testing.T) {
 
 	require.Equal(t, "Ship the release", getTaskDescriptionFromMetadata(exec),
 		"the description set on a workspace-only execution is what the prompt path reads back")
+}
+
+func TestGetTaskDescriptionFromMetadataDoesNotReplayInitialPromptOnResume(t *testing.T) {
+	exec := &AgentExecution{
+		ID:               "exec-1",
+		SessionID:        "session-1",
+		isResumedSession: true,
+	}
+	exec.setMetadataValue("task_description", "original task prompt")
+
+	require.Empty(t, getTaskDescriptionFromMetadata(exec),
+		"a resumed execution must wait for its caller's prompt instead of replaying the original launch prompt")
 }
 
 func TestPrepareProgressRecorderMergeFillsOnlyBlankSlots(t *testing.T) {

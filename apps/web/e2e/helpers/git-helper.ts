@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
 import type { ApiClient } from "./api-client";
-import { getMockAgent } from "./agent-fixtures";
+import { getMockAgentId } from "./mock-agent";
 import { KanbanPage } from "../pages/kanban-page";
 import { SessionPage } from "../pages/session-page";
 
@@ -79,6 +79,18 @@ export class GitHelper {
   }
 }
 
+export function publishSeedCommit(git: GitHelper, remoteURL: string) {
+  // Task workspaces clone the repository's configured origin, not a commit
+  // that exists only in this fixture checkout.
+  const remotes = git.exec("git remote").split(/\r?\n/);
+  if (remotes.includes("origin")) {
+    git.exec(`git remote set-url origin "${remoteURL}"`);
+  } else {
+    git.exec(`git remote add origin "${remoteURL}"`);
+  }
+  git.exec("git push origin HEAD:main");
+}
+
 /**
  * Strip GIT_CONFIG_* environment variables that can inject global git hooks
  * into fresh git repos, breaking E2E test setup.
@@ -121,14 +133,13 @@ export async function createStandardProfile(
   preferredProfileId?: string,
 ) {
   const { agents } = await apiClient.listAgents();
-  const agent = getMockAgent(
-    preferredProfileId
-      ? agents.filter((candidate) =>
-          candidate.profiles.some((profile) => profile.id === preferredProfileId),
-        )
-      : agents,
-  );
-  return apiClient.createAgentProfile(agent.id, name, {
+  const candidates = preferredProfileId
+    ? agents.filter((candidate) =>
+        candidate.profiles.some((profile) => profile.id === preferredProfileId),
+      )
+    : agents;
+  const agentId = getMockAgentId(candidates);
+  return apiClient.createAgentProfile(agentId, name, {
     model: "mock-fast",
     auto_approve: true,
     cli_passthrough: false,

@@ -21,6 +21,7 @@ import { t } from "@/lib/i18n";
 import { MobileSessionDeleteConfirmation } from "./mobile-session-delete-confirmation";
 import { SessionActionsMenu } from "./mobile-session-actions-menu";
 import { MobilePickerSheet } from "./mobile-picker-sheet";
+import { useSessionMenuOpeningGesture as _useSessionMenuOpeningGesture } from "./use-session-menu-opening-gesture";
 
 type SessionRow = {
   id: string;
@@ -149,6 +150,7 @@ function SessionIdentity({ row }: { row: SessionRow }) {
   );
 }
 
+/** Connects one session's menu and delete confirmation to its shared lifecycle actions. */
 function SessionRowTrailingActions({
   row,
   taskId,
@@ -194,6 +196,8 @@ function SessionRowTrailingActions({
           onSetPrimary={() => void actions.setPrimary()}
           onStop={() => void actions.stop()}
           onResume={() => void actions.resume()}
+          onRestart={() => void actions.restart()}
+          isRestarting={actions.isRestarting}
           onAskDelete={onAskDelete}
           onHandoffProfile={onHandoffProfile}
         />

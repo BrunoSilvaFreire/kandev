@@ -23,70 +23,21 @@ import { SessionRecoveryActionButtons, sessionRecoveryAction } from "./action-me
 import { RecoveryHistory, resolveRecoveryHistoryState } from "./action-message-recovery-history";
 import { readableFailureSummary } from "./action-message-utils";
 import {
-  lastAgentErrorStamp,
-  readLastAgentError,
-  readLastAgentErrorIncludingDismissed,
-  type LastAgentError,
-} from "@/lib/session-last-agent-error";
-import { legacyRecoveryMessageMatchesError } from "@/lib/session-recovery-presentation";
+  isCurrentRecoveryMessage,
+  isSessionActive,
+  currentSessionRecoveryError,
+  shouldShowRecoveryActions,
+} from "./action-message-recovery-model";
+import { GitPushErrorDismissAction } from "./git-push-error-dismiss-button";
+import { TurnErrorActions } from "./turn-error-actions";
+import { useTaskStatusSummary } from "@/hooks/domains/task/use-task-status-summary";
+import { statusSummaryTurnError } from "@/lib/task-status-summary";
 import {
   interruptionRecoveryKey,
+  retainedTurnAttemptsKey,
   retainedTurnRecoveryKey,
   retryNoticeVisible,
 } from "./interruption-recovery-feedback";
-
-function isSessionActive(state?: TaskSessionState) {
-  return state === "RUNNING" || state === "STARTING" || state === "COMPLETED";
-}
-
-function currentSessionRecoveryError(sessionMetadata: Record<string, unknown> | null) {
-  if (!sessionMetadata) return null;
-  return readLastAgentError(sessionMetadata);
-}
-
-function isCurrentRecoveryMessage(
-  isRecoveryMessage: boolean,
-  messageRecoveryStamp: string | undefined,
-  currentRecoveryError: LastAgentError | null,
-  comment: Message,
-  sessionMetadata: Record<string, unknown> | null | undefined,
-) {
-  if (!isRecoveryMessage) return true;
-  if (messageRecoveryStamp) {
-    const latestError = readLastAgentErrorIncludingDismissed(sessionMetadata);
-    if (!latestError || latestError.dismissedAt) return false;
-    return lastAgentErrorStamp(latestError) === messageRecoveryStamp;
-  }
-  if (!currentRecoveryError) return true;
-  return legacyRecoveryMessageMatchesError(
-    comment.content,
-    comment.created_at,
-    currentRecoveryError,
-  );
-}
-
-function shouldShowRecoveryActions({
-  isRecoveryMessage,
-  isCurrentRecovery,
-  recoveryResolvedDurably,
-  agentRebooted,
-  recoveryRequested,
-  recoveryFailedAgain,
-  sessionState,
-}: {
-  isRecoveryMessage: boolean;
-  isCurrentRecovery: boolean;
-  recoveryResolvedDurably: boolean;
-  agentRebooted: boolean;
-  recoveryRequested: boolean;
-  recoveryFailedAgain: boolean;
-  sessionState?: TaskSessionState;
-}) {
-  if (!isRecoveryMessage) return true;
-  if (!isCurrentRecovery || recoveryResolvedDurably || agentRebooted) return false;
-  if (recoveryRequested && !recoveryFailedAgain) return false;
-  return !isSessionActive(sessionState);
-}
 
 export const ActionMessage = memo(function ActionMessage({ comment }: { comment: Message }) {
   const owner = useSessionComposerRecovery(comment.session_id);
@@ -106,13 +57,7 @@ export const ActionMessage = memo(function ActionMessage({ comment }: { comment:
     sessionMetadata,
   );
   if (historyState) {
-    return (
-      <RecoveryHistory
-        comment={comment}
-        metadata={metadata}
-        activeOwner={historyState.activeOwner}
-      />
-    );
+    return <RecoveryHistory comment={comment} metadata={metadata} />;
   }
   return <ActionMessageControls comment={comment} />;
 });
@@ -122,9 +67,7 @@ const ActionMessageControls = memo(function ActionMessageControls({
 }: {
   comment: Message;
 }) {
-  // Read session state from the store instead of receiving it as a prop, so a
-  // state transition doesn't re-render every message in the list (only the
-  // rare action messages that actually depend on it).
+  // Session state is read from the store so a transition re-renders only dependent cards.
   const { t } = useTranslation();
   const { sessionState, sessionError, sessionMetadata, activeTurnId } = useActionMessageSession(
     comment.session_id,
@@ -196,6 +139,7 @@ const ActionMessageControls = memo(function ActionMessageControls({
       sessionState={sessionState}
       taskId={comment.task_id}
       sessionId={comment.session_id}
+      comment={comment}
       recoveryActionsVisible={recoveryActionsVisible}
       onRecoveryRequested={() => setRecoveryRequested(true)}
     />
@@ -209,6 +153,7 @@ function SettledActionMessage({
   sessionState,
   taskId,
   sessionId,
+  comment,
   recoveryActionsVisible,
   onRecoveryRequested,
 }: {
@@ -218,6 +163,7 @@ function SettledActionMessage({
   sessionState?: TaskSessionState;
   taskId?: string;
   sessionId?: string;
+  comment: Message;
   recoveryActionsVisible: boolean;
   onRecoveryRequested: () => void;
 }) {
@@ -245,6 +191,7 @@ function SettledActionMessage({
       sessionError={sessionError}
       taskId={taskId}
       sessionId={sessionId}
+      comment={comment}
       recoveryActionsVisible={recoveryActionsVisible}
       onRecoveryRequested={onRecoveryRequested}
     />
@@ -257,6 +204,7 @@ function SettledFailureMessage({
   sessionError,
   taskId,
   sessionId,
+  comment,
   recoveryActionsVisible,
   onRecoveryRequested,
 }: {
@@ -265,6 +213,7 @@ function SettledFailureMessage({
   sessionError?: string;
   taskId?: string;
   sessionId?: string;
+  comment: Message;
   recoveryActionsVisible: boolean;
   onRecoveryRequested: () => void;
 }) {
@@ -275,6 +224,10 @@ function SettledFailureMessage({
       : readableFailureSummary(message);
   const needsDetails = safeMessage === null;
   const renderedMetadata = settledFailureMetadata(metadata, recoveryActionsVisible);
+  const statusSummary = useTaskStatusSummary(comment.task_id ?? null, undefined);
+  const turnError = statusSummaryTurnError(statusSummary);
+  const { dismissStamp: dismissTurnErrorStamp, isHistorical: isHistoricalTurnError } =
+    resolveTurnErrorDisplay(metadata, comment, turnError);
 
   const specialRecovery = renderSpecialRecovery({
     metadata: renderedMetadata,
@@ -285,11 +238,7 @@ function SettledFailureMessage({
   });
   if (specialRecovery) return specialRecovery;
 
-  const iconClass = metadata?.variant === "warning" ? "text-amber-500" : "text-red-500";
-  const textClass =
-    metadata?.variant === "warning"
-      ? "text-amber-600 dark:text-amber-400"
-      : "text-red-600 dark:text-red-400";
+  const { iconClass, textClass } = turnErrorToneClasses(isHistoricalTurnError, metadata?.variant);
   return (
     <div className="w-full" data-testid="session-recovery-action-message">
       <div className="flex items-start gap-3 w-full rounded px-2 py-1 -mx-2">
@@ -305,6 +254,18 @@ function SettledFailureMessage({
             actions: renderedMetadata?.actions,
             taskId,
             sessionId,
+            extraContent: (
+              <>
+                {dismissTurnErrorStamp && comment.task_id && comment.session_id && (
+                  <TurnErrorActions
+                    taskId={comment.task_id}
+                    sessionId={comment.session_id}
+                    stamp={dismissTurnErrorStamp}
+                  />
+                )}
+                <GitPushErrorDismissAction message={comment} />
+              </>
+            ),
             isRecoveryMessage: metadata?.recovery_actions === true,
             errorStamp: metadata?.error_stamp ?? metadata?.recovery_stamp,
             onRecoveryRequested,
@@ -331,12 +292,24 @@ function settledFailureMetadata(metadata: ActionMeta | undefined, recoveryAction
 
 function RetainedTurnRecoveryFeedback({ metadata }: { metadata: ActionMeta | undefined }) {
   const { t } = useTranslation();
-  const key = retainedTurnRecoveryKey(metadata ?? {});
+  const recoveryMetadata = metadata ?? {};
+  const key = retainedTurnRecoveryKey(recoveryMetadata);
+  const attemptsKey = retainedTurnAttemptsKey(recoveryMetadata);
   if (!key) return null;
   return (
-    <p className="mt-1 text-xs text-muted-foreground" data-testid="retained-turn-recovery-feedback">
-      {t(key, { count: metadata?.attempts_started })}
-    </p>
+    <div data-testid="retained-turn-recovery-feedback">
+      <p className="mt-1 text-xs text-muted-foreground">
+        {t(key, { count: metadata?.attempts_started })}
+      </p>
+      {attemptsKey && (
+        <p
+          className="mt-1 text-xs text-muted-foreground"
+          data-testid="retained-turn-recovery-attempts"
+        >
+          {t(attemptsKey, { count: metadata?.attempts_started })}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -357,6 +330,7 @@ function renderSettledActionButtons({
   actions,
   taskId,
   sessionId,
+  extraContent,
   isRecoveryMessage,
   errorStamp,
   onRecoveryRequested,
@@ -364,21 +338,25 @@ function renderSettledActionButtons({
   actions?: MessageAction[];
   taskId?: string;
   sessionId?: string;
+  extraContent?: ReactElement;
   isRecoveryMessage: boolean;
   errorStamp?: string;
   onRecoveryRequested: () => void;
 }): ReactElement | null {
-  if (!actions || actions.length === 0) return null;
+  if (!actions || actions.length === 0) return extraContent ?? null;
   const hasSessionRecoveryAction = actions.some((action) => sessionRecoveryAction(action));
   if (hasSessionRecoveryAction && taskId && sessionId) {
     return (
-      <SessionRecoveryActionButtons
-        actions={actions}
-        taskId={taskId}
-        sessionId={sessionId}
-        errorStamp={errorStamp}
-        onRecoveryRequested={onRecoveryRequested}
-      />
+      <>
+        <SessionRecoveryActionButtons
+          actions={actions}
+          taskId={taskId}
+          sessionId={sessionId}
+          errorStamp={errorStamp}
+          onRecoveryRequested={onRecoveryRequested}
+        />
+        {extraContent}
+      </>
     );
   }
   return (
@@ -386,6 +364,7 @@ function renderSettledActionButtons({
       actions={actions}
       taskId={taskId}
       onRecoveryRequested={isRecoveryMessage ? onRecoveryRequested : undefined}
+      extraContent={extraContent}
     />
   );
 }
@@ -517,7 +496,6 @@ function RunningActionNotice({
     </div>
   );
 }
-
 function MissingBranchRecovery({
   metadata,
   taskId,
@@ -565,4 +543,35 @@ function MissingBranchRecovery({
       </div>
     </section>
   );
+}
+
+// resolveTurnErrorDisplay separates the current failed-turn alert from a
+// readable historical row. Only the current attention owns a dismissal control.
+function resolveTurnErrorDisplay(
+  metadata: ActionMeta | undefined,
+  comment: Message,
+  turnError: ReturnType<typeof statusSummaryTurnError>,
+) {
+  const retained =
+    metadata?.variant === "error" &&
+    metadata.failure_scope === "turn" &&
+    metadata.runtime_retained === true;
+  const current =
+    retained &&
+    turnError?.message_id === comment.id &&
+    turnError?.session_id === comment.session_id;
+  return {
+    dismissStamp: current ? turnError?.stamp : undefined,
+    isHistorical: retained && !current,
+  };
+}
+
+function turnErrorToneClasses(isHistorical: boolean, variant: string | undefined) {
+  if (isHistorical) {
+    return { iconClass: "text-muted-foreground/60", textClass: "text-muted-foreground" };
+  }
+  if (variant === "warning") {
+    return { iconClass: "text-amber-500", textClass: "text-amber-600 dark:text-amber-400" };
+  }
+  return { iconClass: "text-red-500", textClass: "text-red-600 dark:text-red-400" };
 }

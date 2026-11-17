@@ -30,12 +30,16 @@ type UserSettingsDTO struct {
 	PreferredShell                    string                                  `json:"preferred_shell"`
 	DefaultEditorID                   string                                  `json:"default_editor_id"`
 	EnablePreviewOnClick              bool                                    `json:"enable_preview_on_click"`
+	EscapeCancelsAgent                bool                                    `json:"escape_cancels_agent"`
 	ChatSubmitKey                     string                                  `json:"chat_submit_key"`
 	ReviewAutoMarkOnScroll            bool                                    `json:"review_auto_mark_on_scroll"`
 	ConfirmTaskArchive                bool                                    `json:"confirm_task_archive"`
 	PreventAutoStartAgentOnOpen       bool                                    `json:"prevent_auto_start_agent_on_open"`
 	UnreadDivider                     bool                                    `json:"unread_divider"`
+	UnreadTaskDot                     bool                                    `json:"unread_task_dot"`
+	UnreadTaskDotHideDelaySeconds     int                                     `json:"unread_task_dot_hide_delay_seconds"`
 	AgentGeneratedTaskTitles          bool                                    `json:"agent_generated_task_titles"`
+	PromptSuggestions                 bool                                    `json:"prompt_suggestions"`
 	AutoFocusNewTasks                 bool                                    `json:"auto_focus_new_tasks"`
 	MCPTaskAgentProfileDefault        string                                  `json:"mcp_task_agent_profile_default"`
 	ShowAnchoredPromptBar             bool                                    `json:"show_anchored_prompt_bar"`
@@ -44,6 +48,7 @@ type UserSettingsDTO struct {
 	ShowTranscriptAutoScrollControl   bool                                    `json:"show_transcript_auto_scroll_control"`
 	ShowTodoListPanel                 bool                                    `json:"show_todo_list_panel"`
 	ShowTodoListPanelOnlyWhenNotEmpty bool                                    `json:"show_todo_list_panel_only_when_not_empty"`
+	ShowTurnChangedFiles              bool                                    `json:"show_turn_changed_files"`
 	ShowReleaseNotification           bool                                    `json:"show_release_notification"`
 	ReleaseNotesLastSeenVersion       string                                  `json:"release_notes_last_seen_version"`
 	LspAutoStartLanguages             []string                                `json:"lsp_auto_start_languages"`
@@ -67,7 +72,6 @@ type UserSettingsDTO struct {
 	GitHubSavedPresets                json.RawMessage                         `json:"github_saved_presets,omitempty"`
 	GitHubDefaultQueryPresets         json.RawMessage                         `json:"github_default_query_presets,omitempty"`
 	GitLabSavedPresets                json.RawMessage                         `json:"gitlab_saved_presets,omitempty"`
-	AzureDevOpsBrowsePreferences      json.RawMessage                         `json:"azure_devops_browse_preferences,omitempty"`
 	DefaultUtilityAgentID             string                                  `json:"default_utility_agent_id"`
 	DefaultUtilityModel               string                                  `json:"default_utility_model"`
 	DefaultUtilityAgentProfileID      string                                  `json:"default_utility_agent_profile_id"`
@@ -77,9 +81,12 @@ type UserSettingsDTO struct {
 	TerminalFontSize                  int                                     `json:"terminal_font_size"`
 	ChangesPanelLayout                string                                  `json:"changes_panel_layout"`
 	LastSeenDisplay                   string                                  `json:"last_seen_display"`
+	MessageTimeDisplay                string                                  `json:"message_time_display"`
 	AgentTabCloseBehavior             string                                  `json:"agent_tab_close_behavior"`
 	SystemMetricsDisplay              models.SystemMetricsDisplaySettings     `json:"system_metrics_display"`
 	AppStatusBarEnabled               bool                                    `json:"app_status_bar_enabled"`
+	SidebarFastActionsEnabled         bool                                    `json:"sidebar_fast_actions_enabled"`
+	SidebarNewTaskStyle               string                                  `json:"sidebar_new_task_style"`
 	SidebarHoverEnabled               bool                                    `json:"sidebar_hover_enabled"`
 	SidebarHoverDelayMs               int                                     `json:"sidebar_hover_delay_ms"`
 	ResolveSessionHostnames           bool                                    `json:"resolve_session_hostnames"`
@@ -154,12 +161,16 @@ type UpdateUserSettingsRequest struct {
 	PreferredShell                    *string                               `json:"preferred_shell,omitempty"`
 	DefaultEditorID                   *string                               `json:"default_editor_id,omitempty"`
 	EnablePreviewOnClick              *bool                                 `json:"enable_preview_on_click,omitempty"`
+	EscapeCancelsAgent                *bool                                 `json:"escape_cancels_agent,omitempty"`
 	ChatSubmitKey                     *string                               `json:"chat_submit_key,omitempty"`
 	ReviewAutoMarkOnScroll            *bool                                 `json:"review_auto_mark_on_scroll,omitempty"`
 	ConfirmTaskArchive                *bool                                 `json:"confirm_task_archive,omitempty"`
 	PreventAutoStartAgentOnOpen       *bool                                 `json:"prevent_auto_start_agent_on_open,omitempty"`
 	UnreadDivider                     *bool                                 `json:"unread_divider,omitempty"`
+	UnreadTaskDot                     *bool                                 `json:"unread_task_dot,omitempty"`
+	UnreadTaskDotHideDelaySeconds     *int                                  `json:"unread_task_dot_hide_delay_seconds,omitempty"`
 	AgentGeneratedTaskTitles          *bool                                 `json:"agent_generated_task_titles,omitempty"`
+	PromptSuggestions                 *bool                                 `json:"prompt_suggestions,omitempty"`
 	AutoFocusNewTasks                 *bool                                 `json:"auto_focus_new_tasks,omitempty"`
 	MCPTaskAgentProfileDefault        *string                               `json:"mcp_task_agent_profile_default,omitempty"`
 	ShowAnchoredPromptBar             *bool                                 `json:"show_anchored_prompt_bar,omitempty"`
@@ -168,6 +179,7 @@ type UpdateUserSettingsRequest struct {
 	ShowTranscriptAutoScrollControl   *bool                                 `json:"show_transcript_auto_scroll_control,omitempty"`
 	ShowTodoListPanel                 *bool                                 `json:"show_todo_list_panel,omitempty"`
 	ShowTodoListPanelOnlyWhenNotEmpty *bool                                 `json:"show_todo_list_panel_only_when_not_empty,omitempty"`
+	ShowTurnChangedFiles              *bool                                 `json:"show_turn_changed_files,omitempty"`
 	ShowReleaseNotification           *bool                                 `json:"show_release_notification,omitempty"`
 	ReleaseNotesLastSeenVersion       *string                               `json:"release_notes_last_seen_version,omitempty"`
 	LspAutoStartLanguages             *[]string                             `json:"lsp_auto_start_languages,omitempty"`
@@ -201,9 +213,12 @@ type UpdateUserSettingsRequest struct {
 	TerminalFontSize                  *int                                  `json:"terminal_font_size,omitempty"`
 	ChangesPanelLayout                *string                               `json:"changes_panel_layout,omitempty"`
 	LastSeenDisplay                   *string                               `json:"last_seen_display,omitempty"`
+	MessageTimeDisplay                *string                               `json:"message_time_display,omitempty"`
 	AgentTabCloseBehavior             *string                               `json:"agent_tab_close_behavior,omitempty"`
 	SystemMetricsDisplay              *SystemMetricsDisplaySettingsPatch    `json:"system_metrics_display,omitempty"`
 	AppStatusBarEnabled               *bool                                 `json:"app_status_bar_enabled,omitempty"`
+	SidebarFastActionsEnabled         *bool                                 `json:"sidebar_fast_actions_enabled,omitempty"`
+	SidebarNewTaskStyle               *string                               `json:"sidebar_new_task_style,omitempty"`
 	SidebarHoverEnabled               *bool                                 `json:"sidebar_hover_enabled,omitempty"`
 	SidebarHoverDelayMs               *int                                  `json:"sidebar_hover_delay_ms,omitempty"`
 	ResolveSessionHostnames           *bool                                 `json:"resolve_session_hostnames,omitempty"`
@@ -361,12 +376,16 @@ func FromUserSettings(settings *models.UserSettings) UserSettingsDTO {
 		PreferredShell:                    settings.PreferredShell,
 		DefaultEditorID:                   settings.DefaultEditorID,
 		EnablePreviewOnClick:              settings.EnablePreviewOnClick,
+		EscapeCancelsAgent:                settings.EscapeCancelsAgent,
 		ChatSubmitKey:                     settings.ChatSubmitKey,
 		ReviewAutoMarkOnScroll:            settings.ReviewAutoMarkOnScroll,
 		ConfirmTaskArchive:                settings.ConfirmTaskArchive,
 		PreventAutoStartAgentOnOpen:       settings.PreventAutoStartAgentOnOpen,
 		UnreadDivider:                     settings.UnreadDivider,
+		UnreadTaskDot:                     settings.UnreadTaskDot,
+		UnreadTaskDotHideDelaySeconds:     settings.UnreadTaskDotHideDelaySeconds,
 		AgentGeneratedTaskTitles:          settings.AgentGeneratedTaskTitles,
+		PromptSuggestions:                 settings.PromptSuggestions,
 		AutoFocusNewTasks:                 settings.AutoFocusNewTasks,
 		MCPTaskAgentProfileDefault:        models.NormalizeMCPTaskAgentProfileDefault(settings.MCPTaskAgentProfileDefault),
 		ShowAnchoredPromptBar:             settings.ShowAnchoredPromptBar,
@@ -374,6 +393,7 @@ func FromUserSettings(settings *models.UserSettings) UserSettingsDTO {
 		ShowScrollToStart:                 settings.ShowScrollToStart,
 		ShowTranscriptAutoScrollControl:   settings.ShowTranscriptAutoScrollControl,
 		ShowTodoListPanel:                 settings.ShowTodoListPanel,
+		ShowTurnChangedFiles:              settings.ShowTurnChangedFiles,
 		ShowTodoListPanelOnlyWhenNotEmpty: settings.ShowTodoListPanelOnlyWhenNotEmpty,
 		ShowReleaseNotification:           settings.ShowReleaseNotification,
 		ReleaseNotesLastSeenVersion:       settings.ReleaseNotesLastSeenVersion,
@@ -399,7 +419,6 @@ func FromUserSettings(settings *models.UserSettings) UserSettingsDTO {
 		GitHubSavedPresets:                settings.GitHubSavedPresets,
 		GitHubDefaultQueryPresets:         settings.GitHubDefaultQueryPresets,
 		GitLabSavedPresets:                settings.GitLabSavedPresets,
-		AzureDevOpsBrowsePreferences:      settings.AzureDevOpsBrowsePreferences,
 		DefaultUtilityAgentID:             settings.DefaultUtilityAgentID,
 		DefaultUtilityModel:               settings.DefaultUtilityModel,
 		DefaultUtilityAgentProfileID:      settings.DefaultUtilityAgentProfileID,
@@ -409,9 +428,12 @@ func FromUserSettings(settings *models.UserSettings) UserSettingsDTO {
 		TerminalFontSize:                  settings.TerminalFontSize,
 		ChangesPanelLayout:                settings.ChangesPanelLayout,
 		LastSeenDisplay:                   models.NormalizeLastSeenDisplay(settings.LastSeenDisplay),
+		MessageTimeDisplay:                models.NormalizeMessageTimeDisplay(settings.MessageTimeDisplay),
 		AgentTabCloseBehavior:             models.NormalizeAgentTabCloseBehavior(settings.AgentTabCloseBehavior),
 		SystemMetricsDisplay:              settings.SystemMetricsDisplay,
 		AppStatusBarEnabled:               settings.AppStatusBarEnabled,
+		SidebarFastActionsEnabled:         settings.SidebarFastActionsEnabled,
+		SidebarNewTaskStyle:               settings.SidebarNewTaskStyle,
 		SidebarHoverEnabled:               settings.SidebarHoverEnabled,
 		SidebarHoverDelayMs:               settings.SidebarHoverDelayMs,
 		ResolveSessionHostnames:           settings.ResolveSessionHostnames,

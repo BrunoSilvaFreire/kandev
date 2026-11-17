@@ -5,18 +5,24 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/kandev/kandev/internal/agentctl/journal"
 	"github.com/kandev/kandev/internal/agentctl/tracing"
 	"github.com/kandev/kandev/internal/agentctl/types"
 	"github.com/kandev/kandev/internal/agentctl/types/streams"
+	"github.com/kandev/kandev/internal/common/launchwrapper"
 	"github.com/kandev/kandev/internal/common/logger"
+	"github.com/kandev/kandev/internal/common/processidentity"
 	"github.com/kandev/kandev/internal/mcp/plugintools"
 	ws "github.com/kandev/kandev/pkg/websocket"
 	"go.uber.org/zap"
@@ -24,8 +30,9 @@ import (
 
 // Client communicates with agentctl via HTTP and WebSocket
 type Client struct {
-	baseURL    string
-	httpClient *http.Client
+	updateStage atomic.Pointer[updateStreamStage]
+	baseURL     string
+	httpClient  *http.Client
 	// longRunningHTTPClient is used for long-running operations like inference prompts.
 	// It has a much longer timeout (5 minutes) to accommodate LLM API calls.
 	longRunningHTTPClient *http.Client
@@ -34,6 +41,7 @@ type Client struct {
 	sessionID             string
 	authToken             string // shared secret for Bearer auth
 	processGeneration     uint64
+	runtimeGuard          *runtimeBindingGuard
 
 	// Optional trace context for session-scoped spans in background goroutines.
 	// When set, stream read loops use this as parent context for tracing instead of context.Background().
@@ -41,6 +49,8 @@ type Client struct {
 
 	// WebSocket connections for streaming
 	agentStreamConn     *websocket.Conn
+	updatesDial         *updatesStreamDial
+	updatesDialSequence uint64
 	workspaceStreamConn *websocket.Conn
 	// workspaceStream is the most-recent workspace stream returned by
 	// StreamWorkspace, retained so Client.Close can wait for its read/write
@@ -52,8 +62,9 @@ type Client struct {
 	// stream is not gated on this flag because the cascade flow legitimately
 	// stops + restarts the agent stream on the same client; gating it would
 	// strand workflow step transitions on a closed client.
-	closed bool
-	mu     sync.RWMutex
+	closed       bool
+	mu           sync.RWMutex
+	runtimeConns map[*websocket.Conn]func() bool
 	// endpointTransport is present only for plugin-managed remote environments.
 	// It resolves a short-lived connection lease for every new request.
 	endpointTransport *endpointRoundTripper
@@ -70,6 +81,47 @@ type Client struct {
 	// session/load responses and by asynchronous session_models events. Lifecycle
 	// policy evaluation can use it before the event reaches its handler.
 	lastSessionModelState *streams.SessionModelState
+
+	// Session capabilities are populated by the ACP initialize response and
+	// used by idle-session MCP reconfiguration to choose resume versus load.
+	supportsSessionResume bool
+	supportsSessionLoad   bool
+
+	// lastAttachmentAttemptID is returned by session/load and session/resume
+	// after the backend starts its evidence timeline.
+	lastAttachmentAttemptID string
+	// durableDelivery records the agentctl transport capability returned during
+	// initialize. It is separate from ACP capabilities because it describes the
+	// retained agentctl-to-backend journal rather than the native harness.
+	durableDelivery *DurableDeliveryInfo
+	// deliveryStatus is populated by authenticated recovery discovery. It lets
+	// a newly constructed client carry the adopted owner's capability and
+	// identity before any prompt or ACP operation is considered.
+	deliveryStatus *DeliveryStatus
+
+	// lastDeliverySubmissionID is the immutable agentctl record returned for
+	// the most recent accepted prompt. It lets lifecycle reconcile a disconnect
+	// even when no terminal event reached the backend yet.
+	lastDeliverySubmissionID string
+}
+
+type updatesStreamDial struct {
+	sequence     uint64
+	ownerID      uint64
+	ctx          context.Context
+	streamCtx    context.Context
+	cancel       context.CancelFunc
+	streamCancel context.CancelFunc
+	conn         net.Conn
+	stopConn     func() bool
+	retired      bool
+}
+
+type updatesStreamDialCleanup struct {
+	cancel       context.CancelFunc
+	streamCancel context.CancelFunc
+	conn         net.Conn
+	stopConn     func() bool
 }
 
 func (c *Client) setLastSessionModelState(state *streams.SessionModelState) {
@@ -84,6 +136,46 @@ func (c *Client) GetLastSessionModelState() *streams.SessionModelState {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return cloneSessionModelState(c.lastSessionModelState)
+}
+
+// SupportsSessionResume reports the capability negotiated by initialize.
+func (c *Client) SupportsSessionResume() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.supportsSessionResume
+}
+
+// SupportsSessionLoad reports the capability negotiated by initialize.
+func (c *Client) SupportsSessionLoad() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.supportsSessionLoad
+}
+
+// GetLastAttachmentAttemptID returns the most recent backend-owned MCP
+// attachment attempt returned by an agentctl session operation.
+func (c *Client) GetLastAttachmentAttemptID() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.lastAttachmentAttemptID
+}
+
+func (c *Client) setSessionCapabilities(info *AgentInfo) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if info == nil {
+		c.supportsSessionResume = false
+		c.supportsSessionLoad = false
+		return
+	}
+	c.supportsSessionResume = info.SupportsSessionResume
+	c.supportsSessionLoad = info.SupportsSessionLoad
+}
+
+func (c *Client) setLastAttachmentAttemptID(attemptID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lastAttachmentAttemptID = attemptID
 }
 
 func cloneSessionModelState(state *streams.SessionModelState) *streams.SessionModelState {
@@ -163,8 +255,16 @@ func (c *Client) getTraceCtx() context.Context {
 
 // StatusResponse from agentctl
 type StatusResponse struct {
-	AgentStatus string                 `json:"agent_status"`
-	ProcessInfo map[string]interface{} `json:"process_info"`
+	DeliveryHealth struct {
+		State               string                         `json:"state"`
+		CancellationPending bool                           `json:"cancellation_pending"`
+		ProducerPaused      bool                           `json:"producer_paused"`
+		Capacity            journal.Capacity               `json:"capacity"`
+		Failure             *types.DeliveryFailureSnapshot `json:"failure,omitempty"`
+	} `json:"delivery_health"`
+	RuntimeStorage *streams.RuntimeStorageSnapshot `json:"runtime_storage,omitempty"`
+	AgentStatus    string                          `json:"agent_status"`
+	ProcessInfo    map[string]interface{}          `json:"process_info"`
 }
 
 // IsAgentRunning returns true if the agent process is running or starting
@@ -209,7 +309,241 @@ func newClient(baseURL string, log *logger.Logger, opts ...ClientOption) *Client
 		c.httpClient.Transport = &instanceIDTransport{instanceID: c.executionID, base: c.httpClient.Transport}
 		c.longRunningHTTPClient.Transport = &instanceIDTransport{instanceID: c.executionID, base: c.longRunningHTTPClient.Transport}
 	}
+	if c.runtimeGuard != nil {
+		c.httpClient.Transport = &runtimeBindingTransport{guard: c.runtimeGuard, base: c.httpClient.Transport}
+		c.longRunningHTTPClient.Transport = &runtimeBindingTransport{guard: c.runtimeGuard, base: c.longRunningHTTPClient.Transport}
+	}
 	return c
+}
+
+// RuntimeEpoch returns the local agentctl generation bound to this client, or
+// zero for executor-owned clients that do not use the backend local runtime.
+func (c *Client) RuntimeEpoch() uint64 {
+	if c == nil || c.runtimeGuard == nil || c.runtimeGuard.binding == nil {
+		return 0
+	}
+	return c.runtimeGuard.binding.epoch
+}
+
+// RuntimeProcessID reports the local agentctl process identity bound to this
+// client, or zero when the client belongs to another executor.
+func (c *Client) RuntimeProcessID() int {
+	if c == nil || c.runtimeGuard == nil || c.runtimeGuard.binding == nil {
+		return 0
+	}
+	return c.runtimeGuard.binding.processID
+}
+
+// RuntimeProcessIdentity retains the authenticated local runtime's birth identity.
+func (c *Client) RuntimeProcessIdentity() processidentity.Identity {
+	if c == nil || c.runtimeGuard == nil || c.runtimeGuard.binding == nil {
+		return processidentity.Identity{}
+	}
+	return c.runtimeGuard.binding.processIdentity
+}
+
+// RuntimeCurrent reports whether this client still targets the published
+// local runtime generation. Clients owned by remote executors are unbound and
+// remain current for this purpose.
+func (c *Client) RuntimeCurrent() bool {
+	return c == nil || c.runtimeGuard == nil || c.runtimeGuard.current()
+}
+
+// RuntimeBoundContext returns a context canceled when this client's local
+// runtime generation is retired. The caller must invoke the returned cancel
+// function when the operation ends.
+func (c *Client) RuntimeBoundContext(ctx context.Context) (context.Context, context.CancelFunc, error) {
+	if c == nil {
+		return nil, func() {}, errors.New("agentctl client is nil")
+	}
+	return c.runtimeGuard.bindContext(ctx)
+}
+
+func (c *Client) beginUpdatesStreamDial(ctx context.Context) (*updatesStreamDial, context.Context, error) {
+	streamCtx, streamCancel, err := c.RuntimeBoundContext(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	dialCtx, dialCancel := context.WithCancel(streamCtx)
+	attempt := &updatesStreamDial{
+		ctx:          dialCtx,
+		streamCtx:    streamCtx,
+		cancel:       dialCancel,
+		streamCancel: streamCancel,
+	}
+
+	c.mu.Lock()
+	c.updatesDialSequence++
+	attempt.sequence = c.updatesDialSequence
+	previous := c.takeUpdatesStreamDialLocked()
+	c.updatesDial = attempt
+	c.mu.Unlock()
+	closeUpdatesStreamDial(previous)
+
+	return attempt, streamCtx, nil
+}
+
+func (c *Client) takeUpdatesStreamDialLocked() updatesStreamDialCleanup {
+	attempt := c.updatesDial
+	if attempt == nil {
+		return updatesStreamDialCleanup{}
+	}
+	c.updatesDial = nil
+	attempt.retired = true
+	cleanup := updatesStreamDialCleanup{
+		cancel:       attempt.cancel,
+		streamCancel: attempt.streamCancel,
+		conn:         attempt.conn,
+		stopConn:     attempt.stopConn,
+	}
+	attempt.conn = nil
+	attempt.stopConn = nil
+	return cleanup
+}
+
+func closeUpdatesStreamDial(cleanup updatesStreamDialCleanup) {
+	if cleanup.stopConn != nil {
+		cleanup.stopConn()
+	}
+	if cleanup.cancel != nil {
+		cleanup.cancel()
+	}
+	if cleanup.streamCancel != nil {
+		cleanup.streamCancel()
+	}
+	if cleanup.conn != nil {
+		_ = cleanup.conn.Close()
+	}
+}
+
+func (c *Client) registerUpdatesStreamDialConn(attempt *updatesStreamDial, conn net.Conn) error {
+	stopConn := context.AfterFunc(attempt.ctx, func() { _ = conn.Close() })
+	c.mu.Lock()
+	if attempt.retired || c.updatesDial != attempt || c.updatesDialSequence != attempt.sequence || attempt.ctx.Err() != nil {
+		err := attempt.ctx.Err()
+		c.mu.Unlock()
+		stopConn()
+		_ = conn.Close()
+		if err != nil {
+			return err
+		}
+		return context.Canceled
+	}
+	attempt.conn = conn
+	attempt.stopConn = stopConn
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *Client) retireUpdatesStreamDial(attempt *updatesStreamDial) {
+	c.mu.Lock()
+	var cleanup updatesStreamDialCleanup
+	if c.updatesDial == attempt {
+		c.updatesDialSequence++
+		cleanup = c.takeUpdatesStreamDialLocked()
+	}
+	c.mu.Unlock()
+	closeUpdatesStreamDial(cleanup)
+}
+
+func (c *Client) completeUpdatesStreamDial(
+	attempt *updatesStreamDial,
+	conn *websocket.Conn,
+) (context.CancelFunc, error) {
+	stopStream := context.AfterFunc(attempt.streamCtx, func() { _ = conn.Close() })
+	c.mu.Lock()
+	if attempt.retired || c.updatesDial != attempt || c.updatesDialSequence != attempt.sequence || attempt.ctx.Err() != nil || attempt.streamCtx.Err() != nil {
+		err := updatesStreamDialContextError(attempt)
+		if err == nil {
+			err = context.Canceled
+		}
+		var cleanup updatesStreamDialCleanup
+		if c.updatesDial == attempt {
+			c.updatesDialSequence++
+			cleanup = c.takeUpdatesStreamDialLocked()
+		}
+		c.mu.Unlock()
+		return rejectCompletedUpdatesStreamDial(stopStream, cleanup, conn, err)
+	}
+
+	stopConn := attempt.stopConn
+	if stopConn != nil && !stopConn() {
+		c.updatesDialSequence++
+		cleanup := c.takeUpdatesStreamDialLocked()
+		c.mu.Unlock()
+		return rejectCompletedUpdatesStreamDial(stopStream, cleanup, conn, context.Canceled)
+	}
+	if err := updatesStreamDialContextError(attempt); err != nil {
+		c.updatesDialSequence++
+		cleanup := c.takeUpdatesStreamDialLocked()
+		c.mu.Unlock()
+		return rejectCompletedUpdatesStreamDial(stopStream, cleanup, conn, err)
+	}
+
+	attempt.stopConn = nil
+	attempt.conn = nil
+	attempt.retired = true
+	c.updatesDial = nil
+	c.agentStreamConn = conn
+	attempt.ownerID = updateStreamStageOwnerSequence.Add(1)
+	streamCancel := attempt.streamCancel
+	dialCancel := attempt.cancel
+	c.mu.Unlock()
+
+	if err := updatesStreamDialContextError(attempt); err != nil {
+		c.mu.Lock()
+		if c.agentStreamConn == conn {
+			c.agentStreamConn = nil
+		}
+		c.mu.Unlock()
+		stopStream()
+		_ = conn.Close()
+		dialCancel()
+		streamCancel()
+		return nil, err
+	}
+	dialCancel()
+	return func() {
+		stopStream()
+		streamCancel()
+	}, nil
+}
+
+func rejectCompletedUpdatesStreamDial(
+	stopStream func() bool,
+	cleanup updatesStreamDialCleanup,
+	conn *websocket.Conn,
+	err error,
+) (context.CancelFunc, error) {
+	stopStream()
+	closeUpdatesStreamDial(cleanup)
+	_ = conn.Close()
+	return nil, err
+}
+
+func updatesStreamDialContextError(attempt *updatesStreamDial) error {
+	if err := attempt.ctx.Err(); err != nil {
+		return err
+	}
+	if err := attempt.streamCtx.Err(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c *Client) takeUpdatesStreamLocked() (updatesStreamDialCleanup, *websocket.Conn) {
+	c.updatesDialSequence++
+	cleanup := c.takeUpdatesStreamDialLocked()
+	conn := c.agentStreamConn
+	c.agentStreamConn = nil
+	return cleanup, conn
+}
+
+func closeUpdatesStream(cleanup updatesStreamDialCleanup, conn *websocket.Conn) {
+	closeUpdatesStreamDial(cleanup)
+	if conn != nil {
+		_ = conn.Close()
+	}
 }
 
 // ProxyTransport returns the same authenticated upstream transport used by
@@ -261,10 +595,8 @@ func (t *instanceIDTransport) RoundTrip(req *http.Request) (*http.Response, erro
 
 // wsAuthHeaders returns HTTP headers for WebSocket dial calls.
 func (c *Client) wsAuthHeaders() http.Header {
-	if c.authToken == "" && c.executionID == "" {
-		return nil
-	}
 	h := http.Header{}
+	h.Set("X-Kandev-Delivery-Version", "2")
 	if c.authToken != "" {
 		h.Set("Authorization", "Bearer "+c.authToken)
 	}
@@ -333,36 +665,89 @@ func (c *Client) GetStatus(ctx context.Context) (*StatusResponse, error) {
 	return &status, nil
 }
 
+// InstanceID reports the helper instance identity this client is pinned to.
+// It is the construction-time execution/instance ID sent as X-Instance-ID, not
+// a host execution ID that a replacement helper might reuse.
+func (c *Client) InstanceID() string {
+	if c == nil {
+		return ""
+	}
+	return c.executionID
+}
+
 // ConfigureAgent configures the agent command. Must be called before Start().
 // continueCommand is optional — when set, the adapter uses it for one-shot follow-up prompts.
-func (c *Client) ConfigureAgent(ctx context.Context, command string, agentArgs []string, env map[string]string, continueCommand string, continueArgs []string) error {
-	return c.configureAgent(ctx, command, agentArgs, env, continueCommand, continueArgs, false)
+func (c *Client) ConfigureAgent(ctx context.Context, command string, agentArgs []string, env map[string]string, continueCommand string, continueArgs []string, wrapper ...launchwrapper.Spec) error {
+	return c.configureAgent(ctx, command, agentArgs, env, continueCommand, continueArgs, false, nil, nil, wrapper...)
 }
 
 // ConfigureAgentWithEnvironment configures the agent with a complete effective
 // environment. The agentctl instance replaces its indexed Git configuration
 // block while preserving ordinary instance variables. Use this when the
 // caller has already composed inherited and generated environment sources.
-func (c *Client) ConfigureAgentWithEnvironment(ctx context.Context, command string, agentArgs []string, env map[string]string, continueCommand string, continueArgs []string) error {
-	return c.configureAgent(ctx, command, agentArgs, env, continueCommand, continueArgs, true)
+func (c *Client) ConfigureAgentWithEnvironment(ctx context.Context, command string, agentArgs []string, env map[string]string, continueCommand string, continueArgs []string, wrapper ...launchwrapper.Spec) error {
+	return c.configureAgent(ctx, command, agentArgs, env, continueCommand, continueArgs, true, nil, nil, wrapper...)
 }
 
-func (c *Client) configureAgent(ctx context.Context, command string, agentArgs []string, env map[string]string, continueCommand string, continueArgs []string, replaceEnv bool) error {
+// ConfigureAgentWithProjectDelivery configures the agent command together with
+// execution-bound evidence that the host materialized selected packages into a
+// project configuration file. A helper must advertise
+// types.ProjectMCPDeliveryCapability before a caller sends dependent evidence.
+func (c *Client) ConfigureAgentWithProjectDelivery(ctx context.Context, command string, agentArgs []string, env map[string]string, continueCommand string, continueArgs []string, delivery *types.ProjectMCPDelivery, wrapper ...launchwrapper.Spec) error {
+	return c.configureAgent(ctx, command, agentArgs, env, continueCommand, continueArgs, false, delivery, nil, wrapper...)
+}
+
+// ConfigureAgentWithProjectDeliveryAndInstallContext sends optional
+// authenticated installer provenance for reusable managed npm repairs. Older
+// peers ignore the unknown field and keep their private recovery path.
+func (c *Client) ConfigureAgentWithProjectDeliveryAndInstallContext(
+	ctx context.Context,
+	command string,
+	agentArgs []string,
+	env map[string]string,
+	continueCommand string,
+	continueArgs []string,
+	delivery *types.ProjectMCPDelivery,
+	installContext *types.ManagedRuntimeInstallContext,
+	wrapper ...launchwrapper.Spec,
+) error {
+	if installContext != nil {
+		if err := c.RequireCapability(ctx, types.ManagedRuntimeRepairReuseCapability); err != nil {
+			installContext = nil
+		}
+	}
+	return c.configureAgent(ctx, command, agentArgs, env, continueCommand, continueArgs, false, delivery, installContext, wrapper...)
+}
+
+func (c *Client) configureAgent(ctx context.Context, command string, agentArgs []string, env map[string]string, continueCommand string, continueArgs []string, replaceEnv bool, delivery *types.ProjectMCPDelivery, installContext *types.ManagedRuntimeInstallContext, wrapper ...launchwrapper.Spec) error {
 	ctx, span := tracing.TraceHTTPRequest(ctx, "POST", "/api/v1/agent/configure", c.executionID)
 	defer span.End()
 
+	spec := launchwrapper.Spec{}
+	if len(wrapper) > 0 {
+		spec = wrapper[0]
+	}
+	if err := c.requireLaunchWrapper(ctx, spec); err != nil {
+		return err
+	}
 	payload := struct {
-		Command         string            `json:"command"`
-		AgentArgs       *[]string         `json:"agent_args,omitempty"`
-		ContinueCommand string            `json:"continue_command,omitempty"`
-		ContinueArgs    *[]string         `json:"continue_args,omitempty"`
-		Env             map[string]string `json:"env,omitempty"`
-		ReplaceEnv      bool              `json:"replace_env,omitempty"`
+		LaunchWrapper      launchwrapper.Spec                  `json:"launch_wrapper,omitzero"`
+		Command            string                              `json:"command"`
+		AgentArgs          *[]string                           `json:"agent_args,omitempty"`
+		ContinueCommand    string                              `json:"continue_command,omitempty"`
+		ContinueArgs       *[]string                           `json:"continue_args,omitempty"`
+		Env                map[string]string                   `json:"env,omitempty"`
+		ReplaceEnv         bool                                `json:"replace_env,omitempty"`
+		ProjectMCPDelivery *types.ProjectMCPDelivery           `json:"project_mcp_delivery,omitempty"`
+		InstallContext     *types.ManagedRuntimeInstallContext `json:"install_context,omitempty"`
 	}{
-		Command:         command,
-		ContinueCommand: continueCommand,
-		Env:             env,
-		ReplaceEnv:      replaceEnv,
+		LaunchWrapper:      spec,
+		Command:            command,
+		ContinueCommand:    continueCommand,
+		Env:                env,
+		ReplaceEnv:         replaceEnv,
+		ProjectMCPDelivery: delivery.Clone(),
+		InstallContext:     installContext.Clone(),
 	}
 	if agentArgs != nil {
 		payload.AgentArgs = &agentArgs
@@ -397,27 +782,31 @@ func (c *Client) configureAgent(ctx context.Context, command string, agentArgs [
 		return fmt.Errorf("failed to read response body: %w", err)
 	}
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		httpErr := fmt.Errorf("configure request failed with status %d: %s", resp.StatusCode, string(respBody))
-		tracing.TraceHTTPResponse(span, resp.StatusCode, httpErr)
-		return httpErr
+	if err := validateConfigureResponse(resp.StatusCode, respBody); err != nil {
+		tracing.TraceHTTPResponse(span, resp.StatusCode, err)
+		return err
 	}
 
+	tracing.TraceHTTPResponse(span, resp.StatusCode, nil)
+	return nil
+}
+
+// validateConfigureResponse rejects transport and host-configured failures
+// without decoding into accepted agent state.
+func validateConfigureResponse(status int, body []byte) error {
+	if status < 200 || status >= 300 {
+		return fmt.Errorf("configure request failed with status %d: %s", status, string(body))
+	}
 	var result struct {
 		Success bool   `json:"success"`
 		Error   string `json:"error,omitempty"`
 	}
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		tracing.TraceHTTPResponse(span, resp.StatusCode, err)
-		return fmt.Errorf("failed to parse configure response (status %d, body: %s): %w", resp.StatusCode, truncateBody(respBody), err)
+	if err := json.Unmarshal(body, &result); err != nil {
+		return fmt.Errorf("failed to parse configure response (status %d, body: %s): %w", status, truncateBody(body), err)
 	}
 	if !result.Success {
-		cfgErr := fmt.Errorf("configure failed: %s", result.Error)
-		tracing.TraceHTTPResponse(span, resp.StatusCode, cfgErr)
-		return cfgErr
+		return fmt.Errorf("configure failed: %s", result.Error)
 	}
-
-	tracing.TraceHTTPResponse(span, resp.StatusCode, nil)
 	return nil
 }
 
@@ -565,19 +954,50 @@ func (c *Client) StreamCanvasSource(ctx context.Context, root string) (io.ReadCl
 
 // Start starts the agent process and returns the full command that was executed.
 func (c *Client) Start(ctx context.Context) (string, error) {
+	return c.start(ctx, nil)
+}
+
+// StartWithManagedRuntimePreparation sends a generation-bound private
+// preparation directive only after the agentctl advertises support for it.
+func (c *Client) StartWithManagedRuntimePreparation(
+	ctx context.Context,
+	directive types.ManagedRuntimePreparationDirective,
+) (string, error) {
+	if err := c.RequireCapability(ctx, types.ManagedRuntimePrivatePreparationCapability); err != nil {
+		return "", err
+	}
+	return c.start(ctx, &directive)
+}
+
+func (c *Client) start(ctx context.Context, preparation *types.ManagedRuntimePreparationDirective) (string, error) {
 	c.mu.Lock()
 	c.processGeneration = 0
 	c.mu.Unlock()
 	ctx, span := tracing.TraceHTTPRequest(ctx, "POST", "/api/v1/start", c.executionID)
 	defer span.End()
 
-	req, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/api/v1/start", nil)
+	var body io.Reader
+	if preparation != nil {
+		encoded, err := json.Marshal(struct {
+			Preparation *types.ManagedRuntimePreparationDirective `json:"preparation"`
+		}{Preparation: preparation})
+		if err != nil {
+			tracing.TraceHTTPResponse(span, 0, err)
+			return "", fmt.Errorf("encode managed runtime preparation directive: %w", err)
+		}
+		body = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/api/v1/start", body)
 	if err != nil {
 		tracing.TraceHTTPResponse(span, 0, err)
 		return "", err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	httpClient := c.httpClient
+	if preparation != nil {
+		httpClient = c.longRunningHTTPClient
+	}
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		tracing.TraceHTTPResponse(span, 0, err)
 		return "", err
@@ -860,6 +1280,8 @@ type (
 	GitCommitNotification       = types.GitCommitNotification
 	GitResetNotification        = types.GitResetNotification
 	GitBranchSwitchNotification = types.GitBranchSwitchNotification
+	WorktreeInventory           = types.WorktreeInventory
+	WorktreeInventoryEntry      = types.WorktreeInventoryEntry
 	FileInfo                    = types.FileInfo
 	FileEntry                   = types.FileEntry
 	FileTreeNode                = types.FileTreeNode
@@ -887,10 +1309,24 @@ type (
 func (c *Client) Close() {
 	c.mu.Lock()
 	c.closed = true
+	updatesDial, agentConn := c.takeUpdatesStreamLocked()
 	ws := c.workspaceStream
+	connections := make([]*websocket.Conn, 0, len(c.runtimeConns))
+	stops := make([]func() bool, 0, len(c.runtimeConns))
+	for conn, stop := range c.runtimeConns {
+		connections = append(connections, conn)
+		stops = append(stops, stop)
+	}
+	c.runtimeConns = nil
 	c.mu.Unlock()
+	closeUpdatesStream(updatesDial, agentConn)
+	for _, stop := range stops {
+		stop()
+	}
+	for _, conn := range connections {
+		_ = conn.Close()
+	}
 
-	c.CloseUpdatesStream()
 	// CloseWorkspaceStream closes the raw conn to wake the blocked read loop.
 	// ws.Close (below) is needed to close the writeLoop's closeCh; closeOnce
 	// makes ws.Close idempotent so the duplicate conn.Close it issues just

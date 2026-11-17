@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"golang.org/x/sync/singleflight"
+	"io"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/kandev/kandev/internal/agent/copilotplugins"
 	"github.com/kandev/kandev/internal/agent/discovery"
 	agentdto "github.com/kandev/kandev/internal/agent/dto"
+	"github.com/kandev/kandev/internal/agent/hostcli"
 	"github.com/kandev/kandev/internal/agent/hostutility"
 	"github.com/kandev/kandev/internal/agent/managedruntime"
 	"github.com/kandev/kandev/internal/agent/mcpconfig"
@@ -46,6 +49,8 @@ var (
 	ErrAgentProfileNotFound                 = errors.New("agent profile not found")
 	ErrAgentMcpUnsupported                  = errors.New("mcp not supported by agent")
 	ErrModelRequired                        = errors.New("model is required for agent profiles")
+	ErrProfileOrderStale                    = errors.New("profile order is stale")
+	ErrProfileOrderUnsupported              = errors.New("profile order unsupported")
 	ErrLogoNotAvailable                     = errors.New("logo not available for agent")
 	ErrInvalidSlug                          = errors.New("display name must produce a valid slug")
 	ErrCommandRequired                      = errors.New("command is required")
@@ -73,6 +78,8 @@ var (
 
 type Controller struct {
 	repo                        store.Repository
+	accountBlockReleaser        AccountBlockReleaser
+	routingCircuitReader        RoutingCircuitReader
 	discovery                   *discovery.Registry
 	agentRegistry               *registry.Registry
 	sessionChecker              SessionChecker
@@ -82,11 +89,19 @@ type Controller struct {
 	utilityDeps                 UtilityDependencyChecker
 	mcpService                  *mcpconfig.Service
 	cursorMCPDiscoverySource    *cursorMCPDiscoverySource
+	copilotPluginRunnerImpl     copilotplugins.Runner
+	copilotPluginCache          *copilotPluginDiscoveryCache
+	copilotPluginMu             sync.Mutex
+	copilotPluginGenerations    map[string]uint64
+	copilotPluginGeneration     uint64
+	copilotPluginKey            []byte
+	copilotPluginRandom         io.Reader
 	hostUtility                 hostUtilityProvider
 	jobStore                    *JobStore
 	updateJobStore              *AgentUpdateJobStore
 	runtimeUpdater              RuntimeUpdater
 	managedRuntimeSelections    managedruntime.SelectionStore
+	openCodeMigrationGuard      OpenCodeMigrationGuard
 	maintenance                 *maintenanceCoordinator
 	hub                         JobBroadcaster
 	logger                      *logger.Logger
@@ -104,6 +119,19 @@ type Controller struct {
 	runtimeAutoUpdateMu         sync.Mutex
 	runtimeUpdatePassMu         sync.Mutex
 	dynamicAgentRoutingEnabled  bool
+
+	hostCLIMu         sync.Mutex
+	hostCLIRunner     hostcli.Runner
+	hostCLIModels     map[string]hostCLIModelEntry
+	hostCLIGeneration map[string]uint64
+	hostCLISlots      chan struct{}
+}
+
+// SetCopilotPluginRunner installs the bounded native inventory runner used by
+// profile plugin discovery. Tests inject a fake so no Copilot installation is
+// required.
+func (c *Controller) SetCopilotPluginRunner(runner copilotplugins.Runner) {
+	c.copilotPluginRunnerImpl = runner
 }
 
 // SetDynamicAgentRoutingEnabled applies the authoritative runtime flag to the
@@ -289,6 +317,8 @@ func NewController(repo store.Repository, discoveryRegistry *discovery.Registry,
 		runtimeUpdateStatusCache:  make(map[string]runtimeUpdateStatusCacheEntry),
 		runtimeUpdateStatusNow:    time.Now,
 		runtimeUpdateStatusLookup: make(chan struct{}, runtimeUpdateStatusMaxConcurrent),
+		hostCLIRunner:             hostcli.ExecRunner{},
+		hostCLIModels:             make(map[string]hostCLIModelEntry),
 	}
 }
 
@@ -306,6 +336,7 @@ func (c *Controller) SetHostUtility(h *hostutility.Manager) {
 	c.SetRuntimeUpdater(&hostRuntimeUpdater{
 		host:     h,
 		executor: execDirectCommandExecutor{},
+		logger:   c.logger,
 	})
 }
 
@@ -322,6 +353,17 @@ func (c *Controller) SetRuntimeUpdater(updater RuntimeUpdater) {
 func (c *Controller) SetManagedRuntimeSelectionStore(store managedruntime.SelectionStore) {
 	c.managedRuntimeSelections = store
 	c.initializeUpdateJobStore()
+}
+
+// OpenCodeMigrationGuard reserves lifecycle and utility admission around the
+// authoritative selection write.
+type OpenCodeMigrationGuard func(context.Context) (context.Context, func(), error)
+
+func (c *Controller) SetOpenCodeMigrationGuard(guard OpenCodeMigrationGuard) {
+	c.openCodeMigrationGuard = guard
+	if c.updateJobStore != nil {
+		c.updateJobStore.SetOpenCodeMigrationGuard(guard)
+	}
 }
 
 // SetJobBroadcaster initializes the install job store with a WS broadcaster
@@ -341,6 +383,9 @@ func (c *Controller) SetJobBroadcaster(hub JobBroadcaster) {
 	c.jobStore = NewJobStore(hub, c.logger.Zap(), func(agentName string) {
 		c.InvalidateDiscoveryCache()
 		c.kickCapabilityProbe(agentName)
+		// An install re-runs the agent's npm install script, so the vendor CLI
+		// on disk may be a different release with a different model list.
+		c.hostCLIInstallSucceeded(agentName)
 		c.logger.Info("install succeeded", zap.String("agent", agentName))
 	}, c.maintenance)
 	c.initializeUpdateJobStore()
@@ -470,6 +515,13 @@ func (c *Controller) initializeUpdateJobStore() {
 		c.managedRuntimeSelections,
 	)
 	c.updateJobStore.SetStatusInvalidator(c.InvalidateRuntimeUpdateStatus)
+	if reader, ok := c.managedRuntimeSelections.(managedruntime.OpenCodeSelectionReader); ok {
+		c.updateJobStore.SetOpenCodeSelectionReader(reader)
+	}
+	if writer, ok := c.managedRuntimeSelections.(managedruntime.OpenCodeSelectionWriter); ok {
+		c.updateJobStore.SetOpenCodeSelections(writer)
+	}
+	c.updateJobStore.SetOpenCodeMigrationGuard(c.openCodeMigrationGuard)
 	c.updateJobStore.onFinished = c.retainAutomaticOutcome
 }
 

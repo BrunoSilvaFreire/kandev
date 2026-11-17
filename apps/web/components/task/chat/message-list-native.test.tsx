@@ -10,6 +10,7 @@ const sharedSentinelUserGesture = vi.hoisted(() => vi.fn());
 const sharedSentinelRetry = vi.hoisted(() => vi.fn());
 const sharedSentinelRecheck = vi.hoisted(() => vi.fn());
 const transcriptScrollTopBySessionId = vi.hoisted(() => new Map<string, number>());
+const sharedLatestVisibilityChange = vi.hoisted(() => vi.fn());
 const transcriptScrollTopWrites = vi.hoisted(() =>
   vi.fn((sessionId: string, scrollTop: number) => {
     transcriptScrollTopBySessionId.set(sessionId, scrollTop);
@@ -105,7 +106,13 @@ vi.mock("@/components/state-provider", () => ({
   }),
 }));
 
-import { useScrollToDividerOrBottom } from "./message-list-native";
+import {
+  shouldRenderTurnChangeFallback,
+  turnChangeFallbackIndex,
+  useScrollToDividerOrBottom,
+} from "./message-list-native";
+import { useTranscriptEdgeTracking } from "./message-list-native";
+import { getItemKey, type LastPromptEdge } from "./message-list-shared";
 import { preserveChatScrollDuringLayout } from "@/lib/state/dockview-scroll-preserve";
 import {
   isElementInPreloadRegion,
@@ -123,6 +130,7 @@ const MISSING_SCROLL_CONTAINER_ERROR = "scroll container did not render";
 const TARGET_MESSAGE_ID = "target";
 const HANDLE_RENDER_ERROR = "handle did not render";
 const HARNESS_RENDER_ERROR = "harness did not render";
+const NATIVE_NAVIGATION_TARGET = "navigation-target";
 const NATIVE_SCROLL_MANAGEMENT_TEST_ID = "native-scroll-management-container";
 const AUTO_SCROLL_CONTAINER_TEST_ID = "auto-scroll-container";
 const CACHED_MESSAGE_ID = "cached-message";
@@ -131,6 +139,76 @@ const LATEST_MESSAGE_ID = "latest-message";
 const TEST_MESSAGES = [{} as Message];
 /** Always returns false: the harness never locks programmatic scrolling. */
 const NEVER_LOCKED = () => false;
+
+describe("turn change transcript fallback placement", () => {
+  const messageItems = [
+    {
+      type: "message",
+      message: { id: "reply-1", turn_id: "turn-1", created_at: "2026-10-08T10:00:00Z" } as Message,
+    },
+    {
+      type: "message",
+      message: { id: "tool-2", turn_id: "turn-2", created_at: "2026-10-08T10:02:00Z" } as Message,
+    },
+    {
+      type: "message",
+      message: { id: "reply-2", turn_id: "turn-2", created_at: "2026-10-08T10:03:00Z" } as Message,
+    },
+  ] as RenderItem[];
+
+  it("keeps cards under their own final replies when multiple turns are loaded", () => {
+    expect(shouldRenderTurnChangeFallback("reply-1", messageItems, true)).toBe(false);
+    expect(shouldRenderTurnChangeFallback("reply-2", messageItems, false)).toBe(false);
+    expect(turnChangeFallbackIndex(messageItems, "turn-2")).toBe(2);
+  });
+
+  it("waits for older pages before treating a missing anchor as a no-reply terminal row", () => {
+    expect(shouldRenderTurnChangeFallback("reply-old", messageItems, true)).toBe(false);
+    expect(shouldRenderTurnChangeFallback(undefined, messageItems, true)).toBe(false);
+    expect(shouldRenderTurnChangeFallback(undefined, messageItems, false)).toBe(true);
+  });
+
+  it("places a cancellation fallback at its chronological turn row", () => {
+    expect(turnChangeFallbackIndex(messageItems, "cancelled-turn", "2026-10-08T10:02:30Z")).toBe(1);
+    expect(turnChangeFallbackIndex(messageItems, "turn-2")).toBe(2);
+  });
+
+  it("ignores calendar-invalid wire timestamps when placing fallback cards", () => {
+    const malformedMessageItems = [
+      {
+        type: "message",
+        message: {
+          id: "before",
+          turn_id: "turn-before",
+          created_at: "2026-02-28T10:00:00Z",
+        } as Message,
+      },
+      {
+        type: "message",
+        message: {
+          id: "malformed",
+          turn_id: "turn-malformed",
+          created_at: "2026-02-30T10:00:00Z",
+        } as Message,
+      },
+      {
+        type: "message",
+        message: {
+          id: "after",
+          turn_id: "turn-after",
+          created_at: "2026-03-05T10:00:00Z",
+        } as Message,
+      },
+    ] as RenderItem[];
+
+    expect(
+      turnChangeFallbackIndex(malformedMessageItems, "cancelled", "2026-03-03T10:00:00Z"),
+    ).toBe(0);
+    expect(turnChangeFallbackIndex(messageItems, "invalid-terminal", "2026-02-30T10:02:30Z")).toBe(
+      2,
+    );
+  });
+});
 
 function touchEvent(type: "touchstart" | "touchmove", clientY: number): TouchEvent {
   const event = new Event(type) as TouchEvent;
@@ -226,6 +304,7 @@ function AutoScrollHarness({
   isVisible = true,
   sessionId = null,
   metrics,
+  initialPlacementPending = false,
 }: {
   isWorking: boolean;
   hasUnreadDivider: boolean;
@@ -236,8 +315,10 @@ function AutoScrollHarness({
   isVisible?: boolean;
   sessionId?: string | null;
   metrics?: NativeScrollMetrics;
+  initialPlacementPending?: boolean;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  useNativeScrollMetrics(scrollRef, metrics);
   const useAutoScrollWithVisibility = useAutoScroll as unknown as (
     params: Parameters<typeof useAutoScroll>[0] & { isVisible: boolean },
   ) => ReturnType<typeof useAutoScroll>;
@@ -248,13 +329,17 @@ function AutoScrollHarness({
     sessionId,
     enabled,
     motionEnabled,
+    initialPlacementPending,
     hasUnreadDivider,
     isProgrammaticScrollLocked: NEVER_LOCKED,
     isVisible,
   });
-  useNativeScrollMetrics(scrollRef, metrics);
   if (markRef) markRef.current = markNotNearBottom;
-  return <div ref={scrollRef} data-testid={AUTO_SCROLL_CONTAINER_TEST_ID} />;
+  return (
+    <div ref={scrollRef} data-testid={AUTO_SCROLL_CONTAINER_TEST_ID}>
+      <div data-chat-content />
+    </div>
+  );
 }
 
 /** Stubs scrollHeight (1000) and clientHeight (400) onto an element. */
@@ -428,6 +513,8 @@ function NativeScrollManagementHarness({
   clampScrollTop = false,
   includeDividerPlacement = false,
   dividerBeforeItemKey = null,
+  motionEnabled = false,
+  readerClaimRef,
 }: {
   items: RenderItem[];
   messages?: Message[];
@@ -450,6 +537,8 @@ function NativeScrollManagementHarness({
   clampScrollTop?: boolean;
   includeDividerPlacement?: boolean;
   dividerBeforeItemKey?: string | null;
+  motionEnabled?: boolean;
+  readerClaimRef?: { current: (() => void) | null };
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   useNativeScrollMetrics(scrollRef, metrics);
@@ -475,6 +564,7 @@ function NativeScrollManagementHarness({
     loadMore,
     isVisible,
     historyRefreshPending,
+    motionEnabled,
   });
   useNativeScrollHarnessPlacement({
     scrollRef,
@@ -495,15 +585,248 @@ function NativeScrollManagementHarness({
   setOptionalRef(scrollToMessageRef, handleScrollToMessage);
   setOptionalRef(programmaticLockRef, isProgrammaticScrollLocked);
   setOptionalRef(recoveryRef, showRecovery);
-  return (
-    <NativeScrollHarnessContent
-      scrollRef={scrollRef}
-      sentinelRef={sentinelRef}
-      sessionId={sessionId}
-      dividerBeforeItemKey={dividerBeforeItemKey}
-    />
-  );
+  setOptionalRef(readerClaimRef, claimReaderPosition);
+  const contentProps = { scrollRef, sentinelRef, sessionId, dividerBeforeItemKey };
+  return <NativeScrollHarnessContent {...contentProps} />;
 }
+
+function retainedStartFixture(motionEnabled = false) {
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (frame: FrameRequestCallback) => {
+    frames.push(frame);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const geometry = { documentTop: 120, margin: 92 };
+  const metrics = { scrollHeight: 416, scrollTop: 0, clientHeight: 400 };
+  const scrollToMessageRef: NonNullable<
+    Parameters<typeof NativeScrollManagementHarness>[0]["scrollToMessageRef"]
+  > = { current: null };
+  const latestRef = { current: null as (() => boolean) | null };
+  const readerClaimRef = { current: null as (() => void) | null };
+  const programmaticLockRef = { current: null as (() => boolean) | null };
+  const props = {
+    items: [transcriptMessage(NATIVE_NAVIGATION_TARGET)],
+    metrics,
+    motionEnabled,
+    sessionId: "retained-session",
+    scrollToMessageRef,
+    latestRef,
+    readerClaimRef,
+    programmaticLockRef,
+    clampScrollTop: true,
+    includeDividerPlacement: true,
+  };
+  const view = render(<NativeScrollManagementHarness {...props} />);
+  const root = view.container.querySelector<HTMLElement>(
+    `[data-testid="${NATIVE_SCROLL_MANAGEMENT_TEST_ID}"]`,
+  )!;
+  const row = root.querySelector<HTMLElement>("#msg-navigation-target")!;
+  Object.defineProperty(root, "getBoundingClientRect", { value: () => createRect(80, 400) });
+  Object.defineProperty(row, "getBoundingClientRect", {
+    value: () => createRect(80 + geometry.documentTop - metrics.scrollTop, 20),
+  });
+  vi.spyOn(window, "getComputedStyle").mockImplementation(
+    () => ({ scrollMarginTop: `${geometry.margin}px` }) as CSSStyleDeclaration,
+  );
+  vi.spyOn(row, "scrollIntoView").mockImplementation(() => {
+    root.scrollTop = geometry.documentTop - geometry.margin;
+  });
+  const jump = () =>
+    act(() => {
+      expect(scrollToMessageRef.current?.(NATIVE_NAVIGATION_TARGET, { align: "start" })).toBe(true);
+      for (let i = 0; i < 6 && frames.length; i++) frames.shift()!(i);
+      root.dispatchEvent(new Event("scroll"));
+      root.dispatchEvent(new Event("scrollend"));
+      vi.advanceTimersByTime(300);
+    });
+  const prepend = (sessionId = props.sessionId) => {
+    geometry.documentTop += 500;
+    metrics.scrollHeight += 600;
+    props.items = [transcriptMessage(`older-${geometry.documentTop}`), ...props.items];
+    view.rerender(<NativeScrollManagementHarness {...props} sessionId={sessionId} />);
+  };
+  return {
+    ...view,
+    root,
+    row,
+    metrics,
+    geometry,
+    jump,
+    prepend,
+    props,
+    latestRef,
+    readerClaimRef,
+    scrollToMessageRef,
+    programmaticLockRef,
+  };
+}
+
+// @covers AC-UI-PINNED-PROMPT-AVAILABILITY-001.2, .7, .8
+describe("retained start target", () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+  afterEach(() => vi.useRealTimers());
+  it.each([false, true])(
+    "retains start alignment after guard release and successive delayed prepends (motion=%s)",
+    (motion) => {
+      const fixture = retainedStartFixture(motion);
+      fixture.jump();
+      expect(fixture.programmaticLockRef.current?.()).toBe(false);
+      expect(fixture.metrics.scrollTop).toBe(16); // Nearest reachable initial landing.
+      fixture.prepend();
+      expect(
+        fixture.row.getBoundingClientRect().top - fixture.root.getBoundingClientRect().top,
+      ).toBe(92);
+      fixture.geometry.margin = 110;
+      fixture.prepend();
+      expect(
+        fixture.row.getBoundingClientRect().top - fixture.root.getBoundingClientRect().top,
+      ).toBe(110);
+    },
+  );
+
+  it.each(["wheel", "keyboard", "touch", "claim"])(
+    "yields to existing %s reader intent before prepend",
+    (intent) => {
+      const fixture = retainedStartFixture();
+      fixture.jump();
+      act(() => {
+        if (intent === "wheel") fixture.root.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+        if (intent === "keyboard")
+          fixture.root.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }),
+          );
+        if (intent === "touch") {
+          fixture.root.dispatchEvent(touchEvent("touchstart", 100));
+          fixture.root.dispatchEvent(touchEvent("touchmove", 120));
+        }
+        if (intent === "claim") fixture.readerClaimRef.current?.();
+        fixture.root.scrollTop = 0;
+        fixture.root.dispatchEvent(new Event("scroll"));
+      });
+      fixture.prepend();
+      expect(fixture.metrics.scrollTop).toBe(500);
+    },
+  );
+
+  it("yields to an absent superseding request", () => {
+    const fixture = retainedStartFixture();
+    fixture.jump();
+    act(() =>
+      expect(fixture.scrollToMessageRef.current?.("absent", { align: "start" })).toBe(false),
+    );
+    fixture.prepend();
+    expect(fixture.row.getBoundingClientRect().top - fixture.root.getBoundingClientRect().top).toBe(
+      104,
+    );
+  });
+
+  it("clears the target before a different session's prepend", () => {
+    const fixture = retainedStartFixture();
+    fixture.jump();
+    fixture.rerender(
+      <NativeScrollManagementHarness {...fixture.props} sessionId="different-session" />,
+    );
+    act(() => {
+      fixture.root.scrollTop = 16;
+      fixture.root.dispatchEvent(new Event("scroll"));
+    });
+    fixture.prepend("different-session");
+    expect(fixture.row.getBoundingClientRect().top - fixture.root.getBoundingClientRect().top).toBe(
+      104,
+    );
+  });
+});
+
+describe("retained start target ownership", () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+  afterEach(() => vi.useRealTimers());
+
+  it("yields to a centered superseding request", () => {
+    const fixture = retainedStartFixture();
+    fixture.jump();
+    act(() => {
+      fixture.scrollToMessageRef.current?.(NATIVE_NAVIGATION_TARGET, { align: "center" });
+      fixture.root.dispatchEvent(new Event("scrollend"));
+    });
+    fixture.prepend();
+    expect(fixture.row.getBoundingClientRect().top - fixture.root.getBoundingClientRect().top).toBe(
+      104,
+    );
+  });
+
+  it("clears the target on explicit latest navigation", () => {
+    const fixture = retainedStartFixture();
+    fixture.jump();
+    act(() => {
+      expect(fixture.latestRef.current?.()).toBe(true);
+      fixture.root.dispatchEvent(new Event("scroll"));
+    });
+    fixture.prepend();
+    expect(fixture.row.getBoundingClientRect().top - fixture.root.getBoundingClientRect().top).toBe(
+      104,
+    );
+  });
+
+  it("clears the target at the existing placement boundary", () => {
+    const fixture = retainedStartFixture();
+    fixture.jump();
+    mockDockviewState.pendingChatInitialPlacement = { sessionId: "retained-session", token: 100 };
+    fixture.rerender(<NativeScrollManagementHarness {...fixture.props} />);
+    act(() => {
+      fixture.root.scrollTop = 16;
+      fixture.root.dispatchEvent(new Event("scroll"));
+    });
+    fixture.prepend();
+    expect(fixture.row.getBoundingClientRect().top - fixture.root.getBoundingClientRect().top).toBe(
+      104,
+    );
+  });
+
+  it("keeps the retained target local to its message list", () => {
+    const first = retainedStartFixture();
+    const second = retainedStartFixture();
+    first.jump();
+    act(() => {
+      second.root.scrollTop = 16;
+      second.root.dispatchEvent(new Event("scroll"));
+    });
+    second.prepend();
+    expect(second.row.getBoundingClientRect().top - second.root.getBoundingClientRect().top).toBe(
+      104,
+    );
+    first.prepend();
+    expect(first.row.getBoundingClientRect().top - first.root.getBoundingClientRect().top).toBe(92);
+  });
+});
+
+describe("retained start target supersession", () => {
+  beforeEach(() => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+  afterEach(() => vi.useRealTimers());
+
+  it("preserves the newer start target instead of the previous row", () => {
+    const fixture = retainedStartFixture();
+    fixture.jump();
+    const newer = document.createElement("div");
+    newer.id = "msg-new-target";
+    fixture.root.append(newer);
+    Object.defineProperty(newer, "getBoundingClientRect", {
+      value: () => createRect(100 + fixture.geometry.documentTop - fixture.metrics.scrollTop, 20),
+    });
+    vi.spyOn(newer, "scrollIntoView").mockImplementation(() => {
+      fixture.root.scrollTop = fixture.geometry.documentTop + 20 - fixture.geometry.margin;
+    });
+    act(() => {
+      expect(fixture.scrollToMessageRef.current?.("new-target", { align: "start" })).toBe(true);
+      fixture.root.dispatchEvent(new Event("scrollend"));
+    });
+    fixture.prepend();
+    expect(newer.getBoundingClientRect().top - fixture.root.getBoundingClientRect().top).toBe(92);
+    expect(fixture.row.getBoundingClientRect().top - fixture.root.getBoundingClientRect().top).toBe(
+      72,
+    );
+  });
+});
 
 describe("resolvePaginationStopReason", () => {
   it.each([
@@ -730,6 +1053,32 @@ describe("useNativeScrollManagement transcript pagination", () => {
       vi.unstubAllGlobals();
       scrollIntoView.mockRestore();
     }
+  });
+
+  it("lets explicit latest supersede near-edge upward intent", () => {
+    const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+    const latestRef: { current: (() => boolean) | null } = { current: null };
+    const props = { metrics, sessionId: "session-latest", enabled: true, latestRef };
+    const view = render(
+      <NativeScrollManagementHarness {...props} items={[transcriptMessage(LATEST_MESSAGE_ID)]} />,
+    );
+    const element = screen.getByTestId(NATIVE_SCROLL_MANAGEMENT_TEST_ID);
+    act(() => {
+      metrics.scrollTop = 599;
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+      element.dispatchEvent(new Event("scroll"));
+      expect(latestRef.current?.()).toBe(true);
+      metrics.scrollTop = 600;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    metrics.scrollHeight = 1021;
+    view.rerender(
+      <NativeScrollManagementHarness
+        {...props}
+        items={[transcriptMessage(LATEST_MESSAGE_ID), transcriptMessage("next-message")]}
+      />,
+    );
+    expect(metrics.scrollTop).toBe(2_147_483_647);
   });
 
   // @covers AC-UI-TRANSCRIPT-AUTO-SCROLL-001.18
@@ -2030,13 +2379,17 @@ describe("useScrollToDividerOrBottom — anchored-bar offset", () => {
   });
 
   it("does not follow the bottom when work starts with an unread divider", () => {
-    const { rerender } = render(<AutoScrollHarness isWorking={false} hasUnreadDivider={true} />);
+    const markRef: { current?: () => void } = {};
+    const { rerender } = render(
+      <AutoScrollHarness isWorking={false} hasUnreadDivider={true} markRef={markRef} />,
+    );
     const scrollContainer = document.querySelector<HTMLElement>(
       `[data-testid="${AUTO_SCROLL_CONTAINER_TEST_ID}"]`,
     );
     if (!scrollContainer) throw new Error("auto-scroll container did not render");
     setScrollMetrics(scrollContainer);
     scrollContainer.scrollTop = 123;
+    markRef.current!();
     scrollContainer.dispatchEvent(new Event("scroll"));
 
     rerender(<AutoScrollHarness isWorking={true} hasUnreadDivider={true} />);
@@ -2076,6 +2429,360 @@ describe("useScrollToDividerOrBottom — anchored-bar offset", () => {
     );
 
     expect(metrics.scrollTop).toBe(570);
+  });
+
+  it.each([
+    { motionEnabled: false, label: "motion disabled" },
+    { motionEnabled: true, label: "motion enabled" },
+  ])(
+    "keeps upward intent when a queued follow scroll arrives before native movement ($label)",
+    ({ motionEnabled }) => {
+      let time = 0;
+      let serial = 0;
+      const frames = new Map<number, FrameRequestCallback>();
+      vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+        frames.set(++serial, callback);
+        return serial;
+      });
+      vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+      const flushMotion = () => {
+        for (let frame = 0; frame < 14; frame++)
+          act(() => {
+            time += 16;
+            const callbacks = [...frames.values()];
+            frames.clear();
+            callbacks.forEach((callback) => callback(time));
+          });
+      };
+      const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+      const props = {
+        isWorking: false,
+        hasUnreadDivider: false,
+        motionEnabled,
+        metrics,
+        sessionId: "reading-session",
+      };
+      const view = render(<AutoScrollHarness {...props} />);
+      try {
+        const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+        act(() => {
+          element.dispatchEvent(new WheelEvent("wheel", { deltaY: -160 }));
+          element.dispatchEvent(new Event("scroll"));
+        });
+        metrics.scrollHeight = 1021;
+        view.rerender(
+          <AutoScrollHarness {...props} messages={[...TEST_MESSAGES, {} as Message]} />,
+        );
+        act(() => {
+          metrics.scrollTop = 440;
+          element.dispatchEvent(new Event("scroll"));
+        });
+        metrics.scrollHeight = 1042;
+        view.rerender(
+          <AutoScrollHarness
+            {...props}
+            messages={[...TEST_MESSAGES, {} as Message, {} as Message]}
+          />,
+        );
+        flushMotion();
+        expect(metrics.scrollTop).toBe(440);
+
+        act(() => {
+          element.dispatchEvent(new WheelEvent("wheel", { deltaY: 1_000_000 }));
+          metrics.scrollTop = 642;
+          element.dispatchEvent(new Event("scroll"));
+        });
+        metrics.scrollHeight = 1063;
+        view.rerender(
+          <AutoScrollHarness
+            {...props}
+            messages={[...TEST_MESSAGES, {} as Message, {} as Message, {} as Message]}
+          />,
+        );
+        flushMotion();
+        if (motionEnabled) expect(Math.abs(metrics.scrollTop - 663)).toBeLessThanOrEqual(1);
+        else expect(metrics.scrollTop).toBe(2_147_483_647);
+      } finally {
+        view.unmount();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("does not carry pending upward intent into another session", () => {
+    const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+    const props = { isWorking: false, hasUnreadDivider: false, metrics };
+    const view = render(<AutoScrollHarness {...props} sessionId="first" />);
+    const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+    act(() => {
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: -160 }));
+      element.dispatchEvent(new Event("scroll"));
+    });
+    view.rerender(<AutoScrollHarness {...props} sessionId="second" />);
+    act(() => element.dispatchEvent(new Event("scroll")));
+    metrics.scrollHeight = 1021;
+    view.rerender(
+      <AutoScrollHarness
+        {...props}
+        sessionId="second"
+        messages={[...TEST_MESSAGES, {} as Message]}
+      />,
+    );
+    expect(metrics.scrollTop).toBe(2_147_483_647);
+  });
+
+  it("resumes at bottom when native upward movement precedes its wheel handler", () => {
+    const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+    const props = {
+      isWorking: false,
+      hasUnreadDivider: false,
+      metrics,
+      sessionId: "reading-session",
+    };
+    const view = render(<AutoScrollHarness {...props} />);
+    const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+    act(() => {
+      metrics.scrollTop = 440;
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: -160 }));
+      element.dispatchEvent(new Event("scroll"));
+    });
+    metrics.scrollHeight = 1021;
+    view.rerender(<AutoScrollHarness {...props} messages={[...TEST_MESSAGES, {} as Message]} />);
+    expect(metrics.scrollTop).toBe(440);
+    act(() => {
+      element.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));
+      metrics.scrollTop = 621;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    metrics.scrollHeight = 1042;
+    view.rerender(
+      <AutoScrollHarness {...props} messages={[...TEST_MESSAGES, {} as Message, {} as Message]} />,
+    );
+    expect(metrics.scrollTop).toBe(2_147_483_647);
+  });
+
+  it.each(["PageDown", "ArrowDown", " ", "End", "touch"])(
+    "resumes near-edge reading after fresh downward %s input",
+    (input) => {
+      const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+      const props = { isWorking: false, hasUnreadDivider: false, metrics };
+      const view = render(<AutoScrollHarness {...props} />);
+      const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+      act(() => {
+        metrics.scrollTop = 599;
+        element.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+        element.dispatchEvent(new Event("scroll"));
+        if (input === "touch") {
+          element.dispatchEvent(touchEvent("touchstart", 100));
+          element.dispatchEvent(touchEvent("touchmove", 80));
+        } else {
+          element.dispatchEvent(new KeyboardEvent("keydown", { key: input, bubbles: true }));
+        }
+        metrics.scrollTop = 600;
+        element.dispatchEvent(new Event("scroll"));
+      });
+      metrics.scrollHeight = 1021;
+      view.rerender(<AutoScrollHarness {...props} messages={[...TEST_MESSAGES, {} as Message]} />);
+      expect(metrics.scrollTop).toBe(2_147_483_647);
+    },
+  );
+
+  it.each(["textarea", "editable", "prevented"])(
+    "keeps upward reading when End belongs to a nested %s target",
+    (kind) => {
+      const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+      const props = { isWorking: false, hasUnreadDivider: false, metrics };
+      const view = render(<AutoScrollHarness {...props} />);
+      const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+      const target = document.createElement(kind === "textarea" ? "textarea" : "div");
+      if (kind === "editable") target.setAttribute("contenteditable", "true");
+      element.append(target);
+      // Native scrollTop is clamped after the initial bottom placement.
+      metrics.scrollTop = 600;
+      act(() => {
+        element.dispatchEvent(new WheelEvent("wheel", { deltaY: -160 }));
+        const key = new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true });
+        if (kind === "prevented") key.preventDefault();
+        target.dispatchEvent(key);
+        element.dispatchEvent(new Event("scroll"));
+      });
+      metrics.scrollHeight = 1021;
+      view.rerender(<AutoScrollHarness {...props} messages={[...TEST_MESSAGES, {} as Message]} />);
+      expect(metrics.scrollTop).toBe(600);
+    },
+  );
+
+  it("lets keyboard End supersede pending upward intent", () => {
+    const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+    const props = {
+      isWorking: false,
+      hasUnreadDivider: false,
+      metrics,
+      sessionId: "reading-session",
+    };
+    const view = render(<AutoScrollHarness {...props} />);
+    const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+    act(() => {
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: -160 }));
+      element.dispatchEvent(new Event("scroll"));
+      element.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      metrics.scrollHeight = 1021;
+      metrics.scrollTop = 621;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    metrics.scrollHeight = 1042;
+    view.rerender(<AutoScrollHarness {...props} messages={[...TEST_MESSAGES, {} as Message]} />);
+    expect(metrics.scrollTop).toBe(2_147_483_647);
+  });
+
+  it("resumes following at the measured bottom when content grows before the wheel scroll settles", () => {
+    const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+    render(<AutoScrollHarness isWorking={false} hasUnreadDivider={false} metrics={metrics} />);
+    const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+    act(() => {
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+      metrics.scrollTop = 480;
+      element.dispatchEvent(new Event("scroll"));
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: 1_000_000 }));
+      metrics.scrollHeight = 1021;
+      metrics.scrollTop = 600;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    expect(metrics.scrollTop).toBe(2_147_483_647);
+  });
+
+  it("keeps a partial downward wheel in history when later geometry reaches the old edge", () => {
+    const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+    render(<AutoScrollHarness isWorking={false} hasUnreadDivider={false} metrics={metrics} />);
+    const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+    act(() => {
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+      metrics.scrollTop = 480;
+      element.dispatchEvent(new Event("scroll"));
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: 50 }));
+      metrics.scrollTop = 530;
+      element.dispatchEvent(new Event("scroll"));
+      metrics.scrollHeight = 1021;
+      metrics.scrollTop = 600;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    expect(metrics.scrollTop).toBe(600);
+  });
+
+  it("keeps smooth follow timing after a wheel reaches the edge before appended content", () => {
+    let time = 0;
+    let serial = 0;
+    const frames = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.set(++serial, callback);
+      return serial;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+    const view = render(
+      <AutoScrollHarness
+        isWorking={false}
+        hasUnreadDivider={false}
+        metrics={metrics}
+        motionEnabled
+      />,
+    );
+    try {
+      const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+      act(() => {
+        element.dispatchEvent(new WheelEvent("wheel", { deltaY: -120 }));
+        metrics.scrollTop = 480;
+        element.dispatchEvent(new Event("scroll"));
+        element.dispatchEvent(new WheelEvent("wheel", { deltaY: 1_000_000 }));
+        metrics.scrollHeight = 1021;
+        metrics.scrollTop = 600;
+        element.dispatchEvent(new Event("scroll"));
+      });
+      expect(metrics.scrollTop).toBe(600);
+      for (let frame = 0; frame < 14; frame++)
+        act(() => {
+          time += 16;
+          const callbacks = [...frames.values()];
+          frames.clear();
+          callbacks.forEach((callback) => callback(time));
+        });
+      expect(Math.abs(metrics.scrollTop - 621)).toBeLessThanOrEqual(1);
+    } finally {
+      view.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps a reversed wheel intent in history when an older downward scroll arrives", () => {
+    const metrics = { scrollHeight: 1000, scrollTop: 480, clientHeight: 400 };
+    render(<AutoScrollHarness isWorking={false} hasUnreadDivider={false} metrics={metrics} />);
+    const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+    act(() => {
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: 1_000_000 }));
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: -30 }));
+      metrics.scrollHeight = 1021;
+      metrics.scrollTop = 600;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    expect(metrics.scrollTop).toBe(600);
+  });
+
+  it("does not follow an expired wheel intent after unrelated geometry changes", () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+    try {
+      const metrics = { scrollHeight: 1000, scrollTop: 480, clientHeight: 400 };
+      render(<AutoScrollHarness isWorking={false} hasUnreadDivider={false} metrics={metrics} />);
+      const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+      act(() => {
+        element.dispatchEvent(new WheelEvent("wheel", { deltaY: 1_000_000 }));
+        element.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 }));
+        element.dispatchEvent(new WheelEvent("wheel", { deltaY: 1_000_000 }));
+        now.mockReturnValue(1251);
+        metrics.scrollHeight = 1021;
+        metrics.scrollTop = 600;
+        element.dispatchEvent(new Event("scroll"));
+      });
+      expect(metrics.scrollTop).toBe(600);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("keeps an explicit reader position after a pending downward wheel", () => {
+    const metrics = { scrollHeight: 1000, scrollTop: 480, clientHeight: 400 };
+    const markRef: { current?: () => void } = {};
+    render(
+      <AutoScrollHarness
+        isWorking={false}
+        hasUnreadDivider={false}
+        metrics={metrics}
+        markRef={markRef}
+      />,
+    );
+    const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+    act(() => {
+      element.dispatchEvent(new WheelEvent("wheel", { deltaY: 1_000_000 }));
+      markRef.current?.();
+      metrics.scrollHeight = 1021;
+      metrics.scrollTop = 600;
+      element.dispatchEvent(new Event("scroll"));
+    });
+    expect(metrics.scrollTop).toBe(600);
+  });
+
+  it("does not read transcript bounds for an inactive downward wheel", () => {
+    render(<AutoScrollHarness isWorking={false} hasUnreadDivider={false} isVisible={false} />);
+    const element = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+    let reads = 0;
+    Object.defineProperty(element, "scrollHeight", {
+      configurable: true,
+      get: () => {
+        reads++;
+        return 1000;
+      },
+    });
+    act(() => element.dispatchEvent(new WheelEvent("wheel", { deltaY: 1_000_000 })));
+    expect(reads).toBe(0);
   });
 
   // @covers AC-UI-TRANSCRIPT-AUTO-SCROLL-001.20
@@ -2244,6 +2951,39 @@ describe("useScrollToDividerOrBottom — anchored-bar offset", () => {
     );
 
     expect(scrollContainer.scrollTop).toBe(600);
+  });
+
+  it("cancels an unconfirmed position when initial placement detaches before its frame", () => {
+    const frames = new Map<number, FrameRequestCallback>();
+    let frameId = 0;
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.set(++frameId, callback);
+      return frameId;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
+    const view = render(
+      <AutoScrollHarness
+        isWorking={false}
+        hasUnreadDivider={false}
+        sessionId="unconfirmed-placement"
+        initialPlacementPending
+        metrics={{ scrollHeight: 1000, scrollTop: 275, clientHeight: 400 }}
+      />,
+    );
+    try {
+      const root = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+      act(() => root.dispatchEvent(new Event("scroll")));
+      expect(frames.size).toBe(1);
+      const late = [...frames.values()][0];
+      view.unmount();
+      const remainingFrames = frames.size;
+      act(() => late(16));
+      expect(transcriptScrollTopWrites).not.toHaveBeenCalled();
+      expect(remainingFrames).toBe(0);
+    } finally {
+      view.unmount();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("persists the last visible disabled offset through hide, unmount, and remount", () => {
@@ -2609,6 +3349,77 @@ describe("useScrollToMessage — root-scoped row lookup", () => {
 
 // eslint-disable-next-line max-lines-per-function -- keeps both canceled-scroll regressions together.
 describe("useScrollToMessage — canceled-scroll landing", () => {
+  it("rechecks start alignment when the anchored-bar margin grows during the jump", () => {
+    const frames: Array<() => void> = [];
+    vi.stubGlobal("requestAnimationFrame", (callback: () => void) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    let margin = 17;
+    vi.spyOn(window, "getComputedStyle").mockImplementation(
+      () => ({ scrollMarginTop: `${margin}px` }) as CSSStyleDeclaration,
+    );
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      // The jump begins before the measured anchored-bar height is applied.
+      const root = this.parentElement;
+      if (root) root.scrollTop = 120 - 17;
+    });
+    try {
+      const boxedHandle: { current: ScrollToMessageHandle | null } = { current: null };
+      const { container } = render(
+        <ScrollToMessageHarness
+          rows={[TARGET_MESSAGE_ID]}
+          onHandle={(next) => {
+            boxedHandle.current = next;
+          }}
+        />,
+      );
+      const handle = boxedHandle.current;
+      if (!handle) throw new Error(HANDLE_RENDER_ERROR);
+      const root = container.querySelector<HTMLElement>(
+        `[data-testid="${SCROLL_TO_MESSAGE_ROOT}"]`,
+      );
+      const target = container.querySelector(`#msg-${TARGET_MESSAGE_ID}`);
+      if (!root || !target) throw new Error(HARNESS_RENDER_ERROR);
+      Object.defineProperty(root, "scrollTop", {
+        configurable: true,
+        writable: true,
+        value: 0,
+      });
+      Object.defineProperty(root, "scrollHeight", { configurable: true, value: 1000 });
+      Object.defineProperty(root, "clientHeight", { configurable: true, value: 400 });
+      Object.defineProperty(root, "getBoundingClientRect", {
+        configurable: true,
+        value: () => createRect(0, 400),
+      });
+      Object.defineProperty(target, "getBoundingClientRect", {
+        configurable: true,
+        value: () => createRect(120 - root.scrollTop, 20),
+      });
+
+      expect(handle(TARGET_MESSAGE_ID, { align: "start" })).toBe(true);
+      act(() => {
+        const firstFrame = frames.shift();
+        if (firstFrame) firstFrame();
+      });
+      margin = 92;
+      for (let i = 0; i < 10; i += 1) {
+        act(() => {
+          const pending = frames.splice(0);
+          for (const frame of pending) frame();
+        });
+      }
+
+      expect(root.scrollTop).toBe(28);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
+
   it("force-lands the alignment when the smooth scroll is canceled without moving", () => {
     // Round-12 regression: the verifier must NOT exit on the first frame of
     // movement (or no movement). A dockview restore that cancels the smooth
@@ -3041,3 +3852,406 @@ it("cancels pending navigation landing when reduced motion becomes effective", (
   view.unmount();
   vi.unstubAllGlobals();
 });
+
+const EDGE_PROMPT = { id: "unloaded-prompt", created_at: "2026-08-22T00:00:02Z" } as Message;
+const EDGE_OLDER: Extract<RenderItem, { type: "message" }> = {
+  type: "message",
+  message: { id: "older-edge", created_at: "2026-08-22T00:00:01Z" } as Message,
+};
+const EDGE_NEWER: Extract<RenderItem, { type: "message" }> = {
+  type: "message",
+  message: { id: "newer-edge", created_at: "2026-08-22T00:00:03Z" } as Message,
+};
+
+function EdgeHarness({
+  items,
+  prompt = EDGE_PROMPT,
+  unloaded,
+  onEdge,
+}: {
+  items: RenderItem[];
+  prompt?: Message | null;
+  unloaded: boolean;
+  onEdge: (edge: LastPromptEdge) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useTranscriptEdgeTracking(ref, {
+    lastPromptMessageId: prompt?.id,
+    onLastPromptEdgeChange: onEdge,
+    firstMessageId: null,
+    onFirstMessageHiddenChange: undefined,
+    prompt,
+    unloaded,
+    items,
+    hasContent: items.length > 0,
+    onLatestVisibilityChange: sharedLatestVisibilityChange,
+  });
+  return (
+    <div data-testid="edge-root" ref={ref}>
+      {items.map((item) => (
+        <div key={getItemKey(item)} id={`msg-${getItemKey(item)}`} />
+      ))}
+    </div>
+  );
+}
+
+describe("unloaded prompt edge tracking", () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("reclassifies one-sided windows when rendered items arrive or change", () => {
+    const onEdge = vi.fn();
+    const view = render(<EdgeHarness items={[]} unloaded onEdge={onEdge} />);
+    expect(onEdge).toHaveBeenLastCalledWith("visible");
+    view.rerender(<EdgeHarness items={[EDGE_NEWER]} unloaded onEdge={onEdge} />);
+    expect(onEdge).toHaveBeenLastCalledWith("above");
+    view.rerender(<EdgeHarness items={[EDGE_OLDER]} unloaded onEdge={onEdge} />);
+    expect(onEdge).toHaveBeenLastCalledWith("below");
+  });
+
+  it("ignores another transcript's duplicate neighbor row and measures a grouped row", () => {
+    const onEdge = vi.fn();
+    const group: RenderItem = {
+      type: "turn_group",
+      id: "group-edge",
+      turnId: "turn",
+      messages: [EDGE_OLDER.message, EDGE_NEWER.message],
+    };
+    const view = render(
+      <>
+        <div id="msg-group-edge" />
+        <EdgeHarness items={[group]} unloaded onEdge={onEdge} />
+      </>,
+    );
+    const root = screen.getByTestId("edge-root");
+    root.getBoundingClientRect = () => createRect(40, 160);
+    root.querySelector<HTMLElement>("#msg-group-edge")!.getBoundingClientRect = () =>
+      createRect(10, 20);
+    act(() => root.dispatchEvent(new Event("scroll")));
+    expect(onEdge).toHaveBeenLastCalledWith("above");
+    view.unmount();
+  });
+});
+
+describe("missing prompt row scope", () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps cached-but-unrendered and unresolved prompts neutral", () => {
+    const onEdge = vi.fn();
+    const view = render(<EdgeHarness items={[EDGE_NEWER]} unloaded={false} onEdge={onEdge} />);
+    expect(onEdge).toHaveBeenLastCalledWith("visible");
+    view.rerender(<EdgeHarness items={[EDGE_NEWER]} prompt={null} unloaded onEdge={onEdge} />);
+    expect(onEdge).toHaveBeenLastCalledWith("visible");
+  });
+
+  it("keeps an incomplete unordered neighborhood neutral until ordering becomes conclusive", () => {
+    const onEdge = vi.fn();
+    const malformed: RenderItem = {
+      type: "message",
+      message: { id: "malformed-edge", created_at: "bad" } as Message,
+    };
+    const view = render(<EdgeHarness items={[malformed, EDGE_NEWER]} unloaded onEdge={onEdge} />);
+    expect(onEdge).toHaveBeenLastCalledWith("visible");
+    view.rerender(<EdgeHarness items={[EDGE_NEWER]} unloaded onEdge={onEdge} />);
+    expect(onEdge).toHaveBeenLastCalledWith("above");
+  });
+
+  it("classifies its own loaded prompt row instead of another transcript's duplicate", () => {
+    const onEdge = vi.fn();
+    const item: RenderItem = { type: "message", message: EDGE_PROMPT };
+    const view = render(
+      <>
+        <div id="msg-unloaded-prompt" />
+        <EdgeHarness items={[item]} unloaded={false} onEdge={onEdge} />
+      </>,
+    );
+    const root = screen.getByTestId("edge-root");
+    root.getBoundingClientRect = () => createRect(40, 160);
+    root.querySelector<HTMLElement>("#msg-unloaded-prompt")!.getBoundingClientRect = () =>
+      createRect(230, 20);
+    act(() => root.dispatchEvent(new Event("scroll")));
+    expect(onEdge).toHaveBeenLastCalledWith("below");
+    view.unmount();
+  });
+
+  it("does not measure a duplicate prompt row mounted outside its scroll container", () => {
+    const onEdge = vi.fn();
+    const view = render(
+      <>
+        <div id="msg-unloaded-prompt" />
+        <EdgeHarness items={[EDGE_NEWER]} unloaded onEdge={onEdge} />
+      </>,
+    );
+    expect(onEdge).toHaveBeenLastCalledWith("above");
+    view.unmount();
+  });
+});
+
+const CHAT_CONTENT_ATTRIBUTE = "data-chat-content";
+const RESIZE_FIRST = "resize-first";
+const SCROLL_FIRST = "scroll-first";
+
+/** Stubs ResizeObserver so content-resize notifications can be delivered by
+ *  the test, including the observers registered by both scroll hooks. */
+function stubContentResizeObserver(): Set<() => void> {
+  const contentResizes = new Set<() => void>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(element: Element) {
+        if (element.hasAttribute(CHAT_CONTENT_ATTRIBUTE)) {
+          contentResizes.add(() => this.callback([], this as unknown as ResizeObserver));
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  return contentResizes;
+}
+
+function installClampedScrollTop(container: HTMLElement, metrics: NativeScrollMetrics) {
+  Object.defineProperty(container, "scrollTop", {
+    configurable: true,
+    get: () => metrics.scrollTop,
+    set: (value: number) => {
+      metrics.scrollTop = Math.max(0, Math.min(value, metrics.scrollHeight - metrics.clientHeight));
+    },
+  });
+}
+
+it.each([
+  { enabled: true, reading: false, pending: false, expected: 900 },
+  { enabled: true, reading: false, pending: true, expected: 900 },
+  { enabled: true, reading: true, pending: true, expected: 570 },
+  { enabled: false, reading: false, pending: true, expected: 600 },
+  { enabled: true, reading: false, pending: true, shrink: true, expected: 800 },
+  { enabled: true, reading: true, pending: true, shrink: true, expected: 470 },
+  { enabled: false, reading: false, pending: true, shrink: true, expected: 500 },
+])(
+  "handles delayed card growth with enabled=$enabled reading=$reading pending=$pending shrink=$shrink",
+  ({ enabled, reading, pending, shrink = false, expected }) => {
+    const contentResizes = stubContentResizeObserver();
+    const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+    try {
+      const view = render(
+        <AutoScrollHarness
+          isWorking={false}
+          hasUnreadDivider={false}
+          metrics={metrics}
+          enabled={enabled}
+          initialPlacementPending={pending}
+        />,
+      );
+      const container = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+      installClampedScrollTop(container, metrics);
+      act(() => {
+        if (reading) {
+          container.dispatchEvent(new WheelEvent("wheel", { deltaY: -30 }));
+          metrics.scrollTop = 570;
+        }
+        metrics.scrollHeight = 1300;
+        if (shrink) {
+          contentResizes.forEach((resize) => resize());
+          metrics.scrollHeight = 1200;
+          metrics.scrollTop -= 100;
+        }
+        container.dispatchEvent(new Event("scroll"));
+        contentResizes.forEach((resize) => resize());
+      });
+      view.rerender(
+        <AutoScrollHarness
+          isWorking={false}
+          hasUnreadDivider={false}
+          metrics={metrics}
+          enabled={enabled}
+          initialPlacementPending={false}
+        />,
+      );
+      expect(metrics.scrollTop).toBe(expected);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it.each([
+  { enabled: true, reading: false, shrinkNotifyFirst: false, expected: 700 },
+  { enabled: true, reading: false, shrinkNotifyFirst: true, expected: 700 },
+  { enabled: true, reading: true, shrinkNotifyFirst: false, expected: 400 },
+  { enabled: false, reading: false, shrinkNotifyFirst: false, expected: 400 },
+])(
+  "preserves follow through growth then native shrink while placement is blocked (enabled=$enabled reading=$reading shrinkNotifyFirst=$shrinkNotifyFirst)",
+  ({ enabled, reading, shrinkNotifyFirst, expected }) => {
+    const contentResizes = stubContentResizeObserver();
+    const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+    try {
+      const view = render(
+        <AutoScrollHarness
+          isWorking={false}
+          hasUnreadDivider={false}
+          metrics={metrics}
+          enabled={enabled}
+          initialPlacementPending
+        />,
+      );
+      const container = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+      installClampedScrollTop(container, metrics);
+      act(() => {
+        if (reading) {
+          container.dispatchEvent(new WheelEvent("wheel", { deltaY: -30 }));
+        }
+        // Grow and deliver the first measurement, then shrink. The shrink
+        // measurement can arrive before or after native anchoring moves the
+        // viewport, so cover both notification orders before the scroll event.
+        metrics.scrollHeight = 1300;
+        contentResizes.forEach((resize) => resize());
+        metrics.scrollHeight = 1100;
+        if (shrinkNotifyFirst) contentResizes.forEach((resize) => resize());
+        metrics.scrollTop = 400;
+        container.dispatchEvent(new Event("scroll"));
+      });
+      view.rerender(
+        <AutoScrollHarness
+          isWorking={false}
+          hasUnreadDivider={false}
+          metrics={metrics}
+          enabled={enabled}
+          initialPlacementPending={false}
+        />,
+      );
+      expect(metrics.scrollTop).toBe(expected);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it.each([
+  { enabled: true, reading: false, expected: 700 },
+  { enabled: true, reading: true, expected: 100 },
+  { enabled: false, reading: false, expected: 100 },
+])(
+  "preserves follow through repeated resizes before native restoration (enabled=$enabled reading=$reading)",
+  ({ enabled, reading, expected }) => {
+    const contentResizes = stubContentResizeObserver();
+    const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+    try {
+      const view = render(
+        <AutoScrollHarness
+          isWorking={false}
+          hasUnreadDivider={false}
+          metrics={metrics}
+          enabled={enabled}
+          initialPlacementPending
+        />,
+      );
+      const container = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+      installClampedScrollTop(container, metrics);
+      act(() => {
+        if (reading) {
+          container.dispatchEvent(new WheelEvent("wheel", { deltaY: -30 }));
+        }
+        // More than four resizes before reconciliation must not evict the
+        // peak height needed to explain this upward native restoration.
+        metrics.scrollHeight = 1600;
+        contentResizes.forEach((resize) => resize());
+        for (const height of [1500, 1400, 1300, 1200, 1100]) {
+          metrics.scrollHeight = height;
+          contentResizes.forEach((resize) => resize());
+        }
+        metrics.scrollTop = 100;
+        container.dispatchEvent(new Event("scroll"));
+      });
+      view.rerender(
+        <AutoScrollHarness
+          isWorking={false}
+          hasUnreadDivider={false}
+          metrics={metrics}
+          enabled={enabled}
+          initialPlacementPending={false}
+        />,
+      );
+      expect(metrics.scrollTop).toBe(expected);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it.each([
+  { order: RESIZE_FIRST, enabled: true, reading: false, expected: 900 },
+  { order: SCROLL_FIRST, enabled: true, reading: false, expected: 900 },
+  { order: RESIZE_FIRST, enabled: true, reading: true, expected: 500 },
+  { order: RESIZE_FIRST, enabled: false, reading: false, expected: 500 },
+])(
+  "preserves follow through $order native restoration while placement is blocked (enabled=$enabled reading=$reading)",
+  ({ order, enabled, reading, expected }) => {
+    const contentResizes = stubContentResizeObserver();
+    const metrics = { scrollHeight: 1000, scrollTop: 600, clientHeight: 400 };
+    try {
+      const view = render(
+        <AutoScrollHarness
+          isWorking={false}
+          hasUnreadDivider={false}
+          metrics={metrics}
+          enabled={enabled}
+          initialPlacementPending
+        />,
+      );
+      const container = screen.getByTestId(AUTO_SCROLL_CONTAINER_TEST_ID);
+      installClampedScrollTop(container, metrics);
+      const simulateNativeRestoration = () => {
+        metrics.scrollTop = 500;
+        container.dispatchEvent(new Event("scroll"));
+      };
+      act(() => {
+        if (reading) {
+          container.dispatchEvent(new WheelEvent("wheel", { deltaY: -30 }));
+        }
+        metrics.scrollHeight = 1300;
+        if (order === RESIZE_FIRST) {
+          contentResizes.forEach((resize) => resize());
+          simulateNativeRestoration();
+        } else {
+          simulateNativeRestoration();
+          contentResizes.forEach((resize) => resize());
+        }
+      });
+      view.rerender(
+        <AutoScrollHarness
+          isWorking={false}
+          hasUnreadDivider={false}
+          metrics={metrics}
+          enabled={enabled}
+          initialPlacementPending={false}
+        />,
+      );
+      expect(metrics.scrollTop).toBe(expected);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  },
+);

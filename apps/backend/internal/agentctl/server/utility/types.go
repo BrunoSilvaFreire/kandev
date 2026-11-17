@@ -4,10 +4,15 @@
 package utility
 
 import (
-	"context"
-
+	"github.com/kandev/kandev/internal/agent/agents"
+	"github.com/kandev/kandev/internal/agentctl/acpcompat"
+	agentctltypes "github.com/kandev/kandev/internal/agentctl/types"
 	"github.com/kandev/kandev/internal/common/acpprovider"
+	"github.com/kandev/kandev/internal/common/launchwrapper"
+	"github.com/kandev/kandev/internal/common/modelcatalog"
 	"github.com/kandev/kandev/pkg/agent"
+
+	"context"
 )
 
 // PromptProgressPhase is the coarse phase of a utility prompt, streamed to the
@@ -131,10 +136,20 @@ type ProbeRequest struct {
 	// Refresh asks agent-specific discovery fallbacks to invalidate their own
 	// model caches. ACP session discovery itself always starts a fresh process.
 	Refresh bool `json:"refresh,omitempty"`
+	// Preparation carries one authenticated, attempt-bound private recovery.
+	Preparation *agentctltypes.ManagedRuntimePreparationDirective `json:"preparation,omitempty"`
+	// InstallContext carries the authenticated runtime-owner scope for
+	// reusable managed npm repairs. The effective installer environment is the
+	// probe's own InferenceConfig.Env, which is already the complete authorized
+	// child environment.
+	InstallContext *agentctltypes.ManagedRuntimeInstallContext `json:"install_context,omitempty"`
 	// ProfileContext marks probes started from a concrete profile discovery
 	// request. It prevents launch settings and provider diagnostics from entering
 	// command logs or client-visible errors.
 	ProfileContext bool `json:"profile_context,omitempty"`
+	// RuntimeObservation contains trusted descriptors supplied by backend
+	// registration. It never comes from a browser request.
+	RuntimeObservation *agents.RuntimeObservationDescriptor `json:"runtime_observation,omitempty"`
 
 	// InferenceConfig is the agent's inference configuration.
 	// Command and WorkDir are required; Model is intentionally omitted for probes.
@@ -151,7 +166,8 @@ type ProbeResponse struct {
 
 	// FailureCode is a stable classification for failures the backend can
 	// handle without receiving raw subprocess diagnostics.
-	FailureCode ProbeFailureCode `json:"failure_code,omitempty"`
+	FailureCode   ProbeFailureCode                           `json:"failure_code,omitempty"`
+	CacheEvidence *agentctltypes.ManagedRuntimeCacheEvidence `json:"cache_evidence,omitempty"`
 
 	// DurationMs is the probe duration in milliseconds.
 	DurationMs int `json:"duration_ms,omitempty"`
@@ -159,7 +175,8 @@ type ProbeResponse struct {
 	// AgentName is the agent name reported in initialize response (if any).
 	AgentName string `json:"agent_name,omitempty"`
 	// AgentVersion is the agent version reported in initialize response (if any).
-	AgentVersion string `json:"agent_version,omitempty"`
+	AgentVersion string              `json:"agent_version,omitempty"`
+	RuntimeInfo  *agents.RuntimeInfo `json:"runtime_info,omitempty"`
 
 	// ProtocolVersion is the negotiated ACP protocol version.
 	ProtocolVersion int `json:"protocol_version,omitempty"`
@@ -201,6 +218,9 @@ const (
 	// ProbeFailureManagedRuntimeNPMPolicy means npm rejected the trusted exact
 	// package version under a date-qualified release policy.
 	ProbeFailureManagedRuntimeNPMPolicy ProbeFailureCode = "managed_runtime_npm_policy"
+	// ProbeFailureManagedRuntimeCacheIncomplete means the exact installed
+	// package exists but npm's derived execution-root manifest is missing.
+	ProbeFailureManagedRuntimeCacheIncomplete ProbeFailureCode = "managed_runtime_cache_incomplete"
 	// ProbeFailureUnsupportedContext means the selected inference protocol
 	// cannot honor the profile's command prefix or CLI flags.
 	ProbeFailureUnsupportedContext ProbeFailureCode = "unsupported_profile_context"
@@ -242,6 +262,7 @@ type ProbeConfigOption struct {
 	CurrentValue string                    `json:"current_value"`
 	Category     string                    `json:"category,omitempty"`
 	Options      []ProbeConfigOptionChoice `json:"options,omitempty"`
+	Catalog      *modelcatalog.Catalog     `json:"catalog,omitempty"`
 }
 
 type ProbeConfigOptionChoice struct {
@@ -266,6 +287,7 @@ type ProbePromptCapabilities struct {
 
 // InferenceConfigDTO is the inference configuration passed from backend to agentctl.
 type InferenceConfigDTO struct {
+	LaunchWrapper launchwrapper.Spec `json:"launch_wrapper,omitzero"`
 	// Protocol selects the one-shot inference transport. Empty means ACP.
 	Protocol agent.Protocol `json:"protocol,omitempty"`
 	// Command is the protocol command for one-shot inference.
@@ -287,6 +309,9 @@ type InferenceConfigDTO struct {
 	// (base URL + bearer key) right after the ACP initialize handshake, the
 	// same mechanism the live session adapter uses.
 	ProviderGatewayAuth *acpprovider.GatewayAuth `json:"provider_gateway_auth,omitempty"`
+	// AuthPolicy selects a provider-specific authentication method after
+	// initialize. It is an internal child-process contract.
+	AuthPolicy *acpcompat.AuthPolicy `json:"acp_auth_policy,omitempty"`
 	// OperatorDefined marks a command that came from a custom agent the
 	// install operator registered in Settings rather than from an agent
 	// definition compiled into the binary. Such a command cannot appear in

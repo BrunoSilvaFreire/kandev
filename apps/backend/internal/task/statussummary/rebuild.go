@@ -11,14 +11,17 @@ import (
 // Callers may add live activity values when an in-memory activity provider is
 // available; the rest of the fields come from task_sessions and metadata.
 type RebuildSession struct {
-	ID                     string
-	State                  string
-	IsPrimary              bool
-	ForegroundActivity     string
-	ActiveSubagentCount    int
-	ActiveError            *ActiveErrorSummary
+	ID                  string
+	State               string
+	IsPrimary           bool
+	ForegroundActivity  string
+	ActiveSubagentCount int
+	ActiveError         *ActiveErrorSummary
+	// Unread is the session's cursor and newest qualifying rank; nil when its
+	// unread state was not read.
 	PossibleQuestion       bool
 	PossibleQuestionTurnID string
+	Unread *SessionUnreadState
 }
 
 // RebuildGit is one authoritative Git snapshot. Repository is empty for the
@@ -61,22 +64,31 @@ type PullRequestInput struct {
 // observed by its corresponding boolean so an unavailable optional provider
 // does not masquerade as an authoritative empty value.
 type RebuildInput struct {
-	Sessions         []RebuildSession
-	TaskError        *ActiveErrorSummary
-	PendingActions   map[string]string
-	ActivityObserved bool
-	LastActivityAt   *time.Time
-	Git              []RebuildGit
-	GitObserved      bool
-	PullRequests     []PullRequestInput
-	PRObserved       bool
+	Sessions []RebuildSession
+	// SessionsObserved distinguishes a complete empty snapshot from an
+	// unavailable or partial session source.
+	SessionsObserved  bool
+	TaskError         *ActiveErrorSummary
+	TurnError         *TurnErrorSummary
+	TurnErrorObserved bool
+	PendingActions    map[string]string
+	ActivityObserved  bool
+	LastActivityAt    *time.Time
+	Git               []RebuildGit
+	GitObserved       bool
+	PullRequests      []PullRequestInput
+	PRObserved        bool
 	// QueuedPromptCount is the authoritative pending prompt count for the task
 	// (all sessions). Supplied by the caller; 0 means nothing is queued.
 	QueuedPromptCount      int
 	LaunchQueue            *LaunchQueueSummary
+	QuotaWait              *QuotaWaitSummary
 	CompletionGate         *CompletionGateSummary
 	CompletionGateObserved bool
-	Now                    time.Time
+	// UnreadObserved marks Sessions' Unread ranks as authoritative. When false
+	// the rebuilt summary projects no unread aggregate.
+	UnreadObserved bool
+	Now            time.Time
 }
 
 // BuildFromAuthoritative derives the same summary semantics used by the live
@@ -86,6 +98,7 @@ type RebuildInput struct {
 func BuildFromAuthoritative(input RebuildInput) TaskStatusSummary {
 	state := &projectionState{
 		sessions:               make(map[string]sessionObservation, len(input.Sessions)),
+		sessionsObserved:       input.SessionsObserved,
 		pending:                make(map[string]string, len(input.PendingActions)),
 		pendingRequests:        make(map[string]pendingRequestIdentity),
 		errors:                 make(map[string]*ActiveErrorSummary),
@@ -99,8 +112,10 @@ func BuildFromAuthoritative(input RebuildInput) TaskStatusSummary {
 		prObserved:             input.PRObserved,
 		launchQueueObserved:    true,
 		launchQueue:            cloneLaunchQueue(input.LaunchQueue),
+		quotaWait:              cloneQuotaWait(input.QuotaWait),
 		completionGateObserved: input.CompletionGateObserved,
 		completionGate:         cloneCompletionGate(input.CompletionGate),
+		unreadObserved:         input.UnreadObserved,
 	}
 	for _, inputSession := range input.Sessions {
 		if strings.TrimSpace(inputSession.ID) == "" {
@@ -112,6 +127,7 @@ func BuildFromAuthoritative(input RebuildInput) TaskStatusSummary {
 			isPrimary:           inputSession.IsPrimary,
 			foregroundActivity:  inputSession.ForegroundActivity,
 			activeSubagentCount: maxInt(inputSession.ActiveSubagentCount, 0),
+			unread:              unreadRanksFromState(inputSession.Unread),
 		}
 		if inputSession.IsPrimary && inputSession.PossibleQuestion {
 			setPossibleQuestionState(state, true, inputSession.PossibleQuestionTurnID)
@@ -125,6 +141,10 @@ func BuildFromAuthoritative(input RebuildInput) TaskStatusSummary {
 	if taskError := normalizeRebuildError(input.TaskError, input.Now); taskError != nil {
 		state.taskError = taskError
 		state.taskErrorObserved = true
+	}
+	if input.TurnErrorObserved {
+		state.turnError = cloneTurnError(input.TurnError)
+		state.turnErrorObserved = true
 	}
 	for sessionID, action := range input.PendingActions {
 		if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(action) == "" {

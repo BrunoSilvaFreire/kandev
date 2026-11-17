@@ -159,6 +159,33 @@ func TestTaskEventBroadcaster_OrdersLifecycleStateNotifications(t *testing.T) {
 	}
 }
 
+func TestTaskEventBroadcaster_TransferReconcilesSourceAndDestination(t *testing.T) {
+	log := testLogger()
+	eventBus := bus.NewMemoryEventBus(log)
+	hub := NewHub(nil, log)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_ = RegisterTaskNotifications(ctx, eventBus, hub, log)
+
+	payload := map[string]interface{}{
+		"task_id": "task-transfer", "workspace_id": "ws-destination",
+		"workflow_id": "wf-destination", "source_workspace_id": "ws-source",
+		"source_workflow_id": "wf-source", "old_workflow_id": "wf-source",
+	}
+	_ = eventBus.Publish(ctx, events.TaskUpdated,
+		bus.NewEvent(events.TaskUpdated, "test", payload))
+
+	destination := <-hub.broadcast
+	if destination.Action != ws.ActionTaskUpdated {
+		t.Fatalf("destination transfer action = %q, want task.updated", destination.Action)
+	}
+	select {
+	case source := <-hub.broadcast:
+		t.Fatalf("global destination reader received source tombstone: %s", source.Action)
+	default:
+	}
+}
+
 func TestTaskEventBroadcaster_OrdersTranscriptMutationsAcrossTransportSubjects(t *testing.T) {
 	log := testLogger()
 	eventBus := &queuedTransportEventBus{MemoryEventBus: bus.NewMemoryEventBus(log)}
@@ -434,6 +461,29 @@ func TestTaskEventBroadcaster_CancellationIsSessionScoped(t *testing.T) {
 	if clientReceived(second) {
 		t.Fatal("cancellation notification crossed the session boundary")
 	}
+}
+
+func TestTaskEventBroadcaster_TurnChangeSummaryIsSessionScoped(t *testing.T) {
+	hub := newTestHub(t)
+	first := newTestClient("turn-changes-first")
+	second := newTestClient("turn-changes-second")
+	registerTestClient(hub, first)
+	registerTestClient(hub, second)
+	hub.SubscribeToSession(first, "session-1")
+	hub.SubscribeToSession(second, "session-2")
+	payload := map[string]any{
+		"session_id": "session-1",
+		"change_set": map[string]any{"id": "set-1", "revision": 2, "file_count": 1},
+	}
+	message, err := ws.NewNotification(ws.ActionSessionTurnChangesUpdated, payload)
+	require.NoError(t, err)
+	broadcaster := &TaskEventBroadcaster{hub: hub, logger: testLogger()}
+	require.NoError(t, broadcaster.routeBroadcast(ws.ActionSessionTurnChangesUpdated, message.Payload, "session-1", "", message))
+	frame := <-first.send
+	var received ws.Message
+	require.NoError(t, json.Unmarshal(frame, &received))
+	require.Equal(t, ws.ActionSessionTurnChangesUpdated, received.Action)
+	require.False(t, clientReceived(second), "summary crossed the session boundary")
 }
 
 func TestTaskEventBroadcaster_PlanCommentsAreTaskScoped(t *testing.T) {

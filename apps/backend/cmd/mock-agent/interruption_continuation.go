@@ -16,7 +16,10 @@ const (
 	mockContinuationOutputScenario               = "output"
 	mockContinuationReadScenario                 = "read"
 	mockContinuationWriteScenario                = "write"
+	mockContinuationShellScenario                = "shell"
 	mockContinuationPendingScenario              = "pending"
+	mockContinuationPendingV3Scenario            = "pending-v3"
+	mockContinuationPendingV3HoldScenario        = "pending-v3-hold"
 	mockContinuationUnknownScenario              = "unknown"
 	mockContinuationReadHoldScenario             = "read-hold"
 	mockContinuationReadRestoreTransientScenario = "read-restore-transient"
@@ -40,18 +43,19 @@ func (a *mockAgent) handleMockInterruptionContinuation(ctx context.Context, sid 
 	scenario := strings.TrimPrefix(prompt, "/continuation-")
 	if strings.HasPrefix(prompt, "/continuation-") {
 		switch scenario {
-		case mockContinuationOutputScenario, mockContinuationReadScenario, mockContinuationWriteScenario,
-			mockContinuationPendingScenario, mockContinuationUnknownScenario, mockContinuationReadHoldScenario,
+		case mockContinuationOutputScenario, mockContinuationReadScenario, mockContinuationWriteScenario, mockContinuationShellScenario,
+			mockContinuationPendingScenario, mockContinuationPendingV3Scenario, mockContinuationPendingV3HoldScenario,
+			mockContinuationUnknownScenario, mockContinuationReadHoldScenario,
 			mockContinuationReadRestoreTransientScenario, mockContinuationReadRestoreHardScenario, mockContinuationReadAmbiguousScenario:
 			return a.emitMockInterruption(ctx, sid, scenario)
 		}
 	}
-	if !strings.HasPrefix(prompt, "Your previous turn was interrupted by a temporary connection failure. Continue the unfinished request") {
+	if prompt != "continue" {
 		return acp.PromptResponse{}, nil, false
 	}
 	raw, err := os.ReadFile(mockContinuationPath(sid))
 	var episode mockContinuationEpisode
-	if err != nil || json.Unmarshal(raw, &episode) != nil {
+	if err != nil || json.Unmarshal(raw, &episode) != nil || episode.Continuation != 0 {
 		return acp.PromptResponse{}, nil, false
 	}
 	episode.Continuation++
@@ -63,7 +67,7 @@ func (a *mockAgent) handleMockInterruptionContinuation(ctx context.Context, sid 
 		e.text("Mock continuation acceptance uncertain.\n")
 		return acp.PromptResponse{}, &acp.RequestError{Code: -32603, Message: "continuation acceptance uncertain"}, true
 	}
-	if episode.Scenario == mockContinuationReadHoldScenario {
+	if episode.Scenario == mockContinuationReadHoldScenario || episode.Scenario == mockContinuationPendingV3HoldScenario {
 		e.text(fmt.Sprintf("Mock continuation accepted: original=%d continuation=%d native=%s\n", episode.Original, episode.Continuation, sid))
 		<-ctx.Done()
 		return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, nil, true
@@ -107,7 +111,7 @@ func (a *mockAgent) emitMockInterruption(ctx context.Context, sid acp.SessionId,
 	if raw, err := os.ReadFile(mockContinuationPath(sid)); err == nil {
 		_ = json.Unmarshal(raw, &episode)
 	}
-	episode.Scenario, episode.Original = scenario, episode.Original+1
+	episode.Scenario, episode.Original, episode.Continuation = scenario, episode.Original+1, 0
 	if err := saveMockContinuation(sid, episode); err != nil {
 		return acp.PromptResponse{}, err, true
 	}
@@ -121,10 +125,25 @@ func (a *mockAgent) emitMockInterruption(ctx context.Context, sid acp.SessionId,
 		if scenario == mockContinuationUnknownScenario {
 			kind = acp.ToolKindOther
 		}
+		if scenario == mockContinuationShellScenario {
+			kind = acp.ToolKindExecute
+		}
+		if scenario == mockContinuationPendingScenario || scenario == mockContinuationPendingV3Scenario || scenario == mockContinuationPendingV3HoldScenario {
+			e.startTool("completed-tool", "Completed fixture inspection", acp.ToolKindExecute, map[string]any{"command": "printf fixture"})
+			e.completeTool("completed-tool", "fixture")
+		}
 		e.startTool("interrupted-tool", "Fixture inspection", kind, map[string]any{"path": "fixture.txt"})
-		if scenario != mockContinuationPendingScenario {
-			e.completeTool("interrupted-tool", "fixture read result")
+		if scenario != mockContinuationPendingScenario && scenario != mockContinuationPendingV3Scenario && scenario != mockContinuationPendingV3HoldScenario {
+			completedID := acp.ToolCallId("interrupted-tool")
+			if scenario == mockContinuationUnknownScenario {
+				completedID = "unobserved-tool"
+			}
+			e.completeTool(completedID, "fixture read result")
 		}
 	}
-	return acp.PromptResponse{}, &acp.RequestError{Code: -32603, Message: "peer disconnected before response", Data: map[string]any{"kandevMock": map[string]any{"continuationInterruption": true}}}, true
+	meta := map[string]any{"continuationInterruption": true}
+	if scenario == mockContinuationPendingV3Scenario || scenario == mockContinuationPendingV3HoldScenario {
+		meta["agentManagedPendingTools"] = true
+	}
+	return acp.PromptResponse{}, &acp.RequestError{Code: -32603, Message: "peer disconnected before response", Data: map[string]any{"kandevMock": meta}}, true
 }

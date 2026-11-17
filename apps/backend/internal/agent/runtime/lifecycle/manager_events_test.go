@@ -92,6 +92,61 @@ func createTestExecution(id, taskID, sessionID string) *AgentExecution {
 	}
 }
 
+func TestHandleAgentEvent_DelayedCompletedPromptChunkDoesNotRearmExecution(t *testing.T) {
+	mgr, eventBus := createTestManagerWithTracking()
+	execution := createTestExecution("exec-delayed-chunk", "task-1", "session-1")
+	execution.Status = v1.AgentStatusReady
+	execution.promptGeneration = 3
+	execution.promptCompletionGeneration = 3
+	if err := mgr.executionStore.Add(execution); err != nil {
+		t.Fatalf("add execution: %v", err)
+	}
+
+	mgr.handleAgentEvent(execution, agentctl.AgentEvent{
+		Type:             "message_chunk",
+		Text:             "late chunk from the completed turn",
+		PromptGeneration: 3,
+	})
+
+	if execution.Status != v1.AgentStatusReady {
+		t.Fatalf("execution status = %q, want %q after a completed turn's delayed chunk", execution.Status, v1.AgentStatusReady)
+	}
+	for _, published := range eventBus.PublishedEvents {
+		if published.Event != nil && published.Event.Type == events.AgentRunning {
+			t.Fatal("delayed completed-turn chunk published agent.running")
+		}
+	}
+}
+
+func TestUncertainDeliveryDisconnectDoesNotCompleteExecutionTurn(t *testing.T) {
+	mgr, eventBus := createTestManagerWithTracking()
+	execution := createTestExecution("exec-uncertain-disconnect", "task-1", "session-1")
+	execution.DeliveryMode = DurableDeliveryV1
+	execution.DeliveryStreamID = "stream-1"
+	execution.DeliveryIncarnationID = "incarnation-1"
+	execution.DeliveryHarnessGeneration = 1
+	execution.promptGeneration = 1
+	execution.dispatchedPromptGeneration = 1
+	execution.setDeliverySubmissionID("submission-1")
+	if err := mgr.executionStore.Add(execution); err != nil {
+		t.Fatalf("add execution: %v", err)
+	}
+
+	mgr.handleStreamDisconnect(execution, errors.New("updates transport closed"), 1)
+
+	if execution.Status != v1.AgentStatusRunning {
+		t.Fatalf("execution status = %q, want running while delivery remains uncertain", execution.Status)
+	}
+	if execution.FailureCode != durableDeliveryUncertainFailureCode || execution.FailureDetails != "submission-1" {
+		t.Fatalf("failure state = (%q, %q), want uncertain submission-1", execution.FailureCode, execution.FailureDetails)
+	}
+	for _, published := range eventBus.PublishedEvents {
+		if published.Subject == events.AgentCompleted || published.Subject == events.AgentFailed {
+			t.Fatalf("uncertain disconnect published terminal event %q", published.Subject)
+		}
+	}
+}
+
 func TestHandleAgentEvent_UserMessageChunkNotBufferedAsAssistant(t *testing.T) {
 	mgr, eventBus := createTestManagerWithTracking()
 	execution := createTestExecution("exec-1", "task-1", "session-1")
@@ -147,8 +202,15 @@ func TestIdleSuspensionReplaysBufferedAgentEventsWhenCancelled(t *testing.T) {
 	if err := mgr.CancelIdleSuspension(ctx, execution.SessionID, execution.ID); err != nil {
 		t.Fatalf("cancel idle suspension: %v", err)
 	}
-	if got := len(eventBus.getStreamEvents()); got != 1 {
-		t.Fatalf("replayed stream events = %d, want 1 after suspension cancellation", got)
+	streamed := eventBus.getStreamEvents()
+	if len(streamed) != 2 {
+		t.Fatalf("replayed stream events = %d, want original evidence and transcript projection after suspension cancellation", len(streamed))
+	}
+	if streamed[0].Data.Type != "message_chunk" || streamed[0].Data.Text != "completion that crossed the suspension boundary\n" {
+		t.Fatalf("replayed original evidence = %+v, want buffered message_chunk", streamed[0].Data)
+	}
+	if streamed[1].Data.Type != "message_streaming" {
+		t.Fatalf("replayed transcript projection = %+v, want message_streaming", streamed[1].Data)
 	}
 }
 
@@ -186,8 +248,15 @@ func TestSuspendIdleReplaysEventsWhenCandidateValidationFails(t *testing.T) {
 	if err := <-result; err == nil {
 		t.Fatal("candidate validation unexpectedly succeeded")
 	}
-	if got := len(eventBus.getStreamEvents()); got != 1 {
-		t.Fatalf("replayed stream events after rejected claim = %d, want 1", got)
+	streamed := eventBus.getStreamEvents()
+	if len(streamed) != 2 {
+		t.Fatalf("replayed stream events after rejected claim = %d, want original evidence and transcript projection", len(streamed))
+	}
+	if streamed[0].Data.Type != "message_chunk" || streamed[0].Data.Text != "completion before rejected suspension\n" {
+		t.Fatalf("replayed original evidence = %+v, want buffered message_chunk", streamed[0].Data)
+	}
+	if streamed[1].Data.Type != "message_streaming" {
+		t.Fatalf("replayed transcript projection = %+v, want message_streaming", streamed[1].Data)
 	}
 }
 
@@ -218,6 +287,78 @@ func TestHandleAgentEvent_CompleteCarriesPromptTurnID(t *testing.T) {
 		}
 	}
 	t.Fatal("no complete stream event published")
+}
+
+func TestHandleAgentEvent_CompleteConsumesCausingRunIDAfterReady(t *testing.T) {
+	mgr, eventBus := createTestManagerWithTracking()
+	execution := createTestExecution("exec-run-cause", "task-1", "session-1")
+	execution.CausingRunID = "office-run-1"
+	execution.setMetadataValue(MetadataKeyCausingRunID, "office-run-1")
+	if err := mgr.executionStore.Add(execution); err != nil {
+		t.Fatalf("add execution: %v", err)
+	}
+	generation, err := mgr.executionStore.BeginPrompt(execution.ID)
+	if err != nil {
+		t.Fatalf("begin prompt: %v", err)
+	}
+
+	mgr.handleAgentEvent(execution, agentctl.AgentEvent{
+		Type:                      streams.EventTypeComplete,
+		SessionID:                 execution.SessionID,
+		PromptGeneration:          generation,
+		DeliveryStreamID:          "stream-office",
+		DeliveryIncarnationID:     "incarnation-office",
+		DeliveryHarnessGeneration: 3,
+		DeliverySequence:          9,
+		DeliverySubmissionID:      "submission-office",
+	})
+
+	var readyPayload *AgentEventPayload
+	for _, published := range eventBus.PublishedEvents {
+		if published.Subject != events.AgentReady {
+			continue
+		}
+		payload, ok := published.Event.Data.(AgentEventPayload)
+		if ok {
+			readyPayload = &payload
+		}
+	}
+	if readyPayload == nil {
+		t.Fatal("AgentReady payload was not published")
+	}
+	if readyPayload.CausingRunID != "office-run-1" {
+		t.Fatalf("ready event causing run ID = %q, want office-run-1", readyPayload.CausingRunID)
+	}
+	if readyPayload.TerminalCausingRunID != "office-run-1" {
+		t.Fatalf("ready event terminal causing run ID = %q, want office-run-1", readyPayload.TerminalCausingRunID)
+	}
+	if readyPayload.DeliveryStreamID != "stream-office" ||
+		readyPayload.DeliveryIncarnationID != "incarnation-office" ||
+		readyPayload.DeliveryHarnessGeneration != 3 || readyPayload.DeliverySequence != 9 ||
+		readyPayload.DeliverySubmissionID != "submission-office" || readyPayload.DeliveryOutcome != "completed" {
+		t.Fatalf("ready event lost delivery identity: %+v", readyPayload)
+	}
+	if execution.CausingRunID != "" {
+		t.Fatalf("execution causing run ID after ready = %q, want empty", execution.CausingRunID)
+	}
+	if _, ok := execution.metadataValue(MetadataKeyCausingRunID); ok {
+		t.Fatal("causing run metadata remains after the first turn completed")
+	}
+	if execution.TerminalCausingRunID != "office-run-1" {
+		t.Fatalf("terminal causing run ID after ready = %q, want office-run-1", execution.TerminalCausingRunID)
+	}
+	if execution.metadataString(MetadataKeyTerminalCausingRunID) != "office-run-1" {
+		t.Fatalf("terminal causing run metadata = %q, want office-run-1", execution.metadataString(MetadataKeyTerminalCausingRunID))
+	}
+	if _, err := mgr.executionStore.BeginPrompt(execution.ID); err != nil {
+		t.Fatalf("begin follow-up prompt: %v", err)
+	}
+	if execution.TerminalCausingRunID != "" {
+		t.Fatalf("terminal causing run ID on follow-up prompt = %q, want empty", execution.TerminalCausingRunID)
+	}
+	if _, ok := execution.metadataValue(MetadataKeyTerminalCausingRunID); ok {
+		t.Fatal("terminal causing run metadata remains on a follow-up prompt")
+	}
 }
 
 func TestUsageObservationUsesItsPromptGenerationTurnID(t *testing.T) {

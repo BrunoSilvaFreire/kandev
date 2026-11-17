@@ -1,6 +1,9 @@
 "use client";
 
+import { useTaskSessionMCPSelection } from "@/hooks/domains/session/use-task-session-mcp-selection";
+
 import { forwardRef, useCallback, useState } from "react";
+import { useAppStore } from "@/components/state-provider";
 import type { ContextFile } from "@/lib/state/context-files-store";
 import type { Message } from "@/lib/types/http";
 import type { ReviewComment } from "@/lib/state/slices/comments";
@@ -14,7 +17,7 @@ import { SessionRecoveryCard } from "./session-recovery-card";
 import { useSessionComposerRecovery } from "./session-recovery-context";
 import { NewSessionDialog } from "@/components/task/new-session-dialog";
 import { SessionStoppedBanner } from "./session-stopped-banner";
-import { EnhanceContextPicker } from "./enhance-context-picker";
+import { DeliveryHistoryNotice } from "./delivery-history-notice";
 import { useSessionRecoveryActions } from "@/hooks/domains/session/use-session-recovery-actions";
 import {
   ChatInputBody,
@@ -22,6 +25,7 @@ import {
   type ChatInputEditorAreaProps,
 } from "./chat-input-body";
 import type { ContextItem } from "@/lib/types/context";
+import { EnhanceContextPicker } from "./enhance-context-picker";
 import { useUtilityAgentGenerator } from "@/hooks/use-utility-agent-generator";
 import { useIsUtilityConfigured } from "@/hooks/use-is-utility-configured";
 import { usePromptResultDelivery } from "@/hooks/use-prompt-result-delivery";
@@ -77,6 +81,7 @@ export type ChatSubmitPayload = {
 type ChatInputContainerProps = {
   onSubmit: (payload: ChatSubmitPayload) => ChatSubmitResult;
   sessionId: string | null;
+  detailActive?: boolean;
   taskId: string | null;
   workspaceId?: string | null;
   workspaceResolutionFailed?: boolean;
@@ -97,6 +102,7 @@ type ChatInputContainerProps = {
    * steering) rather than queued. Defaults to false. */
   supportsSteering?: boolean;
   isStarting: boolean;
+  isRestarting?: boolean;
   /** True when startup submission can be persisted to this session's queue. */
   canQueueWhileStarting?: boolean;
   /** True only while a containerized executor is bootstrapping (Docker
@@ -119,12 +125,15 @@ type ChatInputContainerProps = {
   isFailed?: boolean;
   isCompleted?: boolean;
   sessionErrorMessage?: string;
+  uncertainDelivery?: boolean;
+  deliveryRecoveryPhase?: "reconnecting" | "uncertain";
   needsRecovery?: boolean;
   /** The task-owned launch card renders the failed-start recovery. */
   launchErrorOwned?: boolean;
   executorUnavailable?: boolean;
   executorUnavailableReason?: string;
   contextItems?: ContextItem[];
+  showUsageInspector?: boolean;
   planContextEnabled?: boolean;
   contextFiles?: ContextFile[];
   onToggleContextFile?: (file: ContextFile) => void;
@@ -135,8 +144,9 @@ type ChatInputContainerProps = {
   hideAgentControls?: boolean;
   /** Hide the plan mode toggle button (for ephemeral/quick chat sessions) */
   hidePlanMode?: boolean;
-  /** Enable the usage/cost inspector on the token indicator (task chat only). */
-  showUsageInspector?: boolean;
+  /** Next-prompt suggestion for the current turn, rendered as ghost text. */
+  promptSuggestion?: string | null;
+  onPromptSuggestionDismiss?: () => void;
 };
 
 type ContainerState = ReturnType<typeof useChatInputContainer>;
@@ -188,6 +198,7 @@ function buildContextAreaProps(
 }
 
 type EnhancePromptExtras = {
+  mcpSelection?: ChatInputEditorAreaProps["mcpSelection"];
   onEnhancePrompt?: () => void;
   isEnhancingPrompt?: boolean;
   isUtilityConfigured?: boolean;
@@ -212,6 +223,7 @@ function buildEditorAreaProps(
     planModeAvailable: p.planModeAvailable ?? true,
     mcpServers: p.mcpServers ?? [],
     mcpAttachmentHistory: p.mcpAttachmentHistory,
+    mcpSelection: extras.mcpSelection,
     submitKey: p.submitKey,
     setIsInputFocused: s.setIsInputFocused,
     sessionId: p.sessionId,
@@ -221,6 +233,7 @@ function buildEditorAreaProps(
     onAddContextFile: p.onAddContextFile,
     onToggleContextFile: p.onToggleContextFile,
     planContextEnabled: p.planContextEnabled,
+    detailActive: p.detailActive ?? true,
     addFiles: s.addFiles,
     fileInputRef: s.fileInputRef,
     showRequestChangesTooltip: p.showRequestChangesTooltip,
@@ -228,6 +241,7 @@ function buildEditorAreaProps(
     canCancelAgent:
       p.showCancelAgent !== false &&
       shouldShowCancelAgent(p.isWorking, p.pendingClarification, p.sessionId),
+    hasPendingClarification: Boolean(p.pendingClarification),
     onPlanModeChange: p.onPlanModeChange,
     taskTitle: p.taskTitle,
     taskDescription: p.taskDescription,
@@ -244,6 +258,8 @@ function buildEditorAreaProps(
     hideSessionsDropdown: p.hideSessionsDropdown,
     minimalToolbar: p.minimalToolbar,
     hideAgentControls: p.hideAgentControls,
+    promptSuggestion: p.promptSuggestion ?? null,
+    onPromptSuggestionDismiss: p.onPromptSuggestionDismiss,
     hidePlanMode: p.hidePlanMode,
     showUsageInspector: p.showUsageInspector,
     onHandoffNotSent: (prompt) => applyEnhancedPromptToEditor(s.inputRef, prompt),
@@ -281,6 +297,7 @@ function useChatPromptEnhancement({
   inputRef,
   taskId,
   sessionId,
+  detailActive,
   contextItems,
   taskTitle,
   taskDescription,
@@ -288,6 +305,7 @@ function useChatPromptEnhancement({
   inputRef: ContainerState["inputRef"];
   taskId: string | null;
   sessionId: string | null;
+  detailActive: boolean;
   contextItems: ContextItem[];
   taskTitle?: string;
   taskDescription: string;
@@ -295,6 +313,7 @@ function useChatPromptEnhancement({
   const isUtilityConfigured = useIsUtilityConfigured();
   const { enhancePrompt, isEnhancingPrompt } = useUtilityAgentGenerator({
     sessionId,
+    detailActive,
     taskTitle,
     taskDescription,
   });
@@ -338,23 +357,33 @@ function useChatInputRecoveryActions(
   taskId: string | null,
   sessionId: string | null,
   errorStamp?: string,
+  onDeliveryReconciled?: () => void,
 ) {
   return useSessionRecoveryActions({
     taskId: taskId ?? "",
     sessionId: sessionId ?? "",
     errorStamp,
+    onDeliveryReconciled,
   });
 }
 
 export const ChatInputContainer = forwardRef<ChatInputContainerHandle, ChatInputContainerProps>(
+  /** Keeps the draft editor mounted during restart before normal recovery presentation resumes. */
   // eslint-disable-next-line complexity, max-lines-per-function -- top-level component chooses the stopped or editor surface after shared hook setup.
   function ChatInputContainer(props, ref) {
     const { sessionId, taskId, taskTitle, taskDescription, isAgentBusy, isStarting, isSending } =
       props;
     const p = normalizeChatInputProps(props);
+    const _escapeCancelsAgent = useAppStore((state) => state.userSettings.escapeCancelsAgent);
+    const mcpSelection = useTaskSessionMCPSelection({
+      taskId,
+      sessionId,
+      workspaceId: props.workspaceId,
+    });
     const isMoving = props.isMoving ?? false;
     const executorUnavailable = props.executorUnavailable ?? false;
     const isBusyVisual = isStarting || isMoving;
+    const useUncertainDeliveryControls = props.uncertainDelivery && !p.isCompleted;
 
     const s = useChatInputContainer({
       ref,
@@ -363,10 +392,11 @@ export const ChatInputContainer = forwardRef<ChatInputContainerHandle, ChatInput
       workspaceId: props.workspaceId,
       isSending,
       isStarting,
+      isRestarting: props.isRestarting,
       isPreparingEnvironment: props.isPreparingEnvironment ?? false,
       canQueueWhileStarting: props.canQueueWhileStarting ?? false,
       isMoving,
-      isFailed: p.isFailed,
+      isFailed: p.isFailed && !props.isRestarting,
       needsRecovery: props.needsRecovery ?? false,
       executorUnavailable,
       isAgentBusy,
@@ -388,27 +418,31 @@ export const ChatInputContainer = forwardRef<ChatInputContainerHandle, ChatInput
       taskId,
       sessionId,
       composerRecovery?.model?.stamp,
+      composerRecovery?.onDeliveryReconciled,
     );
 
     const promptEnhancement = useChatPromptEnhancement({
       inputRef: s.inputRef,
       taskId,
       sessionId,
+      detailActive: p.detailActive ?? true,
       contextItems: p.contextItems ?? [],
       taskTitle,
       taskDescription,
     });
 
     if (
+      !props.isRestarting &&
       shouldHideChatInputForLaunchError({
         isFailed: p.isFailed,
         launchErrorOwned: p.launchErrorOwned,
+        uncertainDelivery: useUncertainDeliveryControls,
       })
     ) {
       return null;
     }
 
-    if (composerRecovery?.model && taskId) {
+    if (!props.isRestarting && composerRecovery?.model && taskId && !useUncertainDeliveryControls) {
       return (
         <>
           <SessionRecoveryCard
@@ -430,11 +464,13 @@ export const ChatInputContainer = forwardRef<ChatInputContainerHandle, ChatInput
     }
 
     if (
+      !props.isRestarting &&
       shouldRenderStoppedSessionBanner({
         isFailed: p.isFailed,
         isCompleted: p.isCompleted,
         executorUnavailable,
         launchErrorOwned: p.launchErrorOwned,
+        uncertainDelivery: useUncertainDeliveryControls,
       })
     ) {
       return (
@@ -445,6 +481,8 @@ export const ChatInputContainer = forwardRef<ChatInputContainerHandle, ChatInput
           taskId={taskId}
           sessionId={sessionId}
           workspaceId={props.workspaceId}
+          uncertainDelivery={props.uncertainDelivery}
+          deliveryRecoveryPhase={props.deliveryRecoveryPhase}
           recoveryActions={recoveryActions}
           {...buildStoppedBannerProps(props)}
         />
@@ -452,59 +490,63 @@ export const ChatInputContainer = forwardRef<ChatInputContainerHandle, ChatInput
     }
 
     return (
-      <Popover
-        open={promptEnhancement.enhancePickerOpen}
-        onOpenChange={promptEnhancement.setEnhancePickerOpen}
-      >
-        <PopoverAnchor asChild>
-          <div>
-            <ChatInputBody
-              containerRef={s.containerRef}
-              height={s.height}
-              resizeHandleProps={s.resizeHandleProps}
-              isStarting={isBusyVisual}
-              isAgentBusy={isAgentBusy}
-              hasClarification={s.hasClarification}
-              showRequestChangesTooltip={p.showRequestChangesTooltip}
-              hasPendingComments={s.hasPendingComments}
-              planModeEnabled={props.planModeEnabled}
-              showFocusHint={s.showFocusHint}
-              needsRecovery={(props.needsRecovery ?? false) || executorUnavailable}
-              addFiles={s.addFiles}
-              contextAreaProps={buildContextAreaProps(s, p)}
-              promptResultRecovery={
-                promptEnhancement.promptDelivery.pendingResult ? (
-                  <PromptResultRecovery
-                    pendingResult={promptEnhancement.promptDelivery.pendingResult}
-                    onApply={promptEnhancement.promptDelivery.applyPending}
-                    onCopy={promptEnhancement.promptDelivery.copyPending}
-                  />
-                ) : null
-              }
-              editorAreaProps={buildEditorAreaProps(s, p, {
-                onEnhancePrompt: () => promptEnhancement.setEnhancePickerOpen(true),
-                isEnhancingPrompt: promptEnhancement.isEnhancingPrompt,
-                isUtilityConfigured: promptEnhancement.isUtilityConfigured,
-              })}
-            />
-          </div>
-        </PopoverAnchor>
-        <PopoverContent
-          side="top"
-          align="end"
-          className="p-3"
-          data-testid="enhance-context-popover"
+      <>
+        <DeliveryHistoryNotice sessionId={sessionId} />
+        <Popover
+          open={promptEnhancement.enhancePickerOpen}
+          onOpenChange={promptEnhancement.setEnhancePickerOpen}
         >
-          <EnhanceContextPicker
-            taskId={taskId}
-            contextItems={promptEnhancement.contextItems}
-            onConfirm={(items) => {
-              promptEnhancement.setEnhancePickerOpen(false);
-              promptEnhancement.enhanceWithContext(items);
-            }}
-          />
-        </PopoverContent>
-      </Popover>
+          <PopoverAnchor asChild>
+            <div>
+              <ChatInputBody
+                containerRef={s.containerRef}
+                height={s.height}
+                resizeHandleProps={s.resizeHandleProps}
+                isStarting={isBusyVisual}
+                isAgentBusy={isAgentBusy}
+                hasClarification={s.hasClarification}
+                showRequestChangesTooltip={p.showRequestChangesTooltip}
+                hasPendingComments={s.hasPendingComments}
+                planModeEnabled={props.planModeEnabled}
+                showFocusHint={s.showFocusHint && !(p.promptSuggestion && !s.value.trim())}
+                needsRecovery={(props.needsRecovery ?? false) || executorUnavailable}
+                addFiles={s.addFiles}
+                contextAreaProps={buildContextAreaProps(s, p)}
+                promptResultRecovery={
+                  promptEnhancement.promptDelivery.pendingResult ? (
+                    <PromptResultRecovery
+                      pendingResult={promptEnhancement.promptDelivery.pendingResult}
+                      onApply={promptEnhancement.promptDelivery.applyPending}
+                      onCopy={promptEnhancement.promptDelivery.copyPending}
+                    />
+                  ) : null
+                }
+                editorAreaProps={buildEditorAreaProps(s, p, {
+                  mcpSelection,
+                  onEnhancePrompt: () => promptEnhancement.setEnhancePickerOpen(true),
+                  isEnhancingPrompt: promptEnhancement.isEnhancingPrompt,
+                  isUtilityConfigured: promptEnhancement.isUtilityConfigured,
+                })}
+              />
+            </div>
+          </PopoverAnchor>
+          <PopoverContent
+            side="top"
+            align="end"
+            className="p-3"
+            data-testid="enhance-context-popover"
+          >
+            <EnhanceContextPicker
+              taskId={taskId}
+              contextItems={promptEnhancement.contextItems}
+              onConfirm={(items) => {
+                promptEnhancement.setEnhancePickerOpen(false);
+                promptEnhancement.enhanceWithContext(items);
+              }}
+            />
+          </PopoverContent>
+        </Popover>
+      </>
     );
   },
 );

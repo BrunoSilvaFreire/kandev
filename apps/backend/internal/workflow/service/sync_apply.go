@@ -100,11 +100,16 @@ func (s *Service) ApplySyncedWorkflows(ctx context.Context, workspaceID string, 
 				continue
 			}
 			desired[key] = true
-			bindings := dynamicBindingsForWorkflow(dynamicBindings, index)
+			dynamic := dynamicBindingsForWorkflow(dynamicBindings, index)
+			profileBindings, warning := s.preflightSyncProfiles(ctx, f.Path, synced[key], pw)
+			if warning != "" {
+				result.Warnings = append(result.Warnings, warning)
+				continue
+			}
 			if wf, ok := synced[key]; ok {
-				s.updateSyncedWorkflow(ctx, wf, pw, bindings, result)
+				s.updateSyncedWorkflow(ctx, wf, pw, dynamic, profileBindings, result)
 			} else {
-				s.createSyncedWorkflow(ctx, workspaceID, pw, f.Path, bindings, result)
+				s.createSyncedWorkflow(ctx, workspaceID, pw, f.Path, dynamic, profileBindings, result)
 			}
 		}
 	}
@@ -128,9 +133,10 @@ func (s *Service) createSyncedWorkflow(
 	pw models.WorkflowPortable,
 	path string,
 	dynamicBindings map[int]string,
+	profileBindings *syncProfileBindings,
 	result *SyncApplyResult,
 ) {
-	wf, err := s.importSingleWorkflow(ctx, workspaceID, pw, dynamicBindings)
+	wf, err := s.importSingleWorkflowWithBindings(ctx, workspaceID, pw, profileBindings, dynamicBindings)
 	if err != nil {
 		result.Warnings = append(result.Warnings, fmt.Sprintf("%s: failed to create workflow %q: %v", path, pw.Name, err))
 		return
@@ -159,6 +165,7 @@ func (s *Service) updateSyncedWorkflow(
 	wf *taskmodels.Workflow,
 	pw models.WorkflowPortable,
 	dynamicBindings map[int]string,
+	profileBindings *syncProfileBindings,
 	result *SyncApplyResult,
 ) {
 	version, err := s.repo.WorkflowDefinitionVersion(ctx, wf.ID)
@@ -177,7 +184,7 @@ func (s *Service) updateSyncedWorkflow(
 		return
 	}
 
-	desiredSteps, warning := s.buildSyncedSteps(wf, pw, existingByName, dynamicBindings)
+	desiredSteps, warning := s.buildSyncedSteps(wf, pw, existingByName, dynamicBindings, profileBindings)
 	if warning != "" {
 		result.Warnings = append(result.Warnings, warning)
 		return
@@ -188,7 +195,9 @@ func (s *Service) updateSyncedWorkflow(
 	workflow.Description = pw.Description
 	workflow.Prompt = pw.Prompt
 	workflow.AgentProfileID = ""
-	if pw.AgentProfile != nil && s.matchProfile != nil {
+	if profileBindings != nil && profileBindings.workflow != "" {
+		workflow.AgentProfileID = profileBindings.workflow
+	} else if pw.AgentProfile != nil && s.matchProfile != nil {
 		workflow.AgentProfileID = s.matchProfile(pw.AgentProfile.AgentName, pw.AgentProfile.Model, pw.AgentProfile.Mode, wf.AgentProfileID)
 	}
 	retired := make([]string, 0, len(toDelete))
@@ -237,6 +246,7 @@ func (s *Service) buildSyncedSteps(
 	pw models.WorkflowPortable,
 	existingByName map[string]*models.WorkflowStep,
 	dynamicBindings map[int]string,
+	profileBindings *syncProfileBindings,
 ) ([]*models.WorkflowStep, string) {
 	posToID := make(map[int]string, len(pw.Steps))
 	for _, sp := range pw.Steps {
@@ -257,6 +267,9 @@ func (s *Service) buildSyncedSteps(
 			if step.PortableKey == "" {
 				step.PortableKey = existing.PortableKey
 			}
+		}
+		if profileBindings != nil {
+			profileBindings.applyStep(step, sp)
 		}
 		applyDynamicStepBinding(step, sp, dynamicBindings)
 		if err := models.ValidateWorkflowStep(step); err != nil {

@@ -322,6 +322,8 @@ export function SessionActionsMenu({
   onSetPrimary,
   onStop,
   onResume,
+  onRestart: _onRestart,
+  isRestarting: _isRestarting = false,
   onAskDelete,
   onHandoffProfile,
 }: {
@@ -334,6 +336,8 @@ export function SessionActionsMenu({
   onSetPrimary: () => void;
   onStop: () => void;
   onResume: () => void;
+  onRestart?: () => void;
+  isRestarting?: boolean;
   onAskDelete: () => void;
   onHandoffProfile: (profileId: string) => void;
 }) {

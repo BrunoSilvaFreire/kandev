@@ -1,17 +1,29 @@
 import { test, expect } from "../../fixtures/test-base";
 import {
   createContinuationFixture,
+  hasAttestedContinuationRefusal,
   waitForContinuationMessage,
+  waitForNativeContinuationPrompt,
   assertNativeContinuationTrace,
   assertNativeNoContinuationTrace,
+  assertContinuationSettingRetired,
 } from "../../helpers/provider-interruption-continuation";
 import { SessionPage } from "../../pages/session-page";
+import { watchWs } from "../../helpers/causal-waits";
 import fs from "node:fs";
 import path from "node:path";
 
 test.setTimeout(480_000);
 
-for (const scenario of ["read", "output", "read-restore-transient", "read-restore-hard"]) {
+for (const scenario of [
+  "read",
+  "write",
+  "shell",
+  "pending-v3",
+  "output",
+  "read-restore-transient",
+  "read-restore-hard",
+]) {
   test(`integration: ${scenario} continues in the same live native conversation without original prompt replay`, async ({
     backend,
     apiClient,
@@ -40,6 +52,11 @@ for (const scenario of ["read", "output", "read-restore-transient", "read-restor
         messages.some((message) => message.content?.includes("partial history preserved")),
       ).toBe(true);
       expect(messages.filter((message) => message.metadata?.retrying === true)).toHaveLength(0);
+      expect(
+        messages.filter(
+          (message) => message.author_type === "user" && message.content === "continue",
+        ),
+      ).toHaveLength(0);
       const { turns } = await apiClient.listSessionTurns(fixture.sessionId);
       const agentTurns = turns.filter((turn) => turn.metadata?.lifecycle_only !== true);
       expect(agentTurns).toHaveLength(2);
@@ -94,6 +111,7 @@ test("desktop: accepted continuation survives reload and can be cancelled", asyn
   seedData,
 }) => {
   const fixture = await createContinuationFixture(backend, apiClient, seedData, "read-hold");
+  const gateway = watchWs(testPage);
   try {
     await testPage.goto(`/t/${fixture.taskId}`);
     const session = new SessionPage(testPage);
@@ -106,32 +124,64 @@ test("desktop: accepted continuation survives reload and can be cancelled", asyn
     const notice = await waitForContinuationMessage(
       apiClient,
       fixture.sessionId,
-      (message) => message.metadata?.recovery_phase === "continuing",
+      (message) => message.metadata?.recovery_activity_confirmed === true,
     );
     await expect(session.transientRetryCard()).toHaveCount(1);
-    await expect(session.transientRetryCard()).toContainText("Continuing");
+    await expect(session.transientRetryCard()).toContainText("Agent resumed");
+    await expect(session.transientRetryCard()).not.toContainText("Continuing");
+    await expect(session.transientRetryCard()).not.toContainText("Agent connection lost");
+    await expect(session.transientRetryCard()).not.toContainText("Attempt 1 of 5");
+    await expect(session.recoveryCancelRetryButton()).toBeVisible();
+    await expect(session.activeChat().getByText("continue", { exact: true })).toHaveCount(0);
     assertNativeContinuationTrace(fixture.tracePath, "read-hold");
+    const screenshot = path.join(backend.tmpDir, "provider-interruption-continuation-desktop.png");
+    await testPage.screenshot({ path: screenshot });
+    await test.info().attach("desktop continuation running", {
+      path: screenshot,
+      contentType: "image/png",
+    });
     await testPage.reload();
     await session.waitForLoad();
     await expect(session.transientRetryCard()).toHaveCount(1);
+    await expect(session.transientRetryCard()).toContainText("Agent resumed");
     const after = await waitForContinuationMessage(
       apiClient,
       fixture.sessionId,
-      (message) => message.metadata?.recovery_phase === "continuing",
+      (message) => message.metadata?.recovery_activity_confirmed === true,
     );
     expect(after.id).toBe(notice.id);
+    await expect(session.activeChat().getByText("continue", { exact: true })).toHaveCount(0);
+    const { messages: reloadedMessages } = await apiClient.listSessionMessages(fixture.sessionId);
+    expect(
+      reloadedMessages.some((message) => message.metadata?.recovery_activity_confirmed === true),
+    ).toBe(true);
+    expect(
+      reloadedMessages.filter(
+        (message) => message.author_type === "user" && message.content === "continue",
+      ),
+    ).toHaveLength(0);
     const viewer = await testPage.context().newPage();
     try {
       await viewer.goto(`/t/${fixture.taskId}`);
       const second = new SessionPage(viewer);
       await second.waitForLoad();
       await expect(second.transientRetryCard()).toHaveCount(1);
-      await expect(second.transientRetryCard()).toContainText("Continuing");
+      await expect(second.transientRetryCard()).toContainText("Agent resumed");
+      await expect(second.transientRetryCard()).not.toContainText("Attempt 1 of 5");
+      await expect(second.activeChat().getByText("continue", { exact: true })).toHaveCount(0);
       assertNativeContinuationTrace(fixture.tracePath, "read-hold");
     } finally {
       await viewer.close();
     }
+    const cancelResponse = gateway.waitForResponse("session.recover", {
+      timeout: 35_000,
+      requestWhere: (payload) =>
+        payload.action === "cancel_retry" &&
+        payload.task_id === fixture.taskId &&
+        payload.session_id === fixture.sessionId,
+    });
     await session.recoveryCancelRetryButton().click();
+    expect((await cancelResponse).payload.cancelled).toBe(true);
     const cancelled = await waitForContinuationMessage(
       apiClient,
       fixture.sessionId,
@@ -152,6 +202,25 @@ test("desktop: accepted continuation survives reload and can be cancelled", asyn
       )
       .toBe("WAITING_FOR_INPUT");
     assertNativeContinuationTrace(fixture.tracePath, "read-hold");
+    await session.sendMessage("continue");
+    await waitForContinuationMessage(
+      apiClient,
+      fixture.sessionId,
+      (message) => message.author_type === "user" && message.content === "continue",
+    );
+    await expect(
+      session
+        .activeChat()
+        .getByTestId("user-message-bubble")
+        .getByText("continue", { exact: true }),
+    ).toBeVisible();
+    await waitForContinuationMessage(
+      apiClient,
+      fixture.sessionId,
+      (message) =>
+        message.author_type === "agent" &&
+        message.content?.includes('completed the analysis of your request: "continue"') === true,
+    );
   } catch (error) {
     console.warn(
       JSON.stringify(
@@ -169,7 +238,7 @@ test("desktop: accepted continuation survives reload and can be cancelled", asyn
   }
 });
 
-for (const scenario of ["write", "pending", "unknown"]) {
+for (const scenario of ["pending", "unknown"]) {
   test(`desktop: ${scenario} refuses replay and keeps the live runtime`, async ({
     testPage,
     backend,
@@ -186,7 +255,10 @@ for (const scenario of ["write", "pending", "unknown"]) {
         fixture.sessionId,
         (message) => message.metadata?.runtime_retained === true,
       );
-      expect(failure.metadata?.attempts_started ?? 0).toBe(0);
+      expect(hasAttestedContinuationRefusal(failure, "unsafe_work", 0)).toBe(true);
+      await expect(session.activeChat()).toContainText(
+        "Kandev cannot continue automatically because a tool is pending or its outcome is uncertain.",
+      );
       await expect(session.recoveryResumeButton()).toHaveCount(0);
       await expect(session.recoveryFreshButton()).toHaveCount(0);
       await expect(session.transientRetryCard()).toBeHidden();
@@ -218,34 +290,42 @@ for (const scenario of ["write", "pending", "unknown"]) {
   });
 }
 
-test("desktop: disabled continuation preserves manual recovery without native replay", async ({
+test("desktop: retired continuation setting cannot disable recovery", async ({
   testPage,
   backend,
   apiClient,
   seedData,
+  prCapture,
 }) => {
   const fixture = await createContinuationFixture(backend, apiClient, seedData, "read", {
-    enabled: false,
+    env: { KANDEV_FEATURES_PROVIDER_INTERRUPTION_CONTINUATION: "false" },
   });
   try {
     await testPage.goto(`/t/${fixture.taskId}`);
     const session = new SessionPage(testPage);
     await session.waitForLoad();
-    const recovery = await waitForContinuationMessage(
+    const completion = await waitForContinuationMessage(
       apiClient,
       fixture.sessionId,
-      (message) => message.metadata?.recovery_reason === "disabled",
+      (message) => message.content?.includes("Mock continuation complete:") === true,
     );
-    expect(recovery.metadata?.recovery_actions).toBe(true);
-    expect(recovery.metadata?.runtime_retained).not.toBe(true);
-    expect(recovery.metadata?.attempts_started ?? 0).toBe(0);
-    await expect(session.recoveryResumeButton()).toBeVisible();
-    await expect(session.transientRetryCard()).toBeHidden();
-    const trace = fs.readFileSync(fixture.tracePath, "utf8");
-    expect(trace.match(/"event":"session_new"/g)).toHaveLength(1);
-    expect(trace).not.toContain(
-      "Your previous turn was interrupted by a temporary connection failure.",
-    );
+    expect(completion.content).toContain("original=1 continuation=1");
+    expect(completion.content).toContain("native=");
+    assertNativeContinuationTrace(fixture.tracePath, "read");
+    const { messages } = await apiClient.listSessionMessages(fixture.sessionId);
+    expect(
+      messages.filter(
+        (message) => message.author_type === "user" && message.content === "continue",
+      ),
+    ).toHaveLength(0);
+    await expect(session.activeChat()).toContainText("Mock continuation complete:");
+    await assertContinuationSettingRetired(testPage, backend);
+    if (prCapture.capturing) {
+      await prCapture.screenshot("retired-continuation-toggle-desktop", {
+        caption: "Feature Toggles no longer exposes interruption continuation.",
+        fullPage: true,
+      });
+    }
   } finally {
     await fixture.dispose();
   }
@@ -257,11 +337,14 @@ test("desktop: Cancel while waiting prevents native restore", async ({
   apiClient,
   seedData,
 }) => {
-  const fixture = await createContinuationFixture(backend, apiClient, seedData, "read-hold");
+  const fixture = await createContinuationFixture(backend, apiClient, seedData, "read-hold", {
+    prepareOnly: true,
+  });
   try {
-    await testPage.goto(`/t/${fixture.taskId}`);
+    await testPage.goto(`/t/${fixture.taskId}?sessionId=${fixture.sessionId}`);
     const session = new SessionPage(testPage);
     await session.waitForLoad();
+    await session.sendMessageViaButton("/continuation-read-hold");
     await expect(session.transientRetryCard()).toContainText("Continuing in", { timeout: 30_000 });
     await session.recoveryCancelRetryButton().click();
     const cancelled = await waitForContinuationMessage(
@@ -383,7 +466,6 @@ for (const survives of [false, true]) {
     test.setTimeout(480_000);
     const overrides = {
       KANDEV_FEATURES_AGENT_SURVIVAL: String(survives),
-      KANDEV_FEATURES_PROVIDER_INTERRUPTION_CONTINUATION: "true",
     };
     const fixture = await createContinuationFixture(backend, apiClient, seedData, "read-hold", {
       env: overrides,
@@ -395,6 +477,7 @@ for (const survives of [false, true]) {
         fixture.sessionId,
         (message) => message.metadata?.recovery_phase === "continuing",
       );
+      await waitForNativeContinuationPrompt(fixture.tracePath);
       assertNativeContinuationTrace(fixture.tracePath, "read-hold");
       await backend.restart(overrides);
       await testPage.goto(`/t/${fixture.taskId}`);
@@ -415,9 +498,21 @@ for (const survives of [false, true]) {
           (message) => message.metadata?.recovery_disposition === "restart_interrupted",
         );
         expect(recovery.metadata?.attempts_started).toBe(1);
-        await expect(session.recoveryResumeButton()).toBeVisible();
+        await expect
+          .poll(
+            async () => {
+              const restored = (await apiClient.getTaskSession(fixture.sessionId)).session;
+              const delivery = restored.metadata?.agent_delivery_recovery as
+                | { phase?: string }
+                | undefined;
+              return { state: restored.state, phase: delivery?.phase };
+            },
+            { timeout: 90_000 },
+          )
+          .toEqual({ state: "WAITING_FOR_INPUT", phase: "restored" });
+        await session.composerReady();
       }
-      assertNativeContinuationTrace(fixture.tracePath, "read-hold");
+      assertNativeContinuationTrace(fixture.tracePath, "read-hold", survives ? 0 : 1);
       await expect(session.activeChat()).toContainText("partial history preserved");
     } finally {
       await fixture.dispose();

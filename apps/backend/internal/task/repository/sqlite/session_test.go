@@ -101,6 +101,46 @@ func TestTaskSessionWorkspacePathUsesCurrentEnvironmentRoot(t *testing.T) {
 	}
 }
 
+func TestHasTaskSessionsByAgentProfileIncludesCompletedSessions(t *testing.T) {
+	repo := newRepoForSessionTests(t)
+	ctx := context.Background()
+	if err := repo.CreateTask(ctx, &models.Task{ID: "task-opencode-evidence", Title: "OpenCode evidence"}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if err := repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID:             "session-opencode-evidence",
+		TaskID:         "task-opencode-evidence",
+		AgentProfileID: "profile-opencode-evidence",
+		State:          models.TaskSessionStateCompleted,
+	}); err != nil {
+		t.Fatalf("CreateTaskSession: %v", err)
+	}
+	if err := repo.CreateTask(ctx, &models.Task{ID: "task-opencode-execution-evidence", Title: "OpenCode execution profile evidence"}); err != nil {
+		t.Fatalf("CreateTask for execution profile evidence: %v", err)
+	}
+	if err := repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID:                 "session-opencode-execution-evidence",
+		TaskID:             "task-opencode-execution-evidence",
+		ExecutionProfileID: "profile-opencode-execution-evidence",
+		State:              models.TaskSessionStateCompleted,
+	}); err != nil {
+		t.Fatalf("CreateTaskSession for execution profile evidence: %v", err)
+	}
+
+	got, err := repo.HasTaskSessionsByAgentProfile(ctx, "profile-opencode-evidence")
+	if err != nil || !got {
+		t.Fatalf("HasTaskSessionsByAgentProfile = %v, %v; want true, nil", got, err)
+	}
+	got, err = repo.HasTaskSessionsByAgentProfile(ctx, "profile-unused")
+	if err != nil || got {
+		t.Fatalf("HasTaskSessionsByAgentProfile for unused profile = %v, %v; want false, nil", got, err)
+	}
+	got, err = repo.HasTaskSessionsByAgentProfile(ctx, "profile-opencode-execution-evidence")
+	if err != nil || !got {
+		t.Fatalf("HasTaskSessionsByAgentProfile for execution profile = %v, %v; want true, nil", got, err)
+	}
+}
+
 // ListLiveWorkspaceSessions backs the orphan-reap ownership check's other-task
 // path resolution. It must report the same effective (environment-overridden)
 // workspace_path as GetTaskSession/ListTaskSessions above, never the stale
@@ -3328,5 +3368,29 @@ func TestHasActiveTaskSessionsByEnvironmentKeysOffEnvironmentIDNotTaskEnvironmen
 	}
 	if !hasActive {
 		t.Error("HasActiveTaskSessionsByEnvironment = false for a value present in environment_id, want true")
+	}
+}
+
+func TestListFixedProfileWaitSessions(t *testing.T) {
+	fixture := seedSessionBatchFixture(t)
+	ctx := context.Background()
+	if err := fixture.repo.SetSessionMetadataKey(ctx, "session-b1-primary", "fixed_profile_resource_wait", map[string]interface{}{"incarnation_id": "one"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.repo.SetSessionMetadataKey(ctx, "session-b1-secondary", "fixed_profile_automation_wait", map[string]interface{}{"incarnation_id": "two"}); err != nil {
+		t.Fatal(err)
+	}
+	reader, ok := any(fixture.repo).(interface {
+		ListFixedProfileWaitSessions(context.Context) ([]*models.TaskSession, error)
+	})
+	if !ok {
+		t.Fatal("repository cannot select circuit wait sessions")
+	}
+	got, err := reader.ListFixedProfileWaitSessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "session-b1-primary" {
+		t.Fatalf("wait sessions = %+v", got)
 	}
 }

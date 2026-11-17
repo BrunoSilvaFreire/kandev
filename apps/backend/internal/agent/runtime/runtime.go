@@ -33,18 +33,41 @@ type OwnerAdmission = lifecycle.OwnerAdmission
 type LaunchRequest = lifecycle.LaunchRequest
 type RouteOverride = lifecycle.RouteOverride
 type AgentStreamEventPayload = lifecycle.AgentStreamEventPayload
+
+// CapturedResourceCircuitKey reads the immutable resource of an execution;
+// it never reconstructs identity from current profile settings.
+func CapturedResourceCircuitKey(metadata map[string]interface{}, executionID, profileID string) string {
+	return lifecycle.CapturedResourceCircuitKey(metadata, executionID, profileID)
+}
+
 type AgentExecution = lifecycle.AgentExecution
 type CachedModeState = lifecycle.CachedModeState
 type IdleSuspensionIdentity = lifecycle.IdleSuspensionIdentity
+type DeliveryRecordEvidenceRequest = lifecycle.DeliveryRecordEvidenceRequest
+type DeliveryRecordEvidence = lifecycle.DeliveryRecordEvidence
+type DeliveryRecordSubmissionRequest = lifecycle.DeliveryRecordSubmissionRequest
+type DeliveryRecordSubmission = lifecycle.DeliveryRecordSubmission
 type RetainedPromptFailureError = lifecycle.RetainedPromptFailureError
+type RequestNotSentError = client.RequestNotSentError
+type RemoteRecoverySnapshot = lifecycle.RemoteRecoverySnapshot
 type WorkspaceRecoveryProjectionError = lifecycle.WorkspaceRecoveryProjectionError
 type BackgroundWorkloadProbeResult = client.ProbeResult
+type TurnChangeCheckout = lifecycle.TurnChangeCheckout
+type TurnChangeAdmission = lifecycle.TurnChangeAdmission
+type TurnChangeTerminal = lifecycle.TurnChangeTerminal
+type TurnChangeCheckpointClient = lifecycle.TurnChangeCheckpointClient
+type TurnChangeCaptureHandler = lifecycle.TurnChangeCaptureHandler
+type TurnChangeSummaryProcessor = lifecycle.TurnChangeSummaryProcessor
+type RuntimeStorageObservation = lifecycle.RuntimeStorageObservation
 
 const (
 	BackgroundWorkloadProbeResultLive    = client.ProbeResultLive
 	BackgroundWorkloadProbeResultSettled = client.ProbeResultSettled
 	BackgroundWorkloadProbeResultUnknown = client.ProbeResultUnknown
 )
+
+// MetadataKeyTaskEnvironmentID identifies the environment bound to an executor runtime.
+const MetadataKeyTaskEnvironmentID = lifecycle.MetadataKeyTaskEnvironmentID
 
 type CursorMCPAuthenticationSpec = lifecycle.CursorMCPAuthenticationSpec
 type CursorMCPRetryResult = lifecycle.CursorMCPRetryResult
@@ -55,6 +78,11 @@ var (
 	ErrCursorMCPAuthenticationUnsupported = lifecycle.ErrCursorMCPAuthenticationUnsupported
 	ErrCursorMCPRecoverySessionBusy       = lifecycle.ErrCursorMCPRecoverySessionBusy
 	ErrCursorMCPRecoveryUnavailable       = lifecycle.ErrCursorMCPRecoveryUnavailable
+	ErrDeliveryRecordEvidenceTruncated    = lifecycle.ErrDeliveryRecordEvidenceTruncated
+	ErrDeliveryRecordEvidenceAmbiguous    = lifecycle.ErrDeliveryRecordEvidenceAmbiguous
+	ErrDeliveryRecordEvidenceStale        = lifecycle.ErrDeliveryRecordEvidenceStale
+	ErrDeliveryRecordEvidenceConflict     = lifecycle.ErrDeliveryRecordEvidenceConflict
+	ErrDeliveryRecordEvidenceUnsupported  = lifecycle.ErrDeliveryRecordEvidenceUnsupported
 )
 
 // SessionExecutionControl is the runtime seam for looking up an execution by
@@ -91,6 +119,14 @@ type Runtime interface {
 	// Resume sends a follow-up prompt to an existing execution.
 	Resume(ctx context.Context, executionID string, prompt string) error
 
+	// InspectDeliveryRecordEvidence returns bounded retained delivery metadata
+	// for one SQL-owned session generation without prompting or mutating it.
+	InspectDeliveryRecordEvidence(ctx context.Context, request DeliveryRecordEvidenceRequest) (*DeliveryRecordEvidence, error)
+
+	// ReadDeliveryRecordSubmission fetches one uniquely selected immutable
+	// payload through the backend-only runtime boundary.
+	ReadDeliveryRecordSubmission(ctx context.Context, request DeliveryRecordSubmissionRequest) (*DeliveryRecordSubmission, error)
+
 	// Stop terminates an execution and records the supplied reason.
 	Stop(ctx context.Context, executionID string, reason string) error
 
@@ -111,6 +147,14 @@ type Runtime interface {
 
 	// ExecuteBackgroundWorkAction executes an action on a background workload in the running execution.
 	ExecuteBackgroundWorkAction(ctx context.Context, executionID string, req streams.BackgroundWorkActionRequest) (streams.BackgroundWorkActionResponse, error)
+
+	// ResolveRunPermission selects one offered option on a pending permission
+	// request of a run-owned execution.
+	ResolveRunPermission(ctx context.Context, executionID, requestID, pendingID, optionID string) error
+
+	// CancelRunPermission cancels a pending permission request of a run-owned
+	// execution.
+	CancelRunPermission(ctx context.Context, executionID, requestID, pendingID string) error
 }
 
 // LaunchSpec carries everything the runtime needs to start an agent.
@@ -229,4 +273,16 @@ var _ Backend = (*lifecycle.Manager)(nil)
 // Implemented by the shared lifecycle backend; uncertain liveness is an error.
 type RunOwnerRecovery interface {
 	StopRunOwnerForRecovery(context.Context, ExecutionOwner) error
+}
+
+// TurnChangeCaptureHandlerBinder installs the task-owned turn-change adapter
+// without exposing lifecycle implementation types to higher-level packages.
+type TurnChangeCaptureHandlerBinder interface {
+	SetTurnChangeCaptureHandler(TurnChangeCaptureHandler)
+}
+
+// InstallTurnChangeCaptureHandler binds turn-change capture through the public
+// runtime seam.
+func InstallTurnChangeCaptureHandler(binder TurnChangeCaptureHandlerBinder, handler TurnChangeCaptureHandler) {
+	binder.SetTurnChangeCaptureHandler(handler)
 }

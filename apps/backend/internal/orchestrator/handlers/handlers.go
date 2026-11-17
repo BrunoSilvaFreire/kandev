@@ -3,6 +3,7 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/kandev/kandev/internal/orchestrator"
 	"github.com/kandev/kandev/internal/orchestrator/dto"
 	"github.com/kandev/kandev/internal/orchestrator/executor"
+	taskdto "github.com/kandev/kandev/internal/task/dto"
 	"github.com/kandev/kandev/internal/task/models"
 	taskrepo "github.com/kandev/kandev/internal/task/repository/sqlite"
 	"github.com/kandev/kandev/internal/worktree"
@@ -44,6 +46,8 @@ func (h *Handlers) RegisterHandlers(d *ws.Dispatcher) {
 	d.RegisterFunc(ws.ActionSessionFork, h.wsForkConversation)
 	d.RegisterFunc(ws.ActionSessionEnsure, h.wsEnsureSession)
 	d.RegisterFunc(ws.ActionSessionRecover, h.wsRecoverSession)
+	d.RegisterFunc(ws.ActionSessionRecoverBatch, h.wsRejectRetiredRecoveryBatch)
+	d.RegisterFunc(ws.ActionSessionWorkspaceRecoveryGet, h.wsGetWorkspaceRecoveryStatus)
 	d.RegisterFunc(ws.ActionTaskLaunchRecover, h.wsRecoverTaskLaunch)
 	d.RegisterFunc(ws.ActionSessionResetContext, h.wsResetContext)
 	d.RegisterFunc(ws.ActionSessionStop, h.wsStopSession)
@@ -95,6 +99,9 @@ func (h *Handlers) wsRouteAction(ctx context.Context, msg *ws.Message) (*ws.Mess
 		if errors.Is(err, orchestrator.ErrRouteActionActiveTurn) {
 			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeConflict, err.Error(), nil)
 		}
+		if errors.Is(err, orchestrator.ErrRouteActionRequiresDynamicProfile) {
+			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, err.Error(), nil)
+		}
 		h.logger.Warn("route action failed", zap.String("session_id", req.SessionID), zap.Error(err))
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "route action failed", nil)
 	}
@@ -143,6 +150,12 @@ func (h *Handlers) wsLaunchSession(ctx context.Context, msg *ws.Message) (*ws.Me
 
 	resp, err := h.service.LaunchSession(ctx, &req)
 	if err != nil {
+		if response, responseErr := materializedRouteProfileChangeResponse(msg, err); response != nil || responseErr != nil {
+			return response, responseErr
+		}
+		if response, responseErr := workspaceReuseUnsupportedConflictResponse(msg, err); response != nil || responseErr != nil {
+			return response, responseErr
+		}
 		if recoveryResponse, responseErr := managedCloneRelocationConflictResponse(msg, err); recoveryResponse != nil || responseErr != nil {
 			return recoveryResponse, responseErr
 		}
@@ -154,6 +167,12 @@ func (h *Handlers) wsLaunchSession(ctx context.Context, msg *ws.Message) (*ws.Me
 		}
 		if archivedResponse, responseErr := taskArchivedConflictResponse(msg, err); archivedResponse != nil || responseErr != nil {
 			return archivedResponse, responseErr
+		}
+		if recoveryResponse, responseErr := runtimeCleanupFailureResponse(msg, err, req.SessionID); recoveryResponse != nil || responseErr != nil {
+			return recoveryResponse, responseErr
+		}
+		if recoveryResponse, responseErr := restoreRequiredRecoveryResponse(msg, err, req.SessionID); recoveryResponse != nil || responseErr != nil {
+			return recoveryResponse, responseErr
 		}
 		intent := orchestrator.ResolveIntent(&req)
 		// A launch failing because the root context was cancelled or the
@@ -235,6 +254,9 @@ func (h *Handlers) wsEnsureSession(ctx context.Context, msg *ws.Message) (*ws.Me
 		AutoStart: req.AutoStart, ActivationSource: req.ActivationSource,
 	})
 	if err != nil {
+		if response, responseErr := workspaceReuseUnsupportedConflictResponse(msg, err); response != nil || responseErr != nil {
+			return response, responseErr
+		}
 		h.logger.Error("failed to ensure session",
 			zap.String("task_id", req.TaskID),
 			zap.Error(err))
@@ -305,12 +327,37 @@ func (h *Handlers) wsSetPlanMode(ctx context.Context, msg *ws.Message) (*ws.Mess
 }
 
 type wsRecoverSessionRequest struct {
-	TaskID         string                        `json:"task_id"`
-	SessionID      string                        `json:"session_id"`
-	Action         string                        `json:"action"`
-	IdempotencyKey string                        `json:"idempotency_key,omitempty"`
-	ErrorStamp     string                        `json:"error_stamp,omitempty"`
-	SettingsPolicy executor.ResumeSettingsPolicy `json:"settings_policy,omitempty"`
+	InterruptedResume json.RawMessage               `json:"interrupted_resume,omitempty"`
+	TaskID            string                        `json:"task_id"`
+	SessionID         string                        `json:"session_id"`
+	Action            string                        `json:"action"`
+	IdempotencyKey    string                        `json:"idempotency_key,omitempty"`
+	ErrorStamp        string                        `json:"error_stamp,omitempty"`
+	SettingsPolicy    executor.ResumeSettingsPolicy `json:"settings_policy,omitempty"`
+}
+
+type wsGetWorkspaceRecoveryStatusRequest struct {
+	TaskID    string `json:"task_id"`
+	SessionID string `json:"session_id"`
+}
+
+func (h *Handlers) wsGetWorkspaceRecoveryStatus(ctx context.Context, msg *ws.Message) (*ws.Message, error) {
+	var req wsGetWorkspaceRecoveryStatusRequest
+	if err := msg.ParsePayload(&req); err != nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeBadRequest, "Invalid payload: "+err.Error(), nil)
+	}
+	if req.TaskID == "" || req.SessionID == "" {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id and session_id are required", nil)
+	}
+	operation, runnerLive, err := h.service.GetWorkspaceRecoveryStatus(ctx, req.TaskID, req.SessionID)
+	if err != nil {
+		h.logger.Warn("failed to read workspace recovery status",
+			zap.String("task_id", req.TaskID), zap.String("session_id", req.SessionID), zap.Error(err))
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "Failed to read workspace recovery status", nil)
+	}
+	return ws.NewResponse(msg.ID, msg.Action, map[string]any{
+		"workspace_recovery": taskdto.WorkspaceRecoveryFromOperation(operation, runnerLive),
+	})
 }
 
 func managedCloneRelocationConflictResponse(msg *ws.Message, err error) (*ws.Message, error) {
@@ -322,6 +369,9 @@ func managedCloneRelocationConflictResponse(msg *ws.Message, err error) (*ws.Mes
 }
 
 func recoveryInspectionConflictResponse(msg *ws.Message, err error) (*ws.Message, error) {
+	if !worktree.IsRecoveryInspectionContentionOnly(err) {
+		return nil, nil
+	}
 	var contention *worktree.RecoveryInspectionContentionError
 	if !errors.As(err, &contention) {
 		return nil, nil
@@ -356,6 +406,51 @@ func sessionRecoveryGuardConflictResponse(msg *ws.Message, err error) (*ws.Messa
 	return ws.NewError(msg.ID, msg.Action, code, err.Error(), guardErr.Details())
 }
 
+// restoreRequiredRecoveryResponse exposes the bounded continuity policy
+// needed by the shared recovery UI. Provider errors, journal contents and
+// internal recovery blocks remain server-side.
+func restoreRequiredRecoveryResponse(msg *ws.Message, err error, sessionID string) (*ws.Message, error) {
+	var reasoner interface{ RecoveryReason() string }
+	if !errors.As(err, &reasoner) {
+		return nil, nil
+	}
+	reason := reasoner.RecoveryReason()
+	switch reason {
+	case "native_state_missing", "native_resume_unsupported", "workspace_incompatible", "unresolved_durable_work", "unknown_prompt_outcome":
+	default:
+		return nil, nil
+	}
+	details := map[string]interface{}{
+		"kind":            "session_restore_required",
+		"recovery_action": "continue_from_history",
+		"reason":          reason,
+		"session_id":      sessionID,
+	}
+	if generationer, ok := reasoner.(interface{ RecoveryGeneration() int64 }); ok {
+		if generation := generationer.RecoveryGeneration(); generation > 0 {
+			details["generation"] = generation
+		}
+	}
+	if identity, ok := reasoner.(interface {
+		RecoveryBlockID() string
+		RecoveryIncarnationID() string
+	}); ok {
+		if blockID := identity.RecoveryBlockID(); blockID != "" {
+			details["block_id"] = blockID
+		}
+		if incarnationID := identity.RecoveryIncarnationID(); incarnationID != "" {
+			details["incarnation_id"] = incarnationID
+		}
+	}
+	return ws.NewError(
+		msg.ID,
+		msg.Action,
+		ws.ErrorCodeConflict,
+		"Session continuity requires explicit history continuation.",
+		details,
+	)
+}
+
 func taskArchivedConflictResponse(msg *ws.Message, err error) (*ws.Message, error) {
 	if !errors.Is(err, executor.ErrTaskArchived) {
 		return nil, nil
@@ -367,6 +462,24 @@ func taskArchivedConflictResponse(msg *ws.Message, err error) (*ws.Message, erro
 		"Task is archived. Unarchive it before recovering this session.",
 		map[string]interface{}{"kind": "task_archived"},
 	)
+}
+
+// sessionRecoveryFailureResponse exposes only safe causes already correlated to
+// the failed recovery attempt. A generic readiness wrapper keeps its message.
+func sessionRecoveryFailureResponse(msg *ws.Message, err error, sessionID string) (*ws.Message, error) {
+	causes, ok := orchestrator.RecoveryFailureCauses(err)
+	if !ok {
+		return nil, nil
+	}
+	details := map[string]interface{}{
+		"kind":       "session_recovery_failed",
+		"session_id": sessionID,
+		"causes":     causes,
+	}
+	if identity, found := orchestrator.RecoveryFailureIdentity(err); found && identity.ErrorStamp != "" {
+		details["error_stamp"] = identity.ErrorStamp
+	}
+	return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "Failed to recover session: "+err.Error(), details)
 }
 
 // wsRecoverSession recovers a session by id (resume or fresh start).
@@ -396,7 +509,22 @@ func (h *Handlers) wsRecoverSession(ctx context.Context, msg *ws.Message) (*ws.M
 		return ws.NewResponse(msg.ID, msg.Action, map[string]interface{}{"cancelled": cancelled})
 	}
 
-	if req.Action != "resume" && req.Action != "resume_new_branch" && req.Action != "fresh_start" && req.Action != "runtime_retry" && req.Action != "relocate_and_resume" && req.Action != "repair_workspace_inventory" {
+	if req.Action == "resume_interrupted" || len(req.InterruptedResume) > 0 {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "interrupted session recovery is no longer supported", nil)
+	}
+	if req.Action == "retry_connection" {
+		resp, err := h.service.RetrySessionDelivery(ctx, req.TaskID, req.SessionID)
+		if err != nil {
+			h.logger.Error("failed to reconnect session delivery",
+				zap.String("task_id", req.TaskID),
+				zap.String("session_id", req.SessionID),
+				zap.Error(err))
+			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "Failed to reconnect session delivery: "+err.Error(), nil)
+		}
+		return ws.NewResponse(msg.ID, msg.Action, resp)
+	}
+
+	if req.Action != "resume" && req.Action != "resume_new_branch" && req.Action != "fresh_start" && req.Action != "runtime_retry" && req.Action != "relocate_and_resume" && req.Action != "repair_workspace_inventory" && req.Action != "continue_from_history" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "unsupported session recovery action", nil)
 	}
 	if req.Action == "relocate_and_resume" && req.ErrorStamp == "" {
@@ -426,6 +554,20 @@ func (h *Handlers) wsRecoverSession(ctx context.Context, msg *ws.Message) (*ws.M
 		}
 		if guardResponse, responseErr := sessionRecoveryGuardConflictResponse(msg, err); guardResponse != nil || responseErr != nil {
 			return guardResponse, responseErr
+		}
+		if recoveryResponse, responseErr := runtimeCleanupFailureResponse(msg, err, req.SessionID); recoveryResponse != nil || responseErr != nil {
+			return recoveryResponse, responseErr
+		}
+		if recoveryResponse, responseErr := restoreRequiredRecoveryResponse(msg, err, req.SessionID); recoveryResponse != nil || responseErr != nil {
+			return recoveryResponse, responseErr
+		}
+		if recoveryResponse, responseErr := sessionRecoveryFailureResponse(msg, err, req.SessionID); recoveryResponse != nil || responseErr != nil {
+			h.logger.Error("failed to recover session",
+				zap.String("task_id", req.TaskID),
+				zap.String("session_id", req.SessionID),
+				zap.String("action", req.Action),
+				zap.Error(err))
+			return recoveryResponse, responseErr
 		}
 		h.logger.Error("failed to recover session",
 			zap.String("task_id", req.TaskID),

@@ -6,8 +6,10 @@ import path from "node:path";
 import { dwell } from "../helpers/causal-waits";
 import { waitForHealth } from "./backend";
 import { prepareCompactRuntimeFixture } from "./compact-runtime";
+import { runFixtureCommand } from "./fixture-command";
 import {
   assertRuntimeImageTagAvailable,
+  cleanupFailedKubernetesSetup,
   FixtureResourceOwnership,
   redactKubernetesDiagnosticText,
   renderWorkloadRBACRules,
@@ -781,7 +783,7 @@ export async function provisionKubernetesCluster(
     fs.writeFileSync(kindConfigPath, kindClusterConfig(), { mode: 0o600 });
     writeClusterOwnershipMarker(marker, name);
     ownership.acquire("cluster", () =>
-      execFileSync(
+      runFixtureCommand(
         tools.kind,
         [
           "create",
@@ -797,12 +799,11 @@ export async function provisionKubernetesCluster(
           "--wait",
           "180s",
         ],
-        { timeout: 300_000, stdio: process.env.E2E_DEBUG ? "inherit" : "ignore" },
+        { timeout: 300_000 },
       ),
     );
-    execFileSync(tools.kind, ["load", "docker-image", image, "--name", name], {
+    runFixtureCommand(tools.kind, ["load", "docker-image", image, "--name", name], {
       timeout: KIND_IMAGE_LOAD_TIMEOUT_MS,
-      stdio: process.env.E2E_DEBUG ? "inherit" : "ignore",
     });
     kubectl(["apply", "-f", "-"], { input: workloadRBAC() });
     serviceAccountKubeconfig(tools.kubectl, adminKubeconfig, HOST_SERVICE_ACCOUNT, hostKubeconfig);
@@ -814,12 +815,7 @@ export async function provisionKubernetesCluster(
       restrictedKubeconfig,
     );
   } catch (error) {
-    try {
-      deleteCluster();
-    } finally {
-      removeRuntimeImage();
-    }
-    throw error;
+    cleanupFailedKubernetesSetup(error, [deleteCluster, removeRuntimeImage]);
   }
 
   const cleanupWorkloads = async () => {
@@ -832,6 +828,7 @@ export async function provisionKubernetesCluster(
         "--all",
         "--ignore-not-found",
         "--wait=true",
+        "--grace-period=1",
         "--timeout=90s",
       ],
       { quiet: true },

@@ -46,6 +46,14 @@ type SimulatedAgentManagerClient struct {
 	stopCh              chan struct{}
 }
 
+func (*SimulatedAgentManagerClient) RequiresCloneURL(string) bool          { return false }
+func (*SimulatedAgentManagerClient) ShouldApplyPreferredShell(string) bool { return false }
+func (*SimulatedAgentManagerClient) ValidateExecutorRuntime(string) error  { return nil }
+
+func (*SimulatedAgentManagerClient) ValidateExecutionRuntime(context.Context, string, string, string) error {
+	return nil
+}
+
 // simulatedInstance tracks a simulated agent instance
 type simulatedInstance struct {
 	id             string
@@ -352,11 +360,11 @@ func (s *SimulatedAgentManagerClient) PromptAgentWithAdmissionCallback(
 	agentExecutionID, prompt string,
 	attachments []v1.MessageAttachment,
 	dispatchOnly bool,
-	beforeAdmission func() error,
+	beforeAdmission func(context.Context, string, []v1.MessageAttachment) error,
 	onDispatched func(),
 ) (*executor.PromptResult, error) {
 	if beforeAdmission != nil {
-		if err := beforeAdmission(); err != nil {
+		if err := beforeAdmission(ctx, prompt, attachments); err != nil {
 			return nil, err
 		}
 	}

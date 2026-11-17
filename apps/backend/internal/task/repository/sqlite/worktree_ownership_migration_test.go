@@ -106,9 +106,7 @@ func rewindToLegacySchema(t *testing.T, db *sqlx.DB) {
 	if _, err := db.Exec(`DROP TABLE workspace_inventory_recovery_receipts`); err != nil {
 		t.Fatalf("drop final workspace inventory receipts: %v", err)
 	}
-	if _, err := db.Exec(`DROP TABLE task_environment_recovery_claims`); err != nil {
-		t.Fatalf("drop recovery claims: %v", err)
-	}
+	dropTaskRecoveryTablesForLegacyCutover(t, db)
 	if _, err := db.Exec(`DROP TABLE task_environment_repos`); err != nil {
 		t.Fatalf("drop final env repos: %v", err)
 	}
@@ -118,6 +116,20 @@ func rewindToLegacySchema(t *testing.T, db *sqlx.DB) {
 	for _, ddl := range []string{legacyEnvDDL, legacySessionWorktreeDDL} {
 		if _, err := db.Exec(ddl); err != nil {
 			t.Fatalf("seed legacy schema: %v", err)
+		}
+	}
+}
+
+func dropTaskRecoveryTablesForLegacyCutover(t *testing.T, db *sqlx.DB) {
+	t.Helper()
+	for _, table := range []string{
+		"task_environment_checkout_adoptions",
+		"task_environment_recovery_claims",
+		"task_environment_recovery_artifacts",
+		"task_environment_recovery_operations",
+	} {
+		if _, err := db.Exec(`DROP TABLE ` + table); err != nil {
+			t.Fatalf("drop final %s: %v", table, err)
 		}
 	}
 }
@@ -265,6 +277,7 @@ func TestCutover_HybridNormalizedEnvironmentWithLegacySessionWorktrees(t *testin
 
 func seedHybridCutoverState(t *testing.T, db *sqlx.DB, suffix string) legacySeed {
 	t.Helper()
+	dropTaskRecoveryTablesForLegacyCutover(t, db)
 	now := time.Now().UTC().Truncate(time.Second)
 	seed := legacySeed{
 		envID: "env-hybrid-" + suffix, taskID: "task-hybrid-" + suffix,
@@ -400,10 +413,17 @@ func indexExists(t *testing.T, db *sqlx.DB, index string) bool {
 func TestCutover_NormalizesLegacyFlatEnvironment(t *testing.T) {
 	db := openLegacyDB(t)
 	now := time.Now().UTC().Truncate(time.Second)
+	retiredAt := now.Add(-time.Hour)
 	seed := legacySeed{envID: "env-1", taskID: "task-1", repoID: "repo-1", sessionID: "sess-1"}
 	seedLegacyTask(t, db, seed, now)
 	seedLegacySessionWorktree(t, db, "sess-1", "wt-1", "repo-1", "", "/tasks/t-1/kandev", "feature/x", "active", now)
 	seedLegacyFlatEnv(t, db, seed, "wt-1", "/tasks/t-1/kandev", "feature/x", now)
+	if _, err := db.Exec(`ALTER TABLE task_environments ADD COLUMN retired_at TIMESTAMP`); err != nil {
+		t.Fatalf("add task environment retirement timestamp: %v", err)
+	}
+	if _, err := db.Exec(db.Rebind(`UPDATE task_environments SET retired_at = ? WHERE id = ?`), retiredAt, seed.envID); err != nil {
+		t.Fatalf("seed task environment retirement timestamp: %v", err)
+	}
 
 	repo, err := NewWithDB(db, db, nil)
 	if err != nil {
@@ -420,6 +440,9 @@ func TestCutover_NormalizesLegacyFlatEnvironment(t *testing.T) {
 	}
 	if len(env.Repos) != 1 {
 		t.Fatalf("env repos = %d, want 1", len(env.Repos))
+	}
+	if env.RetiredAt == nil || !env.RetiredAt.Equal(retiredAt) {
+		t.Fatalf("retired_at = %v, want %v", env.RetiredAt, retiredAt)
 	}
 	row := env.Repos[0]
 	if row.RepositoryID != "repo-1" || row.WorktreeID != "wt-1" ||

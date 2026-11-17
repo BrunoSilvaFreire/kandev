@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"fmt"
+	"github.com/kandev/kandev/internal/task/agentprofile"
 	"sync"
 
 	"github.com/kandev/kandev/internal/task/models"
@@ -426,12 +427,12 @@ func (s *Service) tryEnsureExecutionWithBinding(
 	return err
 }
 
-// resolveTaskAgentProfile applies the 5-step resolution chain on the backend:
-// 1) workflow step override, 2) task.metadata.agent_profile_id,
-// 3) workflow default, 4) Office task assignee, 5) workspace default. Returns the resolved profile id
-// (or "" when none resolve) along with the workflow step it loaded (or nil).
-// Returning the step lets callers reuse it (e.g. to gate auto-start) without a
-// second DB lookup.
+// resolveTaskAgentProfile resolves the task's agent profile in the order owned
+// by agentprofile.Resolve: workflow step override, workflow default,
+// task.metadata.agent_profile_id, Office task assignee, workspace default.
+// Returns the resolved profile id (or "" when none resolve) along with the
+// workflow step it loaded (or nil). Returning the step lets callers reuse it
+// (e.g. to gate auto-start) without a second DB lookup.
 func (s *Service) resolveTaskAgentProfile(ctx context.Context, task *models.Task) (string, *wfmodels.WorkflowStep) {
 	profileID, step, err := s.resolveTaskAgentProfileError(ctx, task)
 	if err != nil {
@@ -445,6 +446,10 @@ func (s *Service) resolveTaskAgentProfile(ctx context.Context, task *models.Task
 // through to legacy metadata/defaults.
 func (s *Service) resolveTaskAgentProfileError(ctx context.Context, task *models.Task) (string, *wfmodels.WorkflowStep, error) {
 	step := s.lookupWorkflowStep(ctx, task.WorkflowStepID)
+	in := agentprofile.Input{Assignee: task.AssigneeAgentProfileID}
+	if v, ok := task.Metadata["agent_profile_id"].(string); ok {
+		in.TaskMetadata = v
+	}
 	if step != nil {
 		id, err := s.resolveStepAgentProfileForTaskError(ctx, task, step)
 		if err != nil {
@@ -453,18 +458,28 @@ func (s *Service) resolveTaskAgentProfileError(ctx context.Context, task *models
 		if id != "" {
 			return id, step, nil
 		}
+		in.HasStep = true
+		in.StepSessionTarget = step.SessionTarget != nil
+		if !in.StepSessionTarget {
+			var replaced bool
+			in.StepReplacement, replaced, in.StepProfile = s.stepProfileInputs(task, step)
+			if replaced && in.StepReplacement == "" {
+				in.StepSessionTarget = true
+			}
+			if !in.StepSessionTarget && in.StepReplacement == "" && in.StepProfile == "" {
+				in.WorkflowDefault = s.workflowDefaultProfile(ctx, step)
+			}
+		}
 	}
-	if v, ok := task.Metadata["agent_profile_id"].(string); ok && v != "" {
-		return v, step, nil
-	}
-	if task.AssigneeAgentProfileID != "" {
-		return task.AssigneeAgentProfileID, step, nil
+	if id, src := agentprofile.Resolve(in); src != agentprofile.SourceNone {
+		return id, step, nil
 	}
 	ws, err := s.repo.GetWorkspace(ctx, task.WorkspaceID)
-	if err == nil && ws != nil && ws.DefaultAgentProfileID != nil && *ws.DefaultAgentProfileID != "" {
-		return *ws.DefaultAgentProfileID, step, nil
+	if err == nil && ws != nil && ws.DefaultAgentProfileID != nil {
+		in.WorkspaceDefault = *ws.DefaultAgentProfileID
 	}
-	return "", step, nil
+	id, _ := agentprofile.Resolve(in)
+	return id, step, nil
 }
 
 // lookupWorkflowStep loads a workflow step by id, returning nil when the id
@@ -488,4 +503,40 @@ func stepAllowsAutoStart(step *wfmodels.WorkflowStep) bool {
 		return true
 	}
 	return step.HasOnEnterAction(wfmodels.OnEnterAutoStartAgent)
+}
+
+// OfficeLaunchProfilePreviewFunc returns the execution profile Office routing
+// would launch the agent with in the workspace, or "" when routing selects no
+// candidate. It must not record route attempts or change provider health.
+type OfficeLaunchProfilePreviewFunc func(ctx context.Context, workspaceID, agentID string) (string, error)
+
+// SetOfficeLaunchProfilePreview wires the Office routing preview used when a
+// UI-prepared Office session binds its execution profile.
+func (s *Service) SetOfficeLaunchProfilePreview(fn OfficeLaunchProfilePreviewFunc) {
+	s.officeLaunchProfilePreview = fn
+}
+
+// officeLaunchProfileForPrepare binds an assigned Office task's new session to
+// the execution profile Office routing would launch its agent with, so a later
+// run reuses the prepared runtime. Without a routed candidate the agent ID is
+// kept, matching the scheduler's non-routed launch.
+func (s *Service) officeLaunchProfileForPrepare(
+	ctx context.Context, task *models.Task, agentProfileID string,
+) (string, bool) {
+	if s.officeLaunchProfilePreview == nil || !task.IsOfficeOwnedAndAssigned() ||
+		agentProfileID != task.AssigneeAgentProfileID || codexForkSourceSessionFromContext(ctx) != "" {
+		return agentProfileID, false
+	}
+	routed, err := s.officeLaunchProfilePreview(ctx, task.WorkspaceID, agentProfileID)
+	if err != nil {
+		s.logger.Warn("office launch profile preview failed; preparing with the agent profile",
+			zap.String("task_id", task.ID),
+			zap.String("agent_profile_id", agentProfileID),
+			zap.Error(err))
+		return agentProfileID, false
+	}
+	if routed == "" {
+		return agentProfileID, false
+	}
+	return routed, true
 }

@@ -5,10 +5,13 @@
 // See docs/decisions/0007-runtime-feature-flags.md.
 
 export const defaultFeatureFlags = {
+  providerKeywordContext: false,
   // New release toggles start disabled in every frontend state. The SSR layer
   // overwrites this with the backend's effective values after startup.
   lspBrowserContinuity: false,
   office: false,
+  integratedControl: false,
+  workspaceCollaboration: false,
   auth: false,
   canvases: false,
   multiTenancy: false,
@@ -17,10 +20,15 @@ export const defaultFeatureFlags = {
   claudeMidTurnSteering: false,
   needsYouInbox: false,
   agentSurvival: false,
+  coordinator: false,
+  coordinatorPhase2: false,
+  coordinatorPhase3: false,
+  coordinatorPhase31: false,
   codexAppServer: false,
   agentBackgroundWork: false,
   providerInterruptionContinuation: false,
   coldCacheAutoHandoff: false,
+  opencodePlugin: false,
 } as const;
 
 export type FeatureName = keyof typeof defaultFeatureFlags;

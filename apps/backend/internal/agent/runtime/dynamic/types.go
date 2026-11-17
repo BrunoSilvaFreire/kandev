@@ -36,22 +36,25 @@ var (
 	// fail closed rather than silently degrade to a generation-only claim,
 	// which would let two concurrent callers both win the same transition.
 	ErrStatusClaimUnsupported = errors.New("dynamic route persistence does not support status-fenced claims")
+	// ErrExecutionProfileHeld refuses to resume a route on a profile held
+	// until its owner releases it. It is a pending recovery, so route action
+	// callers report the durable manual-recovery state.
+	ErrExecutionProfileHeld = fmt.Errorf("%w: execution profile is held until its owner releases it", ErrRecoveryPending)
 )
 
 type Candidate struct {
-	ID         string
-	Enabled    bool
-	BindingKey string
-	Rules      map[string]Action
-	Policies   routingpolicy.Document
-	// Tags are the concrete profile's canonical tags and QuotaState/Remaining
-	// its bounded live capacity. Reason is the closed schedule-time selection
-	// reason the resolver assigned to this candidate; the engine persists it
-	// for a fresh selection when no explicit manual/policy reason was given.
-	Tags       []string
-	QuotaState selection.QuotaState
-	Remaining  float64
-	Reason     string
+	KeywordContextEnabled bool
+	KeywordAccountID      string
+	ModelID               string
+	ID                    string
+	Enabled               bool
+	BindingKey            string
+	Rules                 map[string]Action
+	Policies              routingpolicy.Document
+	Tags                  []string
+	QuotaState            selection.QuotaState
+	Remaining             float64
+	Reason                string
 	// Model is the concrete profile's model. It scopes a model-specific quota
 	// bucket so an unrelated model's exhaustion cannot disable this candidate.
 	Model      string
@@ -168,6 +171,10 @@ type UnclassifiedFailureOrigin string
 const (
 	UnclassifiedOriginTerminalProvider UnclassifiedFailureOrigin = "terminal_provider_result"
 	UnclassifiedOriginAgentStartup     UnclassifiedFailureOrigin = "agent_startup"
+	// UnclassifiedOriginEmptyTurn is a normal end_turn completion with no
+	// assistant text, reasoning, or tool activity. It has no provider
+	// diagnostic, so its identity is a fixed tuple instead.
+	UnclassifiedOriginEmptyTurn UnclassifiedFailureOrigin = "empty_turn_completion"
 )
 
 // UnclassifiedFailureEvidence is the typed, default-deny context for the
@@ -195,6 +202,9 @@ type UnclassifiedFailureEvidence struct {
 	EvidenceKnown      bool
 	OutputObserved     bool
 	EffectObserved     bool
+	// StrictStartupModelRejection is set only after the typed pre-prompt
+	// requested-model rejection has been verified by the launch owner.
+	StrictStartupModelRejection bool
 }
 
 func (e UnclassifiedFailureEvidence) currentFor(
@@ -217,7 +227,14 @@ func (e UnclassifiedFailureEvidence) permits(failure *routingerr.Error) bool {
 
 func (e UnclassifiedFailureEvidence) safeBeforeResult() bool {
 	return e.TaskScope && e.TaskID != "" && e.StepKnown && !e.StepVeto &&
-		e.EvidenceKnown && !e.OutputObserved && !e.EffectObserved && e.DiagnosticComplete
+		e.EvidenceKnown && !e.OutputObserved && !e.EffectObserved &&
+		(e.DiagnosticComplete || e.waivesProviderDiagnostic())
+}
+
+// waivesProviderDiagnostic reports whether the origin derives its identity
+// without a complete provider diagnostic or provider ID.
+func (e UnclassifiedFailureEvidence) waivesProviderDiagnostic() bool {
+	return e.Origin == UnclassifiedOriginEmptyTurn
 }
 
 func (e UnclassifiedFailureEvidence) trustedFailureShape(failure *routingerr.Error) bool {
@@ -228,7 +245,7 @@ func (e UnclassifiedFailureEvidence) trustedFailureShape(failure *routingerr.Err
 		return false
 	}
 	if routingerr.ClassForCode(failure.Code) != routingerr.ClassUnclassified ||
-		failure.Phase != e.Phase || e.ProviderID == "" {
+		failure.Phase != e.Phase || (e.ProviderID == "" && !e.waivesProviderDiagnostic()) {
 		return false
 	}
 	return true
@@ -241,6 +258,8 @@ func (e UnclassifiedFailureEvidence) failureMatchesOrigin(failure *routingerr.Er
 	case UnclassifiedOriginAgentStartup:
 		return failure.Code == routingerr.CodeAgentRuntime &&
 			(e.Phase == routingerr.PhaseProcessStart || e.Phase == routingerr.PhaseSessionInit)
+	case UnclassifiedOriginEmptyTurn:
+		return failure.Code == routingerr.CodeAgentRuntime && e.Phase == routingerr.PhasePromptSend
 	default:
 		return false
 	}

@@ -7,6 +7,7 @@ import type {
   ListTurnsResponse,
 } from "@/lib/types/http";
 import { getWebSocketClient } from "@/lib/ws/connection";
+import type { NativeMCPDiagnosticPayload } from "@/lib/prepare/native-mcp-diagnostic";
 
 export type ShellCommandOutput = {
   exit_code?: number;
@@ -63,6 +64,7 @@ export type AgentMcpRetryResponse = {
     | "unavailable";
   reason_code?: string;
   tool_count?: number;
+  mcp_diagnostic?: NativeMCPDiagnosticPayload;
 };
 
 export function isAgentMcpRecoveryBusyError(error: unknown): boolean {
@@ -208,19 +210,17 @@ export async function markSessionRead(
   });
 }
 
-/** Lists session messages with optional prompt filtering and around-window lookup. */
-export async function listTaskSessionMessages(
-  taskSessionId: string,
-  params?: {
-    limit?: number;
-    before?: string;
-    after?: string;
-    around?: string;
-    author_type?: "user";
-    sort?: "asc" | "desc";
-  },
-  options?: ApiRequestOptions,
-) {
+type ListTaskSessionMessageParams = {
+  limit?: number;
+  before?: string;
+  after?: string;
+  around?: string;
+  author_type?: "user";
+  sort?: "asc" | "desc";
+  include_turns?: boolean;
+};
+
+function buildMessageListQuery(params?: ListTaskSessionMessageParams): string {
   const query = new URLSearchParams();
   if (params?.limit !== undefined) query.set("limit", String(params.limit));
   if (params?.before) query.set("before", params.before);
@@ -228,7 +228,17 @@ export async function listTaskSessionMessages(
   if (params?.around) query.set("around", params.around);
   if (params?.author_type) query.set("author_type", params.author_type);
   if (params?.sort) query.set("sort", params.sort);
-  const suffix = query.toString();
+  if (params?.include_turns) query.set("include_turns", "true");
+  return query.toString();
+}
+
+/** Lists session messages with optional prompt filtering and around-window lookup. */
+export async function listTaskSessionMessages(
+  taskSessionId: string,
+  params?: ListTaskSessionMessageParams,
+  options?: ApiRequestOptions,
+) {
+  const suffix = buildMessageListQuery(params);
   const url = `/api/v1/task-sessions/${taskSessionId}/messages${suffix ? `?${suffix}` : ""}`;
   return fetchJson<ListMessagesResponse>(url, options);
 }
@@ -291,6 +301,16 @@ export async function setSessionModel(sessionId: string, modelId: string) {
   return fetchJson<{ ok: boolean }>(`/api/v1/task-sessions/${sessionId}/set-model`, {
     init: { method: "POST", body: JSON.stringify({ model_id: modelId }) },
   });
+}
+
+export async function resolveSessionModelConfig(
+  sessionId: string,
+  request: { model: string; mode?: string; config_options?: Record<string, string> },
+): Promise<import("@/lib/types/http").AgentModelConfigResponse> {
+  return fetchJson<import("@/lib/types/http").AgentModelConfigResponse>(
+    `/api/v1/task-sessions/${sessionId}/resolve-model-config`,
+    { init: { method: "POST", body: JSON.stringify(request) } },
+  );
 }
 
 export async function setSessionConfigOption(sessionId: string, configId: string, value: string) {

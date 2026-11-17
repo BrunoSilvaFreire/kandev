@@ -11,6 +11,7 @@ import { useSessionContextWindow } from "@/hooks/domains/session/use-session-con
 import { useSessionUsageInspector } from "@/hooks/domains/session/use-session-usage-inspector";
 import { cacheStatusLabelKey, formatNumber } from "@/lib/usage/format";
 import type { CacheStatus, UsageFlags } from "@/lib/usage/efficiency";
+import type { ContextCompactionReporting } from "@/lib/state/slices/session-runtime/types";
 import { useClarificationEscapeGuard } from "@/hooks/use-clarification-escape-guard";
 import { TokenUsageInspector } from "./token-usage-inspector";
 
@@ -18,6 +19,7 @@ type TokenUsageDisplayProps = {
   sessionId: string | null;
   /** Enables the usage/cost inspector sections (task-scoped routes). */
   taskId?: string | null;
+  detailActive?: boolean;
   className?: string;
 };
 
@@ -223,12 +225,41 @@ function ContextWindowSource({ source }: { source: "acp" | "api" | undefined }) 
   );
 }
 
-function ContextCompactionCount({ count }: { count: number }) {
+function compactionHelpKey(reporting: ContextCompactionReporting | undefined): string {
+  if (!reporting || reporting.source !== "copilot_native") {
+    return "common:contextCompactionCountHelp";
+  }
+  if (reporting.availability === "unavailable") {
+    return "common:contextCompactionCountHelpUnavailable";
+  }
+  if (reporting.coverage === "partial") {
+    return "common:contextCompactionCountHelpPartial";
+  }
+  return "common:contextCompactionCountHelpNative";
+}
+
+function compactionStatusKey(
+  reporting: ContextCompactionReporting | undefined,
+): string | undefined {
+  if (!reporting || reporting.source !== "copilot_native") return undefined;
+  if (reporting.availability === "unavailable") return "common:contextCompactionStatusUnavailable";
+  if (reporting.coverage === "partial") return "common:contextCompactionStatusPartial";
+  return undefined;
+}
+
+function ContextCompactionCount({
+  count,
+  reporting,
+}: {
+  count: number;
+  reporting: ContextCompactionReporting | undefined;
+}) {
   const { t } = useTranslation();
   const helpId = useId();
   const [helpOpen, setHelpOpen] = useState(false);
   const [touchMode, setTouchMode] = useState(false);
   const pointerDownRef = useRef(false);
+  const statusKey = compactionStatusKey(reporting);
 
   return (
     <div
@@ -237,6 +268,14 @@ function ContextCompactionCount({ count }: { count: number }) {
     >
       <span className="text-[11px] text-muted-foreground">{t("common:contextCompactions")}</span>
       <div className="group relative flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
+        {statusKey && (
+          <span
+            className="rounded-sm border border-border px-1 text-[10px] uppercase tracking-wide"
+            data-testid="context-window-compactions-status"
+          >
+            {t(statusKey)}
+          </span>
+        )}
         <span className="font-medium tabular-nums text-foreground">{count}</span>
         <button
           type="button"
@@ -274,7 +313,7 @@ function ContextCompactionCount({ count }: { count: number }) {
             helpOpen && "opacity-100",
           )}
         >
-          {t("common:contextCompactionCountHelp")}
+          {t(compactionHelpKey(reporting))}
         </span>
       </div>
     </div>
@@ -286,11 +325,13 @@ function ContextWindowSection({
   used,
   source,
   compactionCount,
+  reporting,
 }: {
   size: number;
   used: number;
   source: "acp" | "api" | undefined;
   compactionCount: number;
+  reporting?: ContextCompactionReporting;
 }) {
   const { t } = useTranslation();
   const usagePercent = (used / size) * 100;
@@ -332,7 +373,7 @@ function ContextWindowSection({
           {t("task:contextWindowUsagePendingExplain")}
         </p>
       )}
-      <ContextCompactionCount count={compactionCount} />
+      <ContextCompactionCount count={compactionCount} reporting={reporting} />
     </div>
   );
 }
@@ -451,6 +492,7 @@ export const TokenUsageDisplay = memo(function TokenUsageDisplay({
                 used={contextWindow.used}
                 source={contextWindow.source}
                 compactionCount={contextWindow.compactionCount}
+                reporting={contextWindow.compactionReporting}
               />
             ) : null}
             {taskId ? <TokenUsageInspector inspector={inspector} /> : null}

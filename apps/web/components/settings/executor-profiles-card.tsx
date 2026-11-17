@@ -6,11 +6,12 @@ import { IconTrash, IconPlus, IconChevronRight } from "@tabler/icons-react";
 import { Badge } from "@kandev/ui/badge";
 import { Button } from "@kandev/ui/button";
 import { Card, CardContent } from "@kandev/ui/card";
-import { deleteExecutorProfile, listExecutorProfiles } from "@/lib/api/domains/settings-api";
+import { deleteExecutorProfile } from "@/lib/api/domains/settings-api";
 import { ExecutorProfileDialog } from "@/components/settings/executor-profile-dialog";
 import { PluginExecutorProfileDialog } from "@/components/settings/plugin-executor-profile-dialog";
 import { useAppStore } from "@/components/state-provider";
 import type { ExecutorProfile } from "@/lib/types/http";
+import { useRefreshProfiles } from "@/hooks/domains/settings/use-refresh-executor-profiles";
 import { useTranslation } from "react-i18next";
 import { SettingsCardHeader } from "@/components/settings/settings-card-header";
 import { SETTINGS_TYPOGRAPHY } from "@/components/settings/settings-typography";
@@ -84,28 +85,33 @@ function ExecutorProfileRows({
         <div
           key={profile.id}
           data-testid={`executor-profile-card-${profile.id}`}
-          className="flex items-center justify-between rounded-md border px-3 py-2 hover:bg-muted/50 cursor-pointer transition-colors"
+          className="flex items-center gap-1 rounded-md border px-3 py-2 hover:bg-muted/50 cursor-pointer transition-colors"
           onClick={() => onOpen(profile)}
         >
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="text-sm font-medium truncate">{profile.name}</span>
-            {profile.prepare_script && (
-              <Badge variant="outline" className={`${SETTINGS_TYPOGRAPHY.meta} shrink-0`}>
-                {t("executors:prepareScriptBadge")}
-              </Badge>
-            )}
-          </div>
-          <div className="flex items-center gap-1 flex-shrink-0">
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={(event) => onDelete(event, profile.id)}
-              aria-label={t("executors:deleteProfile")}
-              data-testid="executor-profile-delete-button"
-              className={executorProfileDeleteActionClassName}
-            >
-              <IconTrash className="h-3.5 w-3.5" />
-            </Button>
+          <button
+            type="button"
+            className="flex min-w-0 flex-1 items-center justify-between gap-2 self-stretch rounded-md text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/35 max-md:min-h-11 [@media(pointer:coarse)]:min-h-11"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-sm font-medium truncate">{profile.name}</span>
+              {profile.prepare_script && (
+                <Badge variant="outline" className={`${SETTINGS_TYPOGRAPHY.meta} shrink-0`}>
+                  {t("executors:prepareScriptBadge")}
+                </Badge>
+              )}
+            </div>
+          </button>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={(event) => onDelete(event, profile.id)}
+            aria-label={t("executors:deleteProfile")}
+            data-testid="executor-profile-delete-button"
+            className={executorProfileDeleteActionClassName}
+          >
+            <IconTrash className="h-3.5 w-3.5" />
+          </Button>
+          <div className="flex size-4 shrink-0 items-center justify-center max-md:size-11 [@media(pointer:coarse)]:size-11">
             <IconChevronRight className="h-4 w-4 text-muted-foreground" />
           </div>
         </div>
@@ -124,7 +130,7 @@ export function ExecutorProfilesCard({
   const router = useRouter();
   const [dialogOpen, setDialogOpen] = useState(false);
   const executors = useAppStore((state) => state.executors.items);
-  const setExecutors = useAppStore((state) => state.setExecutors);
+  const refreshProfiles = useRefreshProfiles(executorId);
   const executor = executors.find((item) => item.id === executorId);
   const isPluginExecutor = executor?.type === "plugin_remote";
   const provider = executor?.provider;
@@ -141,17 +147,6 @@ export function ExecutorProfilesCard({
     provider?.description ?? t("executors:differentConfigurationsForThisExecutorEach"),
     t,
   );
-
-  const refreshProfiles = useCallback(async () => {
-    try {
-      const resp = await listExecutorProfiles(executorId, { cache: "no-store" });
-      setExecutors(
-        executors.map((e) => (e.id === executorId ? { ...e, profiles: resp.profiles } : e)),
-      );
-    } catch {
-      // ignore refresh failure
-    }
-  }, [executorId, executors, setExecutors]);
 
   const handleProfileCreated = useCallback(
     async (profile: ExecutorProfile) => {

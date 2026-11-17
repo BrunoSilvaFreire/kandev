@@ -39,11 +39,13 @@ import { TaskMoveErrorBanner } from "./task-move-error-banner";
 import { useMoveToStep } from "./task-session-sidebar-move";
 import { SidebarTaskPageContent } from "./sidebar-task-page-content";
 import { useSidebarTaskPrefs } from "@/hooks/domains/sidebar/use-sidebar-task-prefs";
+import { useUnreadTaskDotDisplay } from "@/hooks/domains/sidebar/use-unread-task-dot-display";
 import { useResponsiveBreakpoint } from "@/hooks/use-responsive-breakpoint";
 import { applyView } from "@/lib/sidebar/apply-view";
 import type { WipQueueStatus } from "@/lib/kanban/wip-queue";
 import { applySidebarPageMetadata } from "./sidebar-page-metadata";
 import { findSidebarTask } from "./task-session-sidebar-task-lookup";
+import { useArchiveActions } from "./task-session-sidebar-archive-actions";
 
 type TaskSessionSidebarProps = {
   workspaceId: string | null;
@@ -65,6 +67,7 @@ function buildSidebarTaskItems(params: {
   acknowledgedAgentErrors: Record<string, string>;
   dismissedAgentErrors: Record<string, string>;
   automaticColorSettings: SidebarItemContext["automaticColorSettings"];
+  manualColors: SidebarItemContext["manualColors"];
   pendingRemovalTaskIds: ReadonlySet<string>;
 }): ReturnType<typeof buildSidebarItem>[] {
   const {
@@ -78,6 +81,7 @@ function buildSidebarTaskItems(params: {
     acknowledgedAgentErrors,
     dismissedAgentErrors,
     automaticColorSettings,
+    manualColors,
     pendingRemovalTaskIds,
   } = params;
   const repositories = workspaceId ? (repositoriesByWorkspace[workspaceId] ?? []) : [];
@@ -109,6 +113,7 @@ function buildSidebarTaskItems(params: {
     repositoriesById,
     stepColorById,
     automaticColorSettings,
+    manualColors,
     pendingRemovalTaskIds,
   };
   return allTasks.map((task) => buildSidebarItem(task, context));
@@ -124,6 +129,7 @@ export function useSidebarData(workspaceId: string | null, activeTaskOnly = fals
   const automaticColorSettings = useAppStore(
     (state) => state.userSettings.sidebarTaskColorAutomation,
   );
+  const manualColors = useAppStore((state) => state.userSettings.sidebarTaskColors);
 
   const selectedTaskId = useMemo(() => {
     if (activeSessionId) return sessionsById[activeSessionId]?.task_id ?? activeTaskId;
@@ -161,6 +167,7 @@ export function useSidebarData(workspaceId: string | null, activeTaskOnly = fals
         acknowledgedAgentErrors,
         dismissedAgentErrors,
         automaticColorSettings,
+        manualColors,
         pendingRemovalTaskIds,
       }),
     [
@@ -174,6 +181,7 @@ export function useSidebarData(workspaceId: string | null, activeTaskOnly = fals
       acknowledgedAgentErrors,
       dismissedAgentErrors,
       automaticColorSettings,
+      manualColors,
       pendingRemovalTaskIds,
     ],
   );
@@ -199,69 +207,6 @@ export function useSidebarData(workspaceId: string | null, activeTaskOnly = fals
 }
 
 type StoreApi = ReturnType<typeof useAppStoreApi>;
-
-function useArchiveActions(store: StoreApi, pageTasks: AggregatedSidebarTasks["allTasks"]) {
-  const { t } = useTranslation();
-  const { runArchive: archiveAndSwitch } = useTaskMenuActions({ useLayoutSwitch: true });
-  const [archivingTask, setArchivingTask] = useState<{
-    id: string;
-    title: string;
-    executorType?: string | null;
-  } | null>(null);
-  const [archivingTaskId, setArchivingTaskId] = useState<string | null>(null);
-  const [isArchiving, setIsArchiving] = useState(false);
-
-  const runArchive = useCallback(
-    async (taskId: string, opts: TaskActionOptions) => {
-      setIsArchiving(true);
-      setArchivingTaskId(taskId);
-      try {
-        await archiveAndSwitch(taskId, opts);
-      } catch (error) {
-        console.error("Failed to archive task:", error);
-      } finally {
-        setIsArchiving(false);
-        setArchivingTaskId((current) => (current === taskId ? null : current));
-        setArchivingTask((current) => (current?.id === taskId ? null : current));
-      }
-    },
-    [archiveAndSwitch],
-  );
-
-  const handleArchiveTask = useCallback(
-    (taskId: string, opts?: TaskActionOptions) => {
-      if (opts) {
-        void runArchive(taskId, opts);
-        return;
-      }
-      const state = store.getState();
-      const task = findSidebarTask(state, taskId, pageTasks);
-      setArchivingTask({
-        id: taskId,
-        title: task?.title ?? t("task:thisTask"),
-        executorType: task?.primaryExecutorType,
-      });
-    },
-    [pageTasks, runArchive, store, t],
-  );
-
-  const handleArchiveConfirm = useCallback(
-    async (opts: { cascade: boolean }) => {
-      if (!archivingTask) return;
-      await runArchive(archivingTask.id, opts);
-    },
-    [archivingTask, runArchive],
-  );
-
-  return {
-    archivingTask,
-    setArchivingTask,
-    archivingTaskId,
-    isArchiving,
-    handleArchiveTask,
-    handleArchiveConfirm,
-  };
-}
 
 function useDeleteActions(store: StoreApi, pageTasks: AggregatedSidebarTasks["allTasks"]) {
   const { t } = useTranslation();
@@ -389,7 +334,11 @@ function useSidebarTaskSelection(params: {
   );
 }
 
-export function useSidebarActions(store: StoreApi, pageTasks: AggregatedSidebarTasks["allTasks"]) {
+export function useSidebarActions(
+  store: StoreApi,
+  pageTasks: AggregatedSidebarTasks["allTasks"],
+  workspaceId: string | null = null,
+) {
   const setActiveTask = useAppStore((state) => state.setActiveTask);
   const setActiveSession = useAppStore((state) => state.setActiveSession);
   const [preparingTaskId, setPreparingTaskId] = useState<string | null>(null);
@@ -411,20 +360,21 @@ export function useSidebarActions(store: StoreApi, pageTasks: AggregatedSidebarT
     setPreparingTaskId,
   });
 
-  return { preparingTaskId, handleSelectTask, ...useTaskRowActions(store, pageTasks) };
+  return { preparingTaskId, handleSelectTask, ...useTaskRowActions(store, pageTasks, workspaceId) };
 }
 
 export function useTaskRowActions(
   store: StoreApi,
   pageTasks: AggregatedSidebarTasks["allTasks"] = EMPTY_SIDEBAR_TASKS,
+  workspaceId: string | null = null,
 ) {
   const { renameTaskById } = useTaskActions();
-  const archiveActions = useArchiveActions(store, pageTasks);
+  const archiveActions = useArchiveActions(store, pageTasks, workspaceId);
   const deleteActions = useDeleteActions(store, pageTasks);
-  const detachActions = useTaskDetachDialog(store);
-  const handleNestTask = useNestTaskByDrag();
-  const linkActions = useSidebarLinkActions(store);
-  const editActions = useSidebarTaskEdit();
+  const detachActions = useTaskDetachDialog(store, pageTasks);
+  const handleNestTask = useNestTaskByDrag(pageTasks);
+  const linkActions = useSidebarLinkActions(store, pageTasks);
+  const editActions = useSidebarTaskEdit(pageTasks);
 
   const [renamingTask, setRenamingTask] = useState<{ id: string; title: string } | null>(null);
   const [creatingSubtask, setCreatingSubtask] = useState<{ id: string; title: string } | null>(
@@ -452,7 +402,7 @@ export function useTaskRowActions(
       } catch (error) {
         console.error("Failed to rename task:", error);
       }
-      setRenamingTask(null);
+      setRenamingTask((current) => (current === renamingTask ? null : current));
     },
     [renamingTask, renameTaskById],
   );
@@ -515,7 +465,7 @@ export const TaskSessionSidebar = memo(function TaskSessionSidebar({
   const highlightedTaskId = onTaskRoute ? activeTaskId : null;
   const highlightedSelectedTaskId = onTaskRoute ? selectedTaskId : null;
 
-  const sidebarActions = useSidebarActions(store, allTasks);
+  const sidebarActions = useSidebarActions(store, allTasks, workspaceId);
   const { preparingTaskId, taskMoveError } = sidebarActions;
   const taskLinkHandlers = useSidebarTaskLinking(workspaceId, sidebarActions);
   const repositories =
@@ -605,6 +555,7 @@ export const TaskSessionSidebar = memo(function TaskSessionSidebar({
     retryWorkspaceContext,
     totalTaskCount: page.response?.total_tasks ?? displayTasks.length,
     selection,
+    ...useUnreadTaskDotDisplay(),
   });
   const listScrollRef = useRef<HTMLDivElement>(null);
   return (

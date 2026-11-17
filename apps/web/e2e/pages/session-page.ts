@@ -1,4 +1,4 @@
-import { type Locator, type Page, expect } from "@playwright/test";
+import { type Locator, type Page, errors, expect } from "@playwright/test";
 import { FileTreePage } from "./file-tree-page";
 import { NewSessionDialogPage } from "./new-session-dialog-page";
 import { ChangeWorkflowPage } from "./change-workflow-page";
@@ -37,7 +37,7 @@ export class SessionPage {
     this.changes = page.getByTestId("changes-panel");
     this.planPanel = page.getByTestId("plan-panel");
     this.stepper = page.getByTestId("workflow-stepper");
-    this.passthroughTerminal = page.getByTestId("passthrough-terminal");
+    this.passthroughTerminal = page.locator('[data-testid="passthrough-terminal"]:visible');
     this.fileTree = new FileTreePage(page, this.files, () => this.activeChat());
     this.newSessionDialogPage = new NewSessionDialogPage(page);
   }
@@ -51,6 +51,15 @@ export class SessionPage {
   }
   get mobileSessionMenu() {
     return this.page.getByTestId("mobile-task-picker-trigger");
+  }
+  get mobilePanels() {
+    return this.page.getByTestId("mobile-session-nav-panels");
+  }
+  get mobilePortForwardingOpen() {
+    return this.page.getByTestId("mobile-port-forwarding-open");
+  }
+  get portForwardHeaderShortcut() {
+    return this.page.getByTestId("port-forward-header-shortcut");
   }
   get mobilePortForwardingToggle() {
     return this.page.getByTestId("mobile-port-forwarding-toggle");
@@ -71,7 +80,7 @@ export class SessionPage {
     return this.page.getByTestId(`port-forward-row-${port}`);
   }
   portForwardTunnelToggle(port: number) {
-    return this.portForwardRow(port).getByRole("button").first();
+    return this.portForwardRow(port).getByTestId(`port-forward-tunnel-toggle-${port}`);
   }
   portForwardTunnelStart(port: number) {
     return this.portForwardRow(port).getByRole("button", { name: "Start", exact: true });
@@ -145,9 +154,6 @@ export class SessionPage {
   }
   prClosedDismissButton() {
     return this.page.getByTestId("pr-closed-dismiss-button");
-  }
-  prStatusChip() {
-    return this.activeChat().getByTestId("chat-status-bar").getByTestId("pr-status-chip");
   }
   todoIndicator() {
     return this.activeChat().getByTestId("todo-indicator");
@@ -248,7 +254,8 @@ export class SessionPage {
     const idle = this.anyIdleInput();
     const editor = this.activeChat().locator(".tiptap.ProseMirror:visible").first();
     const isReady = async () =>
-      (await idle.isVisible()) && (!opts.requireEditable || (await editor.isEditable()));
+      (await idle.isVisible()) &&
+      (!opts.requireEditable || (await editor.getAttribute("contenteditable")) === "true");
     const start = Date.now();
     let lastReloadAt = start;
 
@@ -257,9 +264,9 @@ export class SessionPage {
 
       const resumeButton = this.recoveryResumeButton();
       if (await resumeButton.isVisible()) {
-        if (await resumeButton.isEnabled()) {
-          await resumeButton.click();
-        }
+        await resumeButton.click({ timeout: pollSlice }).catch((error: unknown) => {
+          if (!(error instanceof errors.TimeoutError)) throw error;
+        });
         await resumeButton.waitFor({ state: "hidden", timeout: pollSlice }).catch(() => undefined);
         continue;
       }
@@ -546,6 +553,35 @@ export class SessionPage {
   clarificationCustomSubmit(): Locator {
     return this.page.getByTestId("clarification-custom-submit");
   }
+  /** Paperclip trigger for question-answer files (header or custom row). */
+  clarificationAttachmentTrigger(): Locator {
+    return this.clarificationOverlay().getByTestId("clarification-attachment-trigger");
+  }
+
+  /** Hidden file input used by the paperclip. */
+  clarificationAttachmentInput(): Locator {
+    return this.clarificationOverlay().getByTestId("clarification-attachment-input");
+  }
+
+  /** Paperclip count/progress/failure badge. */
+  clarificationAttachmentBadge(): Locator {
+    return this.clarificationOverlay().getByTestId("clarification-attachment-badge");
+  }
+
+  /** On-demand answer-file manager surface. */
+  clarificationAttachmentManager(): Locator {
+    return this.page.getByTestId("clarification-attachment-manager");
+  }
+
+  /** Submits the active single-question or multi-question answer explicitly. */
+  async submitClarification(): Promise<void> {
+    const headerSubmit = this.clarificationSubmit();
+    if ((await headerSubmit.count()) > 0) {
+      await headerSubmit.click();
+      return;
+    }
+    await this.clarificationCustomSubmit().click();
+  }
 
   /** Deferred notice shown when agent has disconnected from clarification. */
   clarificationDeferredNotice(): Locator {
@@ -667,6 +703,11 @@ export class SessionPage {
       .first();
   }
 
+  /** Retry-connection action shown for uncertain delivery recovery. */
+  recoveryRetryConnectionButton(): Locator {
+    return this.activeChat().getByTestId("recovery-retry-connection-button");
+  }
+
   /** Error returned by a manual session recovery action. */
   recoveryError(): Locator {
     return this.activeChat().getByTestId("session-recovery-error");
@@ -694,7 +735,7 @@ export class SessionPage {
 
   /** "Start fresh session" button shown after agent crash. */
   recoveryFreshButton(): Locator {
-    return this.page.getByTestId("recovery-fresh-button");
+    return this.page.getByTestId("recovery-fresh-button").last();
   }
 
   /** Terminal-state banner shown when the active session has completed. */
@@ -1074,12 +1115,25 @@ export class SessionPage {
 
   /** Click a dockview tab by its visible label (e.g. "Changes", "Files", "Terminal"). */
   async clickTab(label: string, options: { force?: boolean } = {}): Promise<void> {
+    const dockviewLayout = this.page.locator('[data-testid="dockview-task-layout"]:visible');
+    const layoutCount = await dockviewLayout.count();
+    if (layoutCount > 0) {
+      await expect(dockviewLayout).toHaveCount(1);
+      await expect(dockviewLayout).toHaveAttribute("aria-busy", "false", { timeout: 15_000 });
+    }
+
     const tab = this.page
       .locator(".dv-default-tab:visible")
       .filter({ hasText: new RegExp(`^${escapeRegExp(label)}(?: \\(\\d+\\))?$`) })
       .first();
     await expect(tab).toBeVisible();
-    await tab.click(options);
+    const tabWrapper = tab.locator(
+      "xpath=ancestor::*[contains(concat(' ', normalize-space(@class), ' '), ' dv-tab ')][1]",
+    );
+    await expect(async () => {
+      await tab.click(options);
+      await expect(tabWrapper).toHaveClass(/dv-active-tab/, { timeout: 1_000 });
+    }).toPass({ timeout: 10_000 });
   }
 
   /** Open the Changes Diff action in its direct or width-aware overflow presentation. */
@@ -1243,17 +1297,30 @@ export class SessionPage {
   }
 
   /**
-   * Types a message into the TipTap chat input and sends it.
-   * Default submit key is Cmd+Enter (chatSubmitKey = "cmd_enter").
-   * TipTap maps "Mod" to Meta on macOS and Control on Linux/Windows.
+   * Enters text into the TipTap chat input without submitting it.
    */
-  async sendMessage(text: string) {
+  async fillMessage(text: string): Promise<Locator> {
     const editor = await this.composerReady();
     await this.waitForDirectInput();
     await editor.click();
     await editor.fill(text);
+    return editor;
+  }
+
+  /**
+   * Submits a prepared message with the default Cmd/Ctrl+Enter shortcut.
+   */
+  async submitMessageWithKeyboard(editor: Locator): Promise<void> {
     const modifier = process.platform === "darwin" ? "Meta" : "Control";
     await editor.press(`${modifier}+Enter`);
+  }
+
+  /**
+   * Enters and sends a message with the default Cmd/Ctrl+Enter shortcut.
+   */
+  async sendMessage(text: string): Promise<void> {
+    const editor = await this.fillMessage(text);
+    await this.submitMessageWithKeyboard(editor);
   }
 
   /**
@@ -1261,10 +1328,7 @@ export class SessionPage {
    * don't submit on Ctrl/Cmd+Enter, so mobile specs use this instead.
    */
   async sendMessageViaButton(text: string) {
-    const editor = await this.composerReady();
-    await this.waitForDirectInput();
-    await editor.click();
-    await editor.fill(text);
+    await this.fillMessage(text);
     const isTouch = await this.page.evaluate(() => window.matchMedia("(pointer: coarse)").matches);
     if (isTouch) {
       await this.tapSubmitWhenReady();
@@ -1376,6 +1440,11 @@ export class SessionPage {
       .waitFor({ state: "hidden", timeout });
   }
 
+  /** Buffer text of the active shell terminal panel. */
+  async readTerminalBuffer(): Promise<string> {
+    return this.readXtermBuffer("terminal-panel");
+  }
+
   /** Wait for the active shell to emit its initial prompt before sending input. */
   async expectTerminalShellReady(timeout = 20_000): Promise<void> {
     await expect
@@ -1414,10 +1483,10 @@ export class SessionPage {
   /**
    * Assert the terminal buffer contains the given text.
    */
-  async expectTerminalHasText(text: string, timeout = 30_000): Promise<void> {
+  async expectTerminalHasText(text: string): Promise<void> {
     await expect
       .poll(async () => (await this.readXtermBuffer("terminal-panel")).includes(text), {
-        timeout,
+        timeout: 10_000,
         message: `Expected terminal to contain "${text}"`,
       })
       .toBe(true);
@@ -1702,7 +1771,10 @@ export class SessionPage {
   /** Open the New Agent dialog from the phone session controls. */
   async openMobileNewSessionDialog(): Promise<void> {
     await this.page.getByTestId("mobile-sessions-pill").tap();
-    await this.page.getByTestId("mobile-launch-session").tap();
+    const launchButton = this.page.getByTestId("mobile-launch-session");
+    await expect(launchButton).toBeVisible();
+    await launchButton.tap();
+    await expect(this.page.getByTestId("task-description-input")).toBeVisible();
   }
 
   /** Session tab in dockview by session label (e.g., "Session 1", "Session 2"). */

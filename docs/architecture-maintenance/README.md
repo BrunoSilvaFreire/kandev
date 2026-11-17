@@ -5,8 +5,12 @@ It is a backlog, not approval to implement every proposal.
 Requirements and system designs remain authoritative under `docs/specs/`.
 Finite delivery packages remain under `docs/plans/`.
 
+The [2026-10-20 code complexity audit](complexity-audit-2026-10-20.md) adds a
+source-linked cleanup assessment and complete static-analysis candidate inventories.
+It is a dated assessment, not approval to implement the proposed changes.
+
 **Last inventory:** 2026-09-27, main commit `359b5ffdbb6`.
-**Next proposed review:** 2026-10-11.
+**Current cleanup:** [2026-10-21 implementation outcomes](complexity-audit-2026-10-20/implementation.md).
 **Coordination owner:** repository maintainers. A named assignee is required before each work item starts.
 **Umbrella issue:** not created. This documentation PR does not create tasks or start agents.
 
@@ -27,9 +31,10 @@ Markdown belongs on main. Each change uses a short-lived PR.
 An open draft PR is not the permanent status database.
 The umbrella issue can remain open across milestones without duplicating these tables.
 
-## Next finite milestone: prove the second resource
+## September milestone record: prove the second resource
 
-The first proposed milestone contains three independent outcomes:
+This historical milestone contains three independent outcomes. Current source
+ownership and cleanup outcomes are recorded in the linked trackers:
 
 1. Migrate database statistics after approval of its identity and freshness design.
 2. Remove unsafe composition casts from one additional small Zustand slice.
@@ -38,18 +43,22 @@ The first proposed milestone contains three independent outcomes:
 The milestone is complete when those outcomes have merged evidence or an explicit deferred decision with a reason.
 Backups and disk usage follow the database result. Broad task/session migration is not part of this milestone.
 
-| Priority | Item                                  | Status   | Next action                                                         |
-| -------- | ------------------------------------- | -------- | ------------------------------------------------------------------- |
-| 1        | `QUERY-02`: database statistics       | Proposed | Map consumers and approve a mutable-resource cache design           |
-| 2        | `DEP-01`: next typed slice            | Proposed | Select one small slice after reading its setter/getter dependencies |
-| 3        | `DEP-02`: Office alias consumers      | Proposed | Group consumers and record removal evidence per alias               |
-| 4        | `LINT-01`: library Query checks       | Proposed | Evaluate existing plugin rules before custom scanners               |
-| 5        | `QUERY-03`: backup list and mutations | Proposed | Inventory mutation invalidation and reload callers                  |
-| 6        | `QUERY-04`: disk usage and job events | Proposed | Design the first bounded Query/WS reconciliation path               |
+| Priority | Item                                  | Status      | Next action                                                                     |
+| -------- | ------------------------------------- | ----------- | ------------------------------------------------------------------------------- |
+| 1        | `QUERY-02`: database statistics       | In progress | Assigned to [Carlos Florêncio][query02-assignee]; complete [#4225][query02-pr]. |
+| 2        | `DEP-01`: next typed slice            | Proposed    | Select one small slice after reading its setter/getter dependencies             |
+| 3        | `DEP-02`: Office alias consumers      | Proposed    | Group consumers and record removal evidence per alias                           |
+| 4        | `LINT-01`: library Query checks       | Proposed    | Evaluate existing plugin rules before custom scanners                           |
+| 5        | `QUERY-03`: backup list and mutations | Proposed    | Inventory mutation invalidation and reload callers                              |
+| 6        | `QUERY-04`: disk usage and job events | Proposed    | Design the first bounded Query/WS reconciliation path                           |
 
 These IDs identify backlog entries, not requirements or work orders.
 `Proposed` means no implementation assignment exists.
 Use `planned` only with a reviewed delivery package, `in_progress` with an assignee, and `done` with a merged PR.
+
+[query02-assignee]: https://github.com/carlosflorencio
+[query02-pr]: https://github.com/kdlbs/kandev/pull/4225
+
 Use `blocked` or `deferred` with a reason and a next review date.
 
 ## Maintenance procedure

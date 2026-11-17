@@ -33,12 +33,15 @@ func TestRemoteControlHandshake(t *testing.T) {
 		server := newFakeSSHServer(t, nil)
 		server.forwardTo(strings.TrimPrefix(httpServer.URL, "http://"))
 
-		token, err := remoteControlHandshake(context.Background(), server.dial(t), 39429, "nonce-abc")
+		result, err := remoteControlHandshake(context.Background(), server.dial(t), 39429, "nonce-abc")
 		if err != nil {
 			t.Fatalf("remoteControlHandshake: %v", err)
 		}
-		if token != "handshake-token" {
-			t.Fatalf("token = %q", token)
+		if result.Token != "handshake-token" {
+			t.Fatalf("token = %q", result.Token)
+		}
+		if result.Launch != nil {
+			t.Fatalf("launch receipt = %#v, want nil for a launch that did not request proof", result.Launch)
 		}
 		if gotPath != "/auth/handshake" {
 			t.Fatalf("path = %q", gotPath)
@@ -218,6 +221,7 @@ func TestBuildSSHCreateInstanceRequestMapsEveryField(t *testing.T) {
 		Metadata: map[string]interface{}{
 			MetadataKeyBaseBranches: map[string]string{"repo-a": "develop"},
 		},
+		DurableJournalOwnerID: "environment-9",
 	}
 
 	got := buildSSHCreateInstanceRequest(req, "/remote/task", "/remote/agentctl")
@@ -227,6 +231,9 @@ func TestBuildSSHCreateInstanceRequestMapsEveryField(t *testing.T) {
 	}
 	if got.WorkspacePath != "/remote/task" {
 		t.Fatalf("WorkspacePath = %q", got.WorkspacePath)
+	}
+	if got.DurableJournalPath != "/remote/task/.kandev/agentctl-journals/environment-9/delivery.bbolt" {
+		t.Fatalf("DurableJournalPath = %q", got.DurableJournalPath)
 	}
 	if got.AgentType != "opencode" {
 		t.Fatalf("AgentType = %q", got.AgentType)

@@ -32,6 +32,24 @@ type providerSelectionReader struct {
 	err       error
 }
 
+type providerOpenCodeSelectionStore struct {
+	selection managedruntime.OpenCodeSelection
+	err       error
+}
+
+func (s providerOpenCodeSelectionStore) Get(context.Context, string, string) (managedruntime.Selection, bool, error) {
+	return managedruntime.Selection{}, false, nil
+}
+
+func (s providerOpenCodeSelectionStore) Save(context.Context, string, string, string) error {
+	return nil
+}
+func (s providerOpenCodeSelectionStore) Delete(context.Context, string, string) error { return nil }
+
+func (s providerOpenCodeSelectionStore) GetOpenCodeSelection(context.Context) (managedruntime.OpenCodeSelection, bool, error) {
+	return s.selection, s.err == nil, s.err
+}
+
 func (s providerSelectionReader) Get(
 	context.Context,
 	string,
@@ -190,6 +208,33 @@ func TestResolveProviderCommandFailsClosedOnSelectionReadError(t *testing.T) {
 	args, _, ok := reg.resolveProviderCommand(context.Background(), agent.ID())
 	if ok || args != nil {
 		t.Fatalf("resolveProviderCommand = (%v, ..., %v), want fail closed", args, ok)
+	}
+}
+
+func TestResolveProviderCommandUsesSelectedOpenCodeFamily(t *testing.T) {
+	reg := NewRegistry(newTestLogger())
+	openCode := agents.NewOpenCodeACP()
+	if err := reg.Register(openCode); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	reg.SetManagedRuntimeSelectionStore(providerOpenCodeSelectionStore{selection: managedruntime.OpenCodeSelection{
+		SchemaVersion: 1, Family: managedruntime.OpenCodeFamilyV2, Source: managedruntime.OpenCodeSourceManaged,
+		Package: "@opencode/cli", SelectedVersion: "2.0.18", AppliedDefaultVersion: "2.0.18", Revision: 1,
+	}})
+
+	args, _, ok := reg.resolveProviderCommand(context.Background(), openCode.ID())
+	if !ok {
+		t.Fatal("resolveProviderCommand returned !ok")
+	}
+	want := []string{"npx", "--yes", "--prefer-offline", "--prefix", managedruntime.NPMProjectPrefix,
+		"@opencode/cli@2.0.18", "acp", "--print-logs"}
+	if len(args) != len(want) {
+		t.Fatalf("command args = %#v, want %#v", args, want)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("command args = %#v, want %#v", args, want)
+		}
 	}
 }
 
@@ -379,5 +424,91 @@ func TestProvide_DevModeDoesNotMockCanonicalsByDefault(t *testing.T) {
 		if _, isMock := ag.(*agents.MockAgent); isMock {
 			t.Errorf("canonical %q should remain the real agent when KANDEV_MOCK_PROVIDERS is unset, got MockAgent", id)
 		}
+	}
+}
+
+func TestProvide_E2ECopilotIdentitySortsAfterDefaultAgent(t *testing.T) {
+	t.Setenv("KANDEV_MOCK_AGENT", "only")
+	t.Setenv("KANDEV_E2E_MOCK", "true")
+	t.Setenv("KANDEV_E2E_MOCK_COPILOT", "true")
+
+	reg, cleanup, err := Provide(newTestLogger())
+	if err != nil {
+		t.Fatalf("Provide() error: %v", err)
+	}
+	defer cleanup() //nolint:errcheck
+
+	copilot, ok := reg.Get(agents.CopilotACPAgentID)
+	if !ok {
+		t.Fatal("expected the disposable Copilot identity")
+	}
+	if _, ok := copilot.(*agents.MockAgent); !ok {
+		t.Fatalf("Copilot E2E identity = %T, want the mock ACP peer", copilot)
+	}
+	mock, ok := reg.Get("mock-agent")
+	if !ok {
+		t.Fatal("mock-agent missing")
+	}
+	if copilot.DisplayOrder() <= mock.DisplayOrder() {
+		t.Fatalf("Copilot display order %d must sort after mock-agent %d so the E2E seed keeps the default profile",
+			copilot.DisplayOrder(), mock.DisplayOrder())
+	}
+}
+
+func TestProvide_E2ECopilotIdentityRequiresBothFlags(t *testing.T) {
+	t.Setenv("KANDEV_MOCK_AGENT", "only")
+	t.Setenv("KANDEV_E2E_MOCK", "true")
+	t.Setenv("KANDEV_E2E_MOCK_COPILOT", "")
+
+	reg, cleanup, err := Provide(newTestLogger())
+	if err != nil {
+		t.Fatalf("Provide() error: %v", err)
+	}
+	defer cleanup() //nolint:errcheck
+	if _, ok := reg.Get(agents.CopilotACPAgentID); ok {
+		t.Fatal("Copilot identity must require the explicit E2E flag")
+	}
+}
+
+func TestProvide_E2EDevinIdentitySortsAfterDefaultAgent(t *testing.T) {
+	t.Setenv("KANDEV_MOCK_AGENT", "only")
+	t.Setenv("KANDEV_E2E_MOCK", "true")
+	t.Setenv("KANDEV_E2E_MOCK_DEVIN", "true")
+
+	reg, cleanup, err := Provide(newTestLogger())
+	if err != nil {
+		t.Fatalf("Provide() error: %v", err)
+	}
+	defer cleanup() //nolint:errcheck
+
+	devin, ok := reg.Get(agents.DevinACPAgentID)
+	if !ok {
+		t.Fatal("expected the disposable Devin identity")
+	}
+	if _, ok := devin.(*agents.MockAgent); !ok {
+		t.Fatalf("Devin E2E identity = %T, want the mock ACP peer", devin)
+	}
+	mock, ok := reg.Get("mock-agent")
+	if !ok {
+		t.Fatal("mock-agent missing")
+	}
+	if devin.DisplayOrder() <= mock.DisplayOrder() {
+		t.Fatalf("Devin display order %d must sort after mock-agent %d so the E2E seed keeps the default profile",
+			devin.DisplayOrder(), mock.DisplayOrder())
+	}
+}
+
+func TestProvide_E2EDevinIdentityRequiresBothFlags(t *testing.T) {
+	t.Setenv("KANDEV_MOCK_AGENT", "only")
+	t.Setenv("KANDEV_E2E_MOCK", "true")
+	t.Setenv("KANDEV_E2E_MOCK_DEVIN", "")
+
+	reg, cleanup, err := Provide(newTestLogger())
+	if err != nil {
+		t.Fatalf("Provide() error: %v", err)
+	}
+	defer cleanup() //nolint:errcheck
+	if _, ok := reg.Get(agents.DevinACPAgentID); ok {
+		t.Fatal("Devin identity must require the explicit E2E flag")
 	}
 }

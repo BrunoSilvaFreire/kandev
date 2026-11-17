@@ -16,11 +16,16 @@ import { useChatMotion } from "@/hooks/use-chat-motion";
 import { ChatMotionProvider } from "./chat-motion";
 import { SessionPanelContent } from "@kandev/ui/pannel-session";
 import type { Message, TaskSessionState } from "@/lib/types/http";
+import { parseTurnTimestamp } from "@/lib/state/slices/session/turn-actions";
+import { useAppStore } from "@/components/state-provider";
+import { useSessionTurnChanges } from "@/hooks/domains/session/use-turn-changes";
+import { TurnChangedFilesCard } from "./turn-changed-files-card";
+import { isTurnChangeCardVisible } from "@/lib/turn-changes/projection";
 import type { RenderItem } from "@/hooks/use-processed-messages";
 import { OLDER_PAGE_LIMIT, useLazyLoadMessages } from "@/hooks/use-lazy-load-messages";
 import { useSessionTurn } from "@/hooks/domains/session/use-session-turn";
 import { MessageListFooter } from "./message-list-footer";
-import { useNativeScrollManagement } from "./message-list-native-scroll";
+import { findMessageRow, useNativeScrollManagement } from "./message-list-native-scroll";
 import { scheduleAfterPanelRestore, useActivationPending } from "./transcript-auto-scroll";
 import { useTranscriptAutoScrollEnabled } from "./use-transcript-auto-scroll-enabled";
 import { useDockviewStore } from "@/lib/state/dockview-store";
@@ -28,6 +33,7 @@ import {
   type MessageListProps,
   type MessageListHandle,
   type LastPromptEdge,
+  type PromptNeighbors,
   MessageListStatus,
   MessageItem,
   UnreadDivider,
@@ -42,48 +48,87 @@ import {
   filterLaunchErrorItems,
   filterLaunchErrorMessages,
   resolveLastPromptEdge,
+  findPromptNeighbors,
+  resolveUnloadedPromptEdge,
   isElementFullyVisible,
 } from "./message-list-shared";
 
 const DIVIDER_SETTLING_WINDOW_MS = 4000;
 
-/** Notifies `onLastPromptEdgeChange`/`onFirstMessageHiddenChange` whenever the
- * last-prompt or first message crosses the container's viewport edges, so
- * the composer's scroll buttons and the anchored-bar affordance know when to
- * show themselves. A single scroll/resize listener drives both checks. */
-function useTranscriptEdgeTracking({
-  scrollRef,
-  lastPromptMessageId,
-  onLastPromptEdgeChange,
-  firstMessageId,
-  onFirstMessageHiddenChange,
-  hasContent,
-  onLatestVisibilityChange,
-}: {
-  scrollRef: React.RefObject<HTMLDivElement | null>;
+type PromptEdgeTrackingOptions = {
   lastPromptMessageId: string | null | undefined;
   onLastPromptEdgeChange: ((edge: LastPromptEdge) => void) | undefined;
   firstMessageId: string | null | undefined;
   onFirstMessageHiddenChange: ((isHidden: boolean) => void) | undefined;
   hasContent: boolean;
   onLatestVisibilityChange: ((isVisible: boolean) => void) | undefined;
-}) {
+  prompt?: Message | null;
+  unloaded?: boolean;
+  items: RenderItem[];
+};
+
+function resolveTrackedPromptEdge(
+  container: HTMLElement,
+  messageId: string | null | undefined,
+  neighbors: PromptNeighbors | null,
+  olderRow: HTMLElement | null,
+  newerRow: HTMLElement | null,
+): LastPromptEdge {
+  const row = findMessageRow(container, messageId ?? null);
+  if (row) return resolveLastPromptEdge(container, row);
+  if (!neighbors || (neighbors.unordered && (!neighbors.olderKey || !neighbors.newerKey)))
+    return "visible";
+  return resolveUnloadedPromptEdge(container, olderRow, newerRow);
+}
+
+function observeTrackedRows(
+  observer: ResizeObserver,
+  last: HTMLElement | null,
+  older: HTMLElement | null,
+  newer: HTMLElement | null,
+  first: HTMLElement | null,
+) {
+  if (last) observer.observe(last);
+  if (older && older !== last) observer.observe(older);
+  if (newer && newer !== older && newer !== last) observer.observe(newer);
+  if (first && first !== last && first !== older && first !== newer) observer.observe(first);
+}
+
+/** Tracks prompt edges and scroll-position affordances within this transcript. */
+export function useTranscriptEdgeTracking(
+  scrollRef: React.RefObject<HTMLDivElement | null>,
+  {
+    lastPromptMessageId,
+    onLastPromptEdgeChange,
+    firstMessageId,
+    onFirstMessageHiddenChange,
+    hasContent,
+    onLatestVisibilityChange,
+    prompt,
+    unloaded,
+    items,
+  }: PromptEdgeTrackingOptions,
+) {
   useEffect(() => {
     const container = scrollRef.current;
-    const lastTarget = lastPromptMessageId
-      ? document.getElementById(`msg-${lastPromptMessageId}`)
-      : null;
-    const firstTarget = firstMessageId ? document.getElementById(`msg-${firstMessageId}`) : null;
-    if (!container || !lastTarget) onLastPromptEdgeChange?.("visible");
-    if (!container || !firstTarget) onFirstMessageHiddenChange?.(false);
     if (!container) {
+      onLastPromptEdgeChange?.("visible");
+      onFirstMessageHiddenChange?.(false);
       onLatestVisibilityChange?.(false);
       return;
     }
-
+    const lastTarget = findMessageRow(container, lastPromptMessageId ?? null);
+    const firstTarget = findMessageRow(container, firstMessageId ?? null);
+    const neighbors = unloaded && prompt && !lastTarget ? findPromptNeighbors(items, prompt) : null;
+    const olderRow = findMessageRow(container, neighbors?.olderKey ?? null);
+    const newerRow = findMessageRow(container, neighbors?.newerKey ?? null);
     const update = () => {
-      if (lastTarget) onLastPromptEdgeChange?.(resolveLastPromptEdge(container, lastTarget));
-      if (firstTarget) onFirstMessageHiddenChange?.(!isElementFullyVisible(container, firstTarget));
+      onLastPromptEdgeChange?.(
+        resolveTrackedPromptEdge(container, lastPromptMessageId, neighbors, olderRow, newerRow),
+      );
+      onFirstMessageHiddenChange?.(
+        firstTarget ? !isElementFullyVisible(container, firstTarget) : false,
+      );
       onLatestVisibilityChange?.(
         hasTranscriptContentBelowViewport({
           hasContent,
@@ -99,8 +144,7 @@ function useTranscriptEdgeTracking({
     resizeObserver.observe(container);
     const content = container.querySelector<HTMLElement>("[data-chat-content]");
     if (content) resizeObserver.observe(content);
-    if (lastTarget) resizeObserver.observe(lastTarget);
-    if (firstTarget && firstTarget !== lastTarget) resizeObserver.observe(firstTarget);
+    observeTrackedRows(resizeObserver, lastTarget, olderRow, newerRow, firstTarget);
     return () => {
       container.removeEventListener("scroll", update);
       resizeObserver.disconnect();
@@ -111,6 +155,9 @@ function useTranscriptEdgeTracking({
     onLastPromptEdgeChange,
     firstMessageId,
     onFirstMessageHiddenChange,
+    prompt,
+    unloaded,
+    items,
     hasContent,
     onLatestVisibilityChange,
   ]);
@@ -134,6 +181,8 @@ type NativeMessageListScrollParams = {
   isLoadingMore: boolean;
   loadMore: () => Promise<number>;
   lastPromptMessageId: string | null | undefined;
+  lastPromptMessage: Message | null | undefined;
+  lastPromptUnloaded: boolean | undefined;
   onLastPromptEdgeChange: ((edge: LastPromptEdge) => void) | undefined;
   firstMessageId: string | null | undefined;
   onFirstMessageHiddenChange: ((isHidden: boolean) => void) | undefined;
@@ -272,6 +321,8 @@ function useNativeMessageListScroll(params: NativeMessageListScrollParams) {
     isLoadingMore,
     loadMore,
     lastPromptMessageId,
+    lastPromptMessage,
+    lastPromptUnloaded,
     onLastPromptEdgeChange,
     firstMessageId,
     onFirstMessageHiddenChange,
@@ -329,12 +380,14 @@ function useNativeMessageListScroll(params: NativeMessageListScrollParams) {
     }),
     [claimReaderPosition, handleScrollToMessage, handleScrollToLatest],
   );
-  useTranscriptEdgeTracking({
-    scrollRef,
+  useTranscriptEdgeTracking(scrollRef, {
     lastPromptMessageId,
     onLastPromptEdgeChange,
     firstMessageId,
     onFirstMessageHiddenChange,
+    prompt: lastPromptMessage,
+    unloaded: lastPromptUnloaded,
+    items,
     hasContent: items.length > 0,
     onLatestVisibilityChange,
   });
@@ -418,6 +471,10 @@ type NativeMessageListBodyProps = {
   sessionState?: TaskSessionState;
   worktreePath?: string;
   onOpenFile?: (path: string, repo?: string) => void;
+  onOpenHistoricalDiff?: MessageListProps["onOpenHistoricalDiff"];
+  turnChangeSummaries: NonNullable<MessageListProps["turnChangeSummaries"]>;
+  messageHistoryHasMore: boolean;
+  showTurnChangedFiles: boolean;
   hasMore: boolean;
   isLoadingMore: boolean;
   isInitialLoading: boolean;
@@ -598,6 +655,9 @@ function NativeMessageListBody({
   sessionState,
   worktreePath,
   onOpenFile,
+  onOpenHistoricalDiff,
+  turnChangeSummaries,
+  showTurnChangedFiles,
   hasMore,
   isLoadingMore,
   isInitialLoading,
@@ -639,25 +699,26 @@ function NativeMessageListBody({
         showRecovery={showRecovery}
       />
 
-      {items.map((item) => (
-        <MessageRow
-          key={getItemKey(item)}
-          item={item}
-          sessionId={sessionId}
-          permissionsByToolCallId={permissionsByToolCallId}
-          childrenByParentToolCallId={childrenByParentToolCallId}
-          taskId={taskId}
-          worktreePath={worktreePath}
-          onOpenFile={onOpenFile}
-          isLastGroup={item.type === "turn_group" && item.id === lastTurnGroupId}
-          activeTurnId={activeTurnId}
-          streamingMessageId={streamingMessageId}
-          onScrollToMessage={onScrollToMessage}
-          dividerBeforeItemKey={dividerBeforeItemKey}
-        />
-      ))}
+      <TranscriptMessageItems
+        items={items}
+        permissionsByToolCallId={permissionsByToolCallId}
+        childrenByParentToolCallId={childrenByParentToolCallId}
+        taskId={taskId}
+        sessionId={sessionId}
+        worktreePath={worktreePath}
+        onOpenFile={onOpenFile}
+        onOpenHistoricalDiff={onOpenHistoricalDiff}
+        turnChangeSummaries={turnChangeSummaries}
+        messageHistoryHasMore={hasMore}
+        showTurnChangedFiles={showTurnChangedFiles}
+        lastTurnGroupId={lastTurnGroupId}
+        activeTurnId={activeTurnId}
+        streamingMessageId={streamingMessageId}
+        onScrollToMessage={onScrollToMessage}
+        dividerBeforeItemKey={dividerBeforeItemKey}
+      />
 
-      <MessageListFooter
+      <NativeMessageListFooter
         sessionState={sessionState}
         sessionId={sessionId}
         messages={messages}
@@ -668,13 +729,203 @@ function NativeMessageListBody({
         launchErrorOccurredAt={launchErrorOccurredAt}
       />
 
-      {/* Bottom anchor keeps the view pinned while auto-scroll is enabled.
-          The scroll container disables anchoring entirely while it is off,
-          so status/footer updates cannot choose a different anchor and move
-          the frozen transcript. */}
-      <div style={{ overflowAnchor: autoScrollEnabled ? "auto" : "none", height: 1 }} />
+      <TranscriptAutoScrollAnchor enabled={autoScrollEnabled} />
     </div>
   );
+}
+
+// The anchor owns the transcript position only while auto-scroll is enabled.
+function TranscriptAutoScrollAnchor({ enabled }: { enabled: boolean }) {
+  return <div style={{ overflowAnchor: enabled ? "auto" : "none", height: 1 }} />;
+}
+
+type TranscriptMessageItemsProps = Pick<
+  NativeMessageListBodyProps,
+  | "items"
+  | "permissionsByToolCallId"
+  | "childrenByParentToolCallId"
+  | "taskId"
+  | "sessionId"
+  | "worktreePath"
+  | "onOpenFile"
+  | "onOpenHistoricalDiff"
+  | "turnChangeSummaries"
+  | "messageHistoryHasMore"
+  | "showTurnChangedFiles"
+  | "lastTurnGroupId"
+  | "activeTurnId"
+  | "streamingMessageId"
+  | "onScrollToMessage"
+  | "dividerBeforeItemKey"
+>;
+
+function TranscriptMessageItems({
+  items,
+  permissionsByToolCallId,
+  childrenByParentToolCallId,
+  taskId,
+  sessionId,
+  worktreePath,
+  onOpenFile,
+  onOpenHistoricalDiff,
+  turnChangeSummaries,
+  messageHistoryHasMore,
+  showTurnChangedFiles,
+  lastTurnGroupId,
+  activeTurnId,
+  streamingMessageId,
+  onScrollToMessage,
+  dividerBeforeItemKey,
+}: TranscriptMessageItemsProps) {
+  const fallbackByItem = new Map<number, NonNullable<MessageListProps["turnChangeSummaries"]>>();
+  if (showTurnChangedFiles && sessionId) {
+    turnChangeSummaries.forEach((summary) => {
+      if (!isTurnChangeCardVisible(summary)) return;
+      if (
+        !shouldRenderTurnChangeFallback(
+          summary.final_assistant_message_id,
+          items,
+          messageHistoryHasMore,
+        )
+      )
+        return;
+      const index = turnChangeFallbackIndex(items, summary.turn_id, summary.terminal_at);
+      if (index < 0) return;
+      const bucket = fallbackByItem.get(index) ?? [];
+      bucket.push(summary);
+      fallbackByItem.set(index, bucket);
+    });
+  }
+  return items.map((item, itemIndex) => (
+    <div key={getItemKey(item)}>
+      <MessageRow
+        item={item}
+        sessionId={sessionId}
+        permissionsByToolCallId={permissionsByToolCallId}
+        childrenByParentToolCallId={childrenByParentToolCallId}
+        taskId={taskId}
+        worktreePath={worktreePath}
+        onOpenFile={onOpenFile}
+        isLastGroup={item.type === "turn_group" && item.id === lastTurnGroupId}
+        activeTurnId={activeTurnId}
+        streamingMessageId={streamingMessageId}
+        onScrollToMessage={onScrollToMessage}
+        dividerBeforeItemKey={dividerBeforeItemKey}
+      />
+      <TurnChangedFilesAfterMessage
+        item={item}
+        sessionId={sessionId}
+        summaries={turnChangeSummaries}
+        enabled={showTurnChangedFiles}
+        onOpenDiff={onOpenHistoricalDiff}
+      />
+      {(fallbackByItem.get(itemIndex) ?? []).map((summary) => (
+        <div
+          key={`turn-change-fallback-${summary.id}`}
+          data-transcript-fallback-anchor={summary.fallback_anchor}
+        >
+          <TurnChangedFilesCard
+            sessionId={sessionId!}
+            summary={summary}
+            onOpenDiff={onOpenHistoricalDiff ?? NOOP_HISTORICAL_DIFF}
+          />
+        </div>
+      ))}
+    </div>
+  ));
+}
+
+export function shouldRenderTurnChangeFallback(
+  finalAssistantMessageID: string | undefined,
+  items: RenderItem[],
+  messageHistoryHasMore: boolean,
+): boolean {
+  if (
+    finalAssistantMessageID &&
+    items.some((item) => item.type === "message" && item.message.id === finalAssistantMessageID)
+  )
+    return false;
+  // The anchor may be in an older message page. Wait until history is complete
+  // before treating its absence as a genuinely reply-less terminal turn.
+  return !messageHistoryHasMore;
+}
+
+export function turnChangeFallbackIndex(
+  items: RenderItem[],
+  turnId: string,
+  terminalAt?: string,
+): number {
+  let matchingTurnIndex = -1;
+  items.forEach((item, index) => {
+    if (item.type === "turn_group" && item.turnId === turnId) matchingTurnIndex = index;
+    else if (item.type === "message" && item.message.turn_id === turnId) matchingTurnIndex = index;
+  });
+  if (matchingTurnIndex >= 0) return matchingTurnIndex;
+  const terminalTime = parseTurnTimestamp(terminalAt);
+  if (terminalTime === null) return items.length - 1;
+  let lastBeforeTerminal = -1;
+  items.forEach((item, index) => {
+    const latestTime = messagesInRenderItem(item).reduce<bigint | null>((latest, message) => {
+      const timestamp = parseTurnTimestamp(message.created_at);
+      if (timestamp === null) return latest;
+      return latest === null || timestamp > latest ? timestamp : latest;
+    }, null);
+    if (latestTime !== null && latestTime <= terminalTime) lastBeforeTerminal = index;
+  });
+  return lastBeforeTerminal;
+}
+
+function messagesInRenderItem(item: RenderItem): Message[] {
+  if (item.type === "message") return [item.message];
+  if (item.type === "turn_group") return item.messages;
+  return [];
+}
+
+function NativeMessageListFooter(props: {
+  sessionState?: TaskSessionState;
+  sessionId: string | null;
+  messages: Message[];
+  isWorking: boolean;
+  footerActionMessages?: Message[];
+  launchErrorOwned: boolean;
+  launchErrorStamp?: string;
+  launchErrorOccurredAt?: string;
+}) {
+  return <MessageListFooter {...props} />;
+}
+
+type TurnChangedFilesTranscriptProps = {
+  sessionId: string | null;
+  summaries: NonNullable<MessageListProps["turnChangeSummaries"]>;
+  enabled: boolean;
+  onOpenDiff: MessageListProps["onOpenHistoricalDiff"];
+};
+
+const NOOP_HISTORICAL_DIFF = () => {};
+
+function TurnChangedFilesAfterMessage({
+  item,
+  sessionId,
+  summaries,
+  enabled,
+  onOpenDiff,
+}: TurnChangedFilesTranscriptProps & { item: RenderItem }) {
+  if (!enabled || !sessionId || item.type !== "message" || item.message.author_type !== "agent") {
+    return null;
+  }
+  return summaries
+    .filter(
+      (summary) =>
+        summary.final_assistant_message_id === item.message.id && isTurnChangeCardVisible(summary),
+    )
+    .map((summary) => (
+      <TurnChangedFilesCard
+        key={summary.id}
+        sessionId={sessionId}
+        summary={summary}
+        onOpenDiff={onOpenDiff ?? NOOP_HISTORICAL_DIFF}
+      />
+    ));
 }
 
 /**
@@ -695,6 +946,7 @@ export const NativeMessageList = memo(
       childrenByParentToolCallId,
       taskId,
       sessionId,
+      detailActive,
       messagesLoading,
       historyRefreshPending = false,
       historyStatus = "ready",
@@ -704,7 +956,10 @@ export const NativeMessageList = memo(
       sessionState,
       worktreePath,
       onOpenFile,
+      onOpenHistoricalDiff,
       lastPromptMessageId,
+      lastPromptMessage,
+      lastPromptUnloaded,
       onLastPromptEdgeChange,
       firstMessageId,
       onFirstMessageHiddenChange,
@@ -720,6 +975,8 @@ export const NativeMessageList = memo(
     ref,
   ) {
     const scrollRef = useRef<HTMLDivElement>(null);
+    const showTurnChangedFiles = useAppStore((state) => state.userSettings.showTurnChangedFiles);
+    const turnChanges = useSessionTurnChanges(sessionId, { detailActive });
 
     const visibleItems = useMemo(
       () =>
@@ -736,6 +993,14 @@ export const NativeMessageList = memo(
         ),
       [messages, launchErrorOwned, launchErrorStamp, launchErrorOccurredAt],
     );
+    useEffect(() => {
+      const visibleTurnIds = visibleItems.flatMap((item) => {
+        if (item.type === "turn_group") return item.turnId ? [item.turnId] : [];
+        if (item.type === "message") return item.message.turn_id ? [item.message.turn_id] : [];
+        return [];
+      });
+      void turnChanges.ensureTurnsLoaded(visibleTurnIds);
+    }, [visibleItems, turnChanges.ensureTurnsLoaded, turnChanges.summaries]);
     const visibleFooterActionMessages = useMemo(
       () =>
         filterLaunchErrorMessages(
@@ -780,6 +1045,8 @@ export const NativeMessageList = memo(
         isLoadingMore,
         loadMore,
         lastPromptMessageId,
+        lastPromptMessage,
+        lastPromptUnloaded,
         onLastPromptEdgeChange,
         firstMessageId,
         onFirstMessageHiddenChange,
@@ -800,6 +1067,7 @@ export const NativeMessageList = memo(
         ref={scrollRef}
         sessionId={sessionId ?? undefined}
         tabIndex={-1}
+        selectionDockHost
         className={`relative chat-message-list p-0 ${
           autoScrollEnabled &&
           (!motionEnabled || messagesLoading || historyRefreshPending || isLoadingMore)
@@ -826,6 +1094,12 @@ export const NativeMessageList = memo(
             sessionState={sessionState}
             worktreePath={worktreePath}
             onOpenFile={onOpenFile}
+            onOpenHistoricalDiff={onOpenHistoricalDiff}
+            turnChangeSummaries={turnChanges.summaries.filter((summary) =>
+              isTurnChangeCardVisible(summary),
+            )}
+            messageHistoryHasMore={hasMore}
+            showTurnChangedFiles={showTurnChangedFiles}
             hasMore={hasMore}
             isLoadingMore={isLoadingMore}
             isInitialLoading={isInitialLoading}

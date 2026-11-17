@@ -36,6 +36,9 @@ type ProviderUsage struct {
 	Balances     []Balance           `json:"balances,omitempty"`
 	Subscription *Subscription       `json:"subscription,omitempty"`
 	FetchedAt    time.Time           `json:"fetched_at"`
+	// Stale marks a preserved success served while the provider refused a
+	// refresh: the reading is real, but FetchedAt may be well behind now.
+	Stale bool `json:"stale,omitempty"`
 }
 
 // Balance is a prepaid amount left on the account. It is informational and

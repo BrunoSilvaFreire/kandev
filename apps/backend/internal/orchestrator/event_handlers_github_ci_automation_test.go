@@ -1603,6 +1603,8 @@ func TestHandleTaskPRCIAutomationAutoMergeUsesPartialSyncMatch(t *testing.T) {
 		HeadSHA:        "head-a",
 		LastSyncedAt:   &now,
 	}
+	stale := *pr
+	stale.LastSyncedAt = nil
 	ghSvc := &mockGitHubService{
 		ciOptionsResp: &github.TaskCIOptionsResponse{
 			TaskID:           "task-1",
@@ -1613,8 +1615,11 @@ func TestHandleTaskPRCIAutomationAutoMergeUsesPartialSyncMatch(t *testing.T) {
 	}
 	svc.SetGitHubService(ghSvc)
 
-	if err := svc.handleTaskPRCIAutomation(ctx, pr); err != nil {
+	if err := svc.handleTaskPRCIAutomation(ctx, &stale); err != nil {
 		t.Fatalf("handle auto-merge: %v", err)
+	}
+	if ghSvc.triggerPRSyncAllCalls != 1 {
+		t.Fatalf("sync calls = %d, want 1", ghSvc.triggerPRSyncAllCalls)
 	}
 	if ghSvc.mergeCalls != 1 {
 		t.Fatalf("expected matching partial sync result to merge, got %d calls", ghSvc.mergeCalls)
@@ -2424,7 +2429,7 @@ func TestHandleTaskPRCIAutomationAtRoundCapReplacesPendingAutoFixForWaitingSessi
 	seedTaskAndSession(t, repo, "task-1", "session-1", models.TaskSessionStateWaitingForInput)
 	agentMgr := &mockAgentManager{isAgentRunning: true, repoForExecutionLookup: repo, promptDone: make(chan struct{})}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	seedExecutorRunning(t, repo, "session-1", "task-1", "exec-1")
 	session, err := repo.GetTaskSession(ctx, "session-1")
 	if err != nil {
@@ -2506,7 +2511,7 @@ func TestHandleTaskPRCIAutomationReplacesPendingAutoFixBeforeDirectPrompt(t *tes
 	seedTaskAndSession(t, repo, "task-1", "session-1", models.TaskSessionStateWaitingForInput)
 	agentMgr := &mockAgentManager{isAgentRunning: true, repoForExecutionLookup: repo, promptDone: make(chan struct{})}
 	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	seedExecutorRunning(t, repo, "session-1", "task-1", "exec-1")
 	session, err := repo.GetTaskSession(ctx, "session-1")
 	if err != nil {
@@ -2723,7 +2728,7 @@ func TestDispatchCIAutomationPromptForPRRecordsUserMessageBeforeDirectPrompt(t *
 	agentMgr := &mockAgentManager{isAgentRunning: true, repoForExecutionLookup: repo}
 	svc := createTestService(repo, newMockStepGetter(), newMockTaskRepo())
 	svc.agentManager = agentMgr
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	messageCreator := &mockMessageCreator{}
 	svc.messageCreator = messageCreator
 	seedExecutorRunning(t, repo, "session-1", "task-1", "exec-1")
@@ -2776,7 +2781,7 @@ func TestDispatchCIAutomationPromptForPRRecordsUserMessageBeforeDirectPromptFail
 	}
 	svc := createTestService(repo, newMockStepGetter(), newMockTaskRepo())
 	svc.agentManager = agentMgr
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	messageCreator := &mockMessageCreator{}
 	svc.messageCreator = messageCreator
 	seedExecutorRunning(t, repo, "session-1", "task-1", "exec-1")
@@ -3400,7 +3405,7 @@ func TestHandleTaskCIOptionsUpdatedRecordsPartialSyncFailureOnlyForUnsyncedPRs(t
 	}
 }
 
-func TestStartTaskPRCIAutomationSkipsDuplicateInFlightPR(t *testing.T) {
+func TestStartTaskPRCIAutomationCoalescesDuplicateInFlightPR(t *testing.T) {
 	ctx := context.Background()
 	repo := setupTestRepo(t)
 	seedTaskAndSession(t, repo, "task-1", "session-1", models.TaskSessionStateRunning)
@@ -3422,8 +3427,9 @@ func TestStartTaskPRCIAutomationSkipsDuplicateInFlightPR(t *testing.T) {
 
 	close(block)
 	waitForCIAutomationIdle(t, svc, "task-1|repo-1|42", 200*time.Millisecond)
-	svc.startTaskPRCIAutomation(ctx, pr)
 	waitForCIOptionsCalls(t, ghSvc, 2, 200*time.Millisecond)
+	svc.startTaskPRCIAutomation(ctx, pr)
+	waitForCIOptionsCalls(t, ghSvc, 3, 200*time.Millisecond)
 }
 
 func waitForCIOptionsCalls(t *testing.T, ghSvc *mockGitHubService, want int, timeout time.Duration) {
@@ -3480,7 +3486,7 @@ func TestHandleTaskPRCIAutoFixDirectDispatchPersistsWideMetadataEndToEnd(t *test
 	agentMgr := &mockAgentManager{isAgentRunning: true, repoForExecutionLookup: repo}
 	svc := createTestService(repo, newMockStepGetter(), newMockTaskRepo())
 	svc.agentManager = agentMgr
-	svc.executor = executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{})
+	svc.executor = withTestCapabilities(executor.NewExecutor(agentMgr, repo, testLogger(), executor.ExecutorConfig{}))
 	messageCreator := &mockMessageCreator{}
 	svc.messageCreator = messageCreator
 	seedExecutorRunning(t, repo, "session-1", "task-1", "exec-1")

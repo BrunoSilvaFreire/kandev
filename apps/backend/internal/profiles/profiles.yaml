@@ -37,6 +37,21 @@
 # go here as `KANDEV_FEATURES_<NAME>` — the backend's config package
 # maps them to `features.<name>` Viper keys automatically.
 features:
+  KANDEV_FEATURES_PROVIDER_KEYWORD_CONTEXT:
+    prod: "false"
+    dev: "false"
+    e2e: "false"
+  KANDEV_FEATURES_WORKSPACE_COLLABORATION:
+    prod: "false"
+    dev:  "false"
+    e2e:  "false"
+
+  # Integrated navigation across existing authorized workspace conversations.
+  KANDEV_FEATURES_INTEGRATED_CONTROL:
+    prod: "false"
+    dev:  "false"
+    e2e:  "false"
+
   # Retains supported language-server leases across browser disconnects. The
   # bounded task-host lifecycle is enabled by default; this restart-required
   # flag remains the operator kill switch.
@@ -91,14 +106,17 @@ features:
     dev:  "false"
     e2e:  "false"
 
-  # Safe continuation of an interrupted native conversation. Explicit opt-in.
-  KANDEV_FEATURES_PROVIDER_INTERRUPTION_CONTINUATION:
-    prod: "false"
-    dev:  "false"
-    e2e:  "false"
-
-  # Normalized background work and subagent lifecycle management.
+  # Normalized background work and subagent lifecycle management. Enabled by
+  # default so inspection is standard behavior; the runtime flag remains an
+  # operator off switch that gates the read/action endpoints as well.
   KANDEV_FEATURES_AGENT_BACKGROUND_WORK:
+    prod: "true"
+    dev:  "true"
+    e2e:  "true"
+
+  # Kandev integration plugin for supported OpenCode v2 task launches. Off in
+  # every shipped profile until packaged conformance and operator docs exist.
+  KANDEV_FEATURES_OPENCODE_PLUGIN:
     prod: "false"
     dev:  "false"
     e2e:  "false"
@@ -146,6 +164,40 @@ features:
     dev:  "true"
     e2e:  "false"
 
+  # Workspace coordinators: a per-workspace copilot conversation that
+  # proposes ordinary, unstarted tasks for a human to approve. Off in
+  # prod/dev until the feature is user-ready; on in e2e so tests exercise it.
+  KANDEV_FEATURES_COORDINATOR:
+    prod: "false"
+    dev:  "false"
+    e2e:  "true"
+
+  # Coordinator control (phase 2): permissions, watches, standing orders,
+  # goals and the activity log. Only effective together with
+  # KANDEV_FEATURES_COORDINATOR.
+  KANDEV_FEATURES_COORDINATOR_PHASE2:
+    prod: "false"
+    dev:  "false"
+    e2e:  "true"
+
+  # Coordinator autonomy (phase 3): unattended wakes, the spend ceiling and
+  # the automatic decision classes. Only effective together with
+  # KANDEV_FEATURES_COORDINATOR and KANDEV_FEATURES_COORDINATOR_PHASE2.
+  KANDEV_FEATURES_COORDINATOR_PHASE3:
+    prod: "false"
+    dev:  "false"
+    e2e:  "true"
+
+  # Coordinator phase 3.1 (record and measure): pausing a coordinator, the
+  # Projects scope editor, and everything that reads or acts on the recorded
+  # turn ledger. Recording itself runs without it. Off in every shipped
+  # profile; only effective together with KANDEV_FEATURES_COORDINATOR, _PHASE2
+  # and _PHASE3.
+  KANDEV_FEATURES_COORDINATOR_PHASE31:
+    prod: "false"
+    dev:  "false"
+    e2e:  "false"
+
 # ── Mock providers ────────────────────────────────────────────────
 # Swap real third-party services for in-memory fakes. Production
 # leaves all of these unset (real APIs). Dev opts into the mock agent
@@ -160,12 +212,26 @@ mocks:
     dev:  "true"
     e2e:  "only"
 
+  # Register a disposable Copilot settings identity for browser coverage.
+  # Plugin discovery is intercepted by the E2E fixture; no native install or
+  # authentication is required.
+  KANDEV_E2E_MOCK_COPILOT:
+    prod: ""
+    dev:  ""
+    e2e:  "true"
+
   # Mount the /api/v1/_test/* test-harness routes. Hard-gated off in
   # production — never enable on a public backend.
   KANDEV_E2E_MOCK:
     prod: ""
     dev:  ""
     e2e:  "true"
+
+  # Opt-in watchdog acceleration for controlled silent-prompt browser tests.
+  KANDEV_E2E_PROMPT_STALL_TIMEOUT:
+    prod: ""
+    dev:  ""
+    e2e:  ""
 
   # Replace third-party clients with in-memory fakes
   # so e2e specs don't hit live APIs (and dev doesn't need tokens).
@@ -186,10 +252,6 @@ mocks:
     dev:  ""
     e2e:  "true"
   KANDEV_MOCK_SENTRY:
-    prod: ""
-    dev:  ""
-    e2e:  "true"
-  KANDEV_MOCK_AZURE_DEVOPS:
     prod: ""
     dev:  ""
     e2e:  "true"

@@ -27,12 +27,18 @@ func (r *Repository) initSchemaContext(ctx context.Context) error {
 	steps := []func() error{
 		r.initDesktopDiscoverySchema,
 		r.initCoreSchema,
+		r.initBuiltinMCPPreferencesSchema,
 		r.initRepositorySetsSchema,
 		r.initRepositoryBranchPoliciesSchema,
 		r.initPlansSchema,
 		r.initWalkthroughsSchema,
 		r.initDocumentsSchema,
 		r.initSessionSchema,
+		r.initMessageShellOutputSchema,
+		r.initSessionContinuitySchema,
+		r.initSessionCompactionsSchema,
+		r.initAgentDeliverySchema,
+		r.initTurnChangesSchema,
 		r.initDynamicRoutingSchema,
 		r.initStepTransitionsSchema,
 		r.initTaskSessionRoutesSchema,
@@ -41,6 +47,7 @@ func (r *Repository) initSchemaContext(ctx context.Context) error {
 		r.initAttachmentsSchema,
 		r.initPreviewFeedbackSchema,
 		r.initTaskResourceCleanupSchema,
+		r.initTaskTransferSchema,
 		r.initControlServerRecordSchema,
 		r.initGitSchema,
 		r.initReviewSchema,
@@ -55,12 +62,17 @@ func (r *Repository) initSchemaContext(ctx context.Context) error {
 		r.initStepVisitsSchema,
 		r.initTaskActivityIndexes,
 		func() error { return workflowschema.EnsureStepIdentity(r.db, r.migrate) },
+		r.initWorkspaceCollaborationSchema,
 		r.hideBuiltinWorkflows,
 		r.healBuiltinWorkflowStepFlags,
 		r.healBuiltinWorkflowStepParticipantSeats,
 		r.healBuiltinWorkflowStepOnAgentError,
+		r.healBuiltinWorkflowStepOnCommentFanOut,
 		r.normalizeTaskWorktreeOwnership,
 		r.ensureTaskEnvironmentRecoveryClaimsSchema,
+		r.ensureTaskEnvironmentRecoveryArtifactsSchema,
+		r.ensureTaskEnvironmentRecoveryOperationsSchema,
+		r.ensureWorkspaceAdoptionsSchema,
 		r.ensureArchivedBranchCandidatesIndex,
 		r.healDuplicateTaskEnvironments,
 		r.ensureTaskEnvironmentTaskUniqueIndex,
@@ -72,6 +84,7 @@ func (r *Repository) initSchemaContext(ctx context.Context) error {
 		r.initWorkspaceInventoryRecoverySchema,
 		r.initConversationSourceSchema,
 		r.cleanupLegacyConversationJournal,
+		r.initConversationSearch,
 	}
 	// Every boundary is checked before and after its step. The task repository
 	// passes the same context to startup SQL through migrationContext, so a
@@ -89,6 +102,87 @@ func (r *Repository) initSchemaContext(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("startup schema canceled after step %d: %w", index, err)
 		}
+	}
+	return nil
+}
+
+func (r *Repository) ensureTaskEnvironmentRecoveryArtifactsSchema() error {
+	if err := r.migrate.Apply("task_environment_recovery_artifacts.table", `
+		CREATE TABLE IF NOT EXISTS task_environment_recovery_artifacts (
+			task_environment_id TEXT NOT NULL,
+			operation_id TEXT NOT NULL,
+			worktree_id TEXT NOT NULL,
+			owner_task_id TEXT NOT NULL,
+			ownership_generation BIGINT NOT NULL,
+			session_id TEXT NOT NULL,
+			executor_type TEXT NOT NULL,
+			repository_id TEXT NOT NULL,
+			original_path TEXT NOT NULL,
+			replacement_id TEXT NOT NULL,
+			replacement_path TEXT NOT NULL,
+			layout_version INTEGER NOT NULL,
+			provenance TEXT NOT NULL,
+			artifact_paths_json TEXT NOT NULL,
+			created_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL,
+			PRIMARY KEY (task_environment_id, operation_id, worktree_id),
+			FOREIGN KEY (task_environment_id) REFERENCES task_environments(id) ON DELETE CASCADE
+		)`); err != nil {
+		return fmt.Errorf("create task environment recovery artifact registry: %w", err)
+	}
+	if err := r.migrate.Apply("task_environment_recovery_artifacts.owner_index", `
+		CREATE INDEX IF NOT EXISTS idx_task_environment_recovery_artifacts_owner
+			ON task_environment_recovery_artifacts(owner_task_id, ownership_generation, task_environment_id)`); err != nil {
+		return fmt.Errorf("create task environment recovery artifact index: %w", err)
+	}
+	if err := r.migrate.Apply("task_environment_recovery_artifacts.identities", `
+		ALTER TABLE task_environment_recovery_artifacts
+			ADD COLUMN artifact_identities_json TEXT NOT NULL DEFAULT '{}'`); err != nil {
+		return fmt.Errorf("add task environment recovery artifact identities: %w", err)
+	}
+	if err := r.migrate.Err(); err != nil {
+		return fmt.Errorf("required task recovery artifact migration: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) ensureTaskEnvironmentRecoveryOperationsSchema() error {
+	if err := r.migrate.Apply("task_environment_recovery_operations.table", `
+		CREATE TABLE IF NOT EXISTS task_environment_recovery_operations (
+			task_environment_id TEXT PRIMARY KEY,
+			owner_task_id TEXT NOT NULL,
+			ownership_generation BIGINT NOT NULL,
+			session_id TEXT NOT NULL,
+			operation_id TEXT NOT NULL,
+			attempt_id TEXT NOT NULL,
+			error_stamp TEXT NOT NULL DEFAULT '',
+			kind TEXT NOT NULL,
+			revision BIGINT NOT NULL,
+			runner_instance_id TEXT NOT NULL,
+			state TEXT NOT NULL,
+			phase TEXT NOT NULL,
+			repository_id TEXT NOT NULL DEFAULT '',
+			repository_position INTEGER NOT NULL DEFAULT 0,
+			repository_total INTEGER NOT NULL DEFAULT 0,
+			completed_slots INTEGER NOT NULL DEFAULT 0,
+			workspace_complete BOOLEAN NOT NULL DEFAULT FALSE,
+			agent_ready BOOLEAN NOT NULL DEFAULT FALSE,
+			selected_repository_ids_json TEXT NOT NULL,
+			started_at TIMESTAMP NOT NULL,
+			updated_at TIMESTAMP NOT NULL,
+			ended_at TIMESTAMP,
+			reason_code TEXT NOT NULL DEFAULT '',
+			FOREIGN KEY (task_environment_id) REFERENCES task_environments(id) ON DELETE CASCADE
+		)`); err != nil {
+		return fmt.Errorf("create task environment recovery operation table: %w", err)
+	}
+	if err := r.migrate.Apply("task_environment_recovery_operations_runner_index", `
+		CREATE INDEX IF NOT EXISTS idx_task_environment_recovery_operations_runner
+			ON task_environment_recovery_operations(state, runner_instance_id, task_environment_id)`); err != nil {
+		return fmt.Errorf("create task environment recovery operation index: %w", err)
+	}
+	if err := r.migrate.Err(); err != nil {
+		return fmt.Errorf("required task recovery operation migration: %w", err)
 	}
 	return nil
 }
@@ -120,6 +214,66 @@ func (r *Repository) ensureTaskEnvironmentRecoveryClaimsSchema() error {
 		return fmt.Errorf("required task recovery claim migration: %w", err)
 	}
 	return nil
+}
+
+// The transfer ledger is additive. A binary rollback ignores these tables;
+// operators retain them so idempotency receipts and the audit trail survive.
+const taskTransferSchemaDDL = `
+	CREATE TABLE IF NOT EXISTS task_transfer_serialization (
+		id INTEGER PRIMARY KEY,
+		version INTEGER NOT NULL DEFAULT 0
+	);
+	INSERT INTO task_transfer_serialization (id, version) VALUES (1, 0)
+		ON CONFLICT(id) DO NOTHING;
+
+	CREATE TABLE IF NOT EXISTS task_transfer_operations (
+		id TEXT PRIMARY KEY,
+		source_workspace_id TEXT NOT NULL,
+		idempotency_key TEXT NOT NULL,
+		request_digest TEXT NOT NULL,
+		actor_kind TEXT NOT NULL,
+		actor_id TEXT NOT NULL,
+		actor_session_id TEXT NOT NULL DEFAULT '',
+		task_id TEXT NOT NULL,
+		receipt_json TEXT NOT NULL,
+		created_at TIMESTAMP NOT NULL
+	);
+
+	CREATE UNIQUE INDEX IF NOT EXISTS idx_task_transfer_operations_idempotency
+		ON task_transfer_operations(source_workspace_id, idempotency_key);
+
+	CREATE INDEX IF NOT EXISTS idx_task_transfer_operations_task
+		ON task_transfer_operations(task_id, created_at);
+
+	CREATE TABLE IF NOT EXISTS task_transfer_audit (
+		id TEXT PRIMARY KEY,
+		operation_id TEXT NOT NULL,
+		actor_kind TEXT NOT NULL,
+		actor_id TEXT NOT NULL DEFAULT '',
+		actor_session_id TEXT NOT NULL DEFAULT '',
+		task_id TEXT NOT NULL,
+		source_workspace_id TEXT NOT NULL,
+		source_workflow_id TEXT NOT NULL,
+		source_step_id TEXT NOT NULL,
+		destination_workspace_id TEXT NOT NULL,
+		destination_workflow_id TEXT NOT NULL,
+		destination_step_id TEXT NOT NULL,
+		task_generation TIMESTAMP NOT NULL,
+		session_census_json TEXT NOT NULL,
+		preservation_digest TEXT NOT NULL,
+		idempotency_key TEXT NOT NULL,
+		preservation_policy TEXT NOT NULL,
+		result TEXT NOT NULL,
+		created_at TIMESTAMP NOT NULL
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_task_transfer_audit_task
+		ON task_transfer_audit(task_id, created_at);
+`
+
+func (r *Repository) initTaskTransferSchema() error {
+	_, err := r.db.Exec(taskTransferSchemaDDL)
+	return err
 }
 
 const workspaceInventoryRecoverySchemaDDL = `
@@ -231,6 +385,7 @@ func (r *Repository) initDynamicRoutingSchema() error {
 			until_at TIMESTAMP,
 			code TEXT NOT NULL DEFAULT '',
 			probe_until TIMESTAMP,
+			failure_count INTEGER NOT NULL DEFAULT 0,
 			updated_at TIMESTAMP NOT NULL
 		);
 
@@ -353,6 +508,10 @@ const controlServerRecordSchemaDDL = `
 		credential_secret_id TEXT NOT NULL,
 		capabilities TEXT NOT NULL DEFAULT '[]',
 		diagnostic_log_path TEXT NOT NULL,
+		process_id INTEGER NOT NULL DEFAULT 0,
+		process_group_id INTEGER NOT NULL DEFAULT 0,
+		process_session_id INTEGER NOT NULL DEFAULT 0,
+		process_birth_token TEXT NOT NULL DEFAULT '',
 		created_at TIMESTAMP NOT NULL,
 		updated_at TIMESTAMP NOT NULL
 	);
@@ -413,6 +572,16 @@ func (r *Repository) ensureMessageMetadataIndexes() error {
 	if _, err := r.db.ExecContext(r.migrationContext(), lookupIndex); err != nil {
 		return err
 	}
+	// Keep inbox scans proportional to clarification history, not every message.
+	clarificationBundlesIndex := fmt.Sprintf(
+		`CREATE INDEX IF NOT EXISTS idx_messages_clarification_bundle
+		ON task_session_messages((%s), task_session_id)
+		WHERE type = 'clarification_request'`,
+		dialect.JSONExtract(driver, "metadata", "pending_id"),
+	)
+	if _, err := r.db.ExecContext(r.migrationContext(), clarificationBundlesIndex); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -468,6 +637,8 @@ func (r *Repository) ensureRunnerProjectionTables() error {
 		session_target TEXT,
 		auto_advance_requires_signal INTEGER NOT NULL DEFAULT 0,
 			cancel_triggers_turn_complete INTEGER NOT NULL DEFAULT 0,
+			wip_limit INTEGER NOT NULL DEFAULT 0,
+			pull_from_step_id TEXT NOT NULL DEFAULT '',
 			complete_task_on_enter INTEGER NOT NULL DEFAULT 0,
 			order_revision INTEGER NOT NULL DEFAULT 0,
 			created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -484,7 +655,8 @@ func (r *Repository) ensureRunnerProjectionTables() error {
 			agent_profile_id TEXT NOT NULL DEFAULT '',
 			decision_required INTEGER NOT NULL DEFAULT 0,
 			position INTEGER NOT NULL DEFAULT 0,
-			created_at TIMESTAMP NOT NULL DEFAULT '1970-01-01 00:00:00'
+			created_at TIMESTAMP NOT NULL DEFAULT '1970-01-01 00:00:00',
+			provenance TEXT NOT NULL DEFAULT 'manual'
 		)`); err != nil {
 		return fmt.Errorf("create workflow_step_participants projection table: %w", err)
 	}
@@ -654,6 +826,7 @@ func (r *Repository) initTaskSchema() error {
 	CREATE TABLE IF NOT EXISTS tasks (
 		id TEXT PRIMARY KEY,
 		workspace_id TEXT NOT NULL DEFAULT '',
+		initial_workspace_layout TEXT NOT NULL DEFAULT '',
 		workflow_id TEXT NOT NULL DEFAULT '',
 		workflow_step_id TEXT NOT NULL DEFAULT '',
 		workflow_agent_overrides TEXT,
@@ -661,6 +834,7 @@ func (r *Repository) initTaskSchema() error {
 		description TEXT DEFAULT '',
 		state TEXT DEFAULT 'TODO',
 		priority INTEGER DEFAULT 0,
+		execution_grade TEXT NOT NULL DEFAULT '',
 		position INTEGER DEFAULT 0,
 		wip_admitted INTEGER NOT NULL DEFAULT 1,
 		queued_for_step_id TEXT NOT NULL DEFAULT '',
@@ -719,6 +893,7 @@ func (r *Repository) initTaskSchema() error {
 		id TEXT PRIMARY KEY,
 		task_id TEXT NOT NULL,
 		repository_id TEXT NOT NULL,
+		workspace_relative_path TEXT NOT NULL DEFAULT '',
 		base_branch TEXT DEFAULT '',
 		checkout_branch TEXT DEFAULT '',
 		branch_policy_id TEXT DEFAULT '',
@@ -740,6 +915,7 @@ func (r *Repository) initTaskSchema() error {
 		task_id TEXT NOT NULL,
 		local_path TEXT NOT NULL,
 		display_name TEXT NOT NULL,
+		workspace_relative_path TEXT NOT NULL DEFAULT '',
 		position INTEGER NOT NULL DEFAULT 0,
 		created_at TIMESTAMP NOT NULL,
 		updated_at TIMESTAMP NOT NULL,
@@ -988,7 +1164,7 @@ func (r *Repository) backfillInitialPlanRevisions() error {
 	for _, x := range pending {
 		authorKind := x.createdBy
 		// Match CreateTaskPlan (plan.go) and the task_plan_revisions column DEFAULT 'agent'.
-		if authorKind != "user" && authorKind != authorKindAgent {
+		if authorKind != authorKindUser && authorKind != authorKindAgent {
 			authorKind = authorKindAgent
 		}
 		_, err := r.db.ExecContext(r.migrationContext(), r.db.Rebind(`
@@ -1084,6 +1260,17 @@ func (r *Repository) initAttachmentsSchema() error {
 		ON task_message_attachments(owner_id, state, expires_at);
 	CREATE INDEX IF NOT EXISTS idx_task_message_attachments_scope
 		ON task_message_attachments(workspace_id, task_id, session_id, state);
+	CREATE TABLE IF NOT EXISTS task_creation_attachments (
+		task_id TEXT NOT NULL,
+		attachment_id TEXT NOT NULL,
+		position INTEGER NOT NULL,
+		PRIMARY KEY (task_id, attachment_id),
+		UNIQUE (task_id, position),
+		FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+		FOREIGN KEY (attachment_id) REFERENCES task_message_attachments(id)
+	);
+	CREATE INDEX IF NOT EXISTS idx_task_creation_attachments_order
+		ON task_creation_attachments(task_id, position);
 	`)
 	if err != nil {
 		return fmt.Errorf("init attachments schema: %w", err)
@@ -1233,6 +1420,7 @@ func (r *Repository) initStepTransitionsSchema() error {
 		actor_kind TEXT NOT NULL,
 		actor_id TEXT,
 		trigger_detail TEXT,
+		causing_run_id TEXT,
 		contract_version INTEGER NOT NULL,
 		occurred_at TIMESTAMP NOT NULL
 	);
@@ -1352,6 +1540,13 @@ func (r *Repository) initMessageTurnSchema() error {
 // task_environments were removed by the one-time cutover migration
 // (normalizeTaskWorktreeOwnership).
 const sessionWorktreeSchemaDDL = `
+ CREATE TABLE IF NOT EXISTS task_creation_authorizations (
+  kind TEXT NOT NULL,
+  creation_id TEXT NOT NULL,
+  task_id TEXT NOT NULL,
+  PRIMARY KEY(kind,creation_id)
+ );
+
 	CREATE TABLE IF NOT EXISTS task_sessions (
 		id TEXT PRIMARY KEY,
 		task_id TEXT NOT NULL,
@@ -1360,6 +1555,8 @@ const sessionWorktreeSchemaDDL = `
 		container_id TEXT NOT NULL DEFAULT '',
 		agent_profile_id TEXT,
 		execution_profile_id TEXT NOT NULL DEFAULT '',
+		admitted_execution_grade TEXT NOT NULL DEFAULT '',
+		admitted_execution_grade_known INTEGER NOT NULL DEFAULT 0,
 		route_generation INTEGER NOT NULL DEFAULT 0,
 		route_state TEXT NOT NULL DEFAULT '',
 		route_reason TEXT NOT NULL DEFAULT '',
@@ -1411,6 +1608,7 @@ const sessionWorktreeSchemaDDL = `
 		status TEXT NOT NULL DEFAULT 'creating',
 		materialization_session_id TEXT DEFAULT '',
 		workspace_path TEXT DEFAULT '',
+		workspace_layout TEXT NOT NULL DEFAULT '',
 		container_id TEXT DEFAULT '',
 		container_bootstrap_nonce_secret_id TEXT DEFAULT '',
 		container_control_auth_token_secret_id TEXT DEFAULT '',
@@ -1428,6 +1626,7 @@ const sessionWorktreeSchemaDDL = `
 		id TEXT PRIMARY KEY,
 		task_environment_id TEXT NOT NULL,
 		repository_id TEXT NOT NULL,
+		workspace_relative_path TEXT NOT NULL DEFAULT '',
 		branch_slug TEXT NOT NULL DEFAULT '',
 		worktree_id TEXT DEFAULT '',
 		worktree_path TEXT DEFAULT '',
@@ -1438,6 +1637,7 @@ const sessionWorktreeSchemaDDL = `
 		worktree_source_clone_path TEXT NOT NULL DEFAULT '',
 		worktree_source_common_dir TEXT NOT NULL DEFAULT '',
 		worktree_branch_compacted_at TIMESTAMP,
+		worktree_origin TEXT NOT NULL DEFAULT 'kandev',
 		position INTEGER DEFAULT 0,
 		error_message TEXT DEFAULT '',
 		status TEXT NOT NULL DEFAULT 'active',
@@ -1451,6 +1651,14 @@ const sessionWorktreeSchemaDDL = `
 
 	CREATE INDEX IF NOT EXISTS idx_task_environment_repos_env_id ON task_environment_repos(task_environment_id);
 	CREATE INDEX IF NOT EXISTS idx_task_environment_repos_repository_id ON task_environment_repos(repository_id);
+
+	CREATE TABLE IF NOT EXISTS task_detached_worktrees (
+		task_id TEXT NOT NULL,
+		worktree_path TEXT NOT NULL,
+		detached_at TIMESTAMP NOT NULL,
+		PRIMARY KEY (task_id, worktree_path),
+		FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+	);
 `
 
 func (r *Repository) initSessionWorktreeSchema() error {

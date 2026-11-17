@@ -23,6 +23,7 @@ export {
   isWalkthroughComment,
   isAgentMessageComment,
   isDocumentComment,
+  officeTaskCommentScope,
 } from "./types";
 export {
   formatReviewCommentsAsMarkdown,
@@ -31,6 +32,7 @@ export {
   formatWalkthroughCommentsAsMarkdown,
   formatAgentMessageCommentsAsMarkdown,
   formatDocumentCommentsAsMarkdown,
+  composeAgentMessageCommentBody,
   formatCommentsForMessage,
 } from "./format";
 export {

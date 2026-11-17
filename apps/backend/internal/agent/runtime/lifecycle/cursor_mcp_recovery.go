@@ -15,6 +15,7 @@ import (
 	"github.com/kandev/kandev/internal/agent/mcpconfig"
 	agentctl "github.com/kandev/kandev/internal/agent/runtime/agentctl"
 	agentctltypes "github.com/kandev/kandev/internal/agentctl/types"
+	"github.com/kandev/kandev/internal/agentctl/types/streams"
 )
 
 const cursorMCPRecoveryTimeout = 60 * time.Second
@@ -24,15 +25,18 @@ const cursorMCPAuthenticationWindowsShell = "windows"
 var ErrCursorMCPAuthenticationUnsupported = errors.New("cursor MCP authentication terminal is unsupported on this shell")
 
 type cursorMCPRecoveryTarget struct {
-	execution   *AgentExecution
-	agentConfig agents.Agent
-	profile     *AgentProfileInfo
-	candidate   mcpconfig.DiscoveredServerCandidate
-	serverID    string
-	fingerprint string
-	cursorHome  string
-	sourceRepo  string
-	acpServers  []agentctltypes.McpServer
+	execution     *AgentExecution
+	agentConfig   agents.Agent
+	profile       *AgentProfileInfo
+	candidate     mcpconfig.DiscoveredServerCandidate
+	serverID      string
+	fingerprint   string
+	cursorHome    string
+	sourceRepo    string
+	operation     *preparedMCPOperation
+	setup         *mcpconfig.MCPSetupSnapshot
+	setupRevision int64
+	setupCaptured bool
 }
 
 // CursorMCPAuthenticationSpec resolves a selected, owned native server into
@@ -106,10 +110,16 @@ func (m *Manager) RetryCursorMCPConnection(ctx context.Context, sessionID, serve
 		return CursorMCPRetryResult{}, ErrCursorMCPRecoveryUnavailable
 	}
 	defer release()
+	previousSteps := cursorMCPRecoveryPreviousSteps(execution)
 	recorder := m.newPreparationAttemptRecorder(execution.TaskID, execution.SessionID)
 	seedCursorMCPRecoverySteps(execution, recorder, target.serverID)
 	defer m.publishExecutionPrepareCompleted(execution, recorder, nil)
-	return m.retryCursorMCPImport(ctx, target, workspaceKey, generation, recorder)
+	result, retryErr := m.retryCursorMCPImport(ctx, target, workspaceKey, generation, recorder)
+	if errors.Is(retryErr, ErrCursorMCPRecoverySessionBusy) &&
+		cursorMCPRecoveryHasTargetSteps(previousSteps, target.serverID) {
+		recorder.RestoreSteps(previousSteps)
+	}
+	return result, retryErr
 }
 
 func (m *Manager) resolveCursorMCPRecoveryTarget(ctx context.Context, sessionID, serverID string) (*cursorMCPRecoveryTarget, error) {
@@ -132,15 +142,16 @@ func (m *Manager) resolveCursorMCPRecoveryTarget(ctx context.Context, sessionID,
 	if !owned {
 		return nil, ErrCursorMCPRecoveryUnavailable
 	}
-	acpServers, err := m.resolveMcpServers(ctx, execution, agentConfig)
+	operation, err := m.prepareExecutionMCP(ctx, execution, agentConfig)
 	if err != nil {
 		return nil, ErrCursorMCPRecoveryUnavailable
 	}
+	setup, revision, captured := operation.setup, operation.revision, operation.captured
 	return &cursorMCPRecoveryTarget{
 		execution: execution, agentConfig: agentConfig, profile: profile,
 		candidate: *selected, serverID: serverID, fingerprint: fingerprint,
 		cursorHome: filepath.Join(home, ".cursor"), sourceRepo: sourceRepo,
-		acpServers: acpServers,
+		operation: operation, setup: setup, setupRevision: revision, setupCaptured: captured,
 	}, nil
 }
 
@@ -244,7 +255,7 @@ func (m *Manager) resolveCurrentCursorMCPRecoveryCandidate(
 	if !sourceAvailable || sourceRepo != target.sourceRepo {
 		return mcpconfig.DiscoveredServerCandidate{}, "", "", mcpconfig.Policy{}, nil, ErrCursorMCPRecoveryUnavailable
 	}
-	policy, _, reserved, err := m.resolveCursorProfileAndPolicy(ctx, target.execution, profile, target.execution.ExecutorType)
+	policy, _, reserved, err := m.resolveCursorProfileAndPolicy(ctx, target.execution, profile, target.execution.ExecutorType, target.operation)
 	if err != nil {
 		return mcpconfig.DiscoveredServerCandidate{}, "", "", mcpconfig.Policy{}, nil, ErrCursorMCPRecoveryUnavailable
 	}
@@ -307,9 +318,21 @@ func (m *Manager) retryCursorMCPImport(
 	approvalIndex := appendCursorMCPProgress(recorder, target.serverID, PrepareStepKindAgentMCPApproval, PrepareStepRunning, "", &approvalStarted, nil)
 	approval := adapter.Enable(ctx, target.execution.WorkspacePath, target.execution.RuntimeEnvironment(), target.serverID)
 	approvalEnded := time.Now().UTC()
+	if failure := cursorMCPPreparationFence(
+		ctx, m, target.execution, workspaceKey, generation,
+		cursorNativeMCPApprovalTarget{serverID: target.serverID, fingerprint: target.fingerprint},
+		filepath.Dir(target.cursorHome), target.sourceRepo, true,
+	); failure != "" {
+		diagnostic := cursorMCPFenceDiagnostic(ctx, approval.Diagnostic)
+		m.logCursorMCPDiagnostic(target.execution, recorder, target.serverID, diagnostic)
+		updateCursorMCPProgress(recorder, approvalIndex, target.serverID, PrepareStepKindAgentMCPApproval, PrepareStepFailed, failure, approvalStarted, approvalEnded, diagnostic)
+		appendCursorMCPProgress(recorder, target.serverID, PrepareStepKindAgentMCPVerification, PrepareStepSkipped, failure, &approvalEnded, &approvalEnded)
+		return cursorMCPRetryReadiness(target.serverID, cursorMCPFenceReadiness(ctx, approval.Diagnostic)), nil
+	}
 	if !approval.ApprovalSucceeded {
 		failure := nativeMCPReasonCode(approval)
-		updateCursorMCPProgress(recorder, approvalIndex, target.serverID, PrepareStepKindAgentMCPApproval, PrepareStepFailed, failure, approvalStarted, approvalEnded)
+		m.logCursorMCPDiagnostic(target.execution, recorder, target.serverID, approval.Diagnostic)
+		updateCursorMCPProgress(recorder, approvalIndex, target.serverID, PrepareStepKindAgentMCPApproval, PrepareStepFailed, failure, approvalStarted, approvalEnded, approval.Diagnostic)
 		appendCursorMCPProgress(recorder, target.serverID, PrepareStepKindAgentMCPVerification, PrepareStepSkipped, failure, &approvalEnded, &approvalEnded)
 		return cursorMCPRetryReadiness(target.serverID, approval), nil
 	}
@@ -321,8 +344,19 @@ func (m *Manager) retryCursorMCPImport(
 	verificationStarted := time.Now().UTC()
 	verificationIndex := appendCursorMCPProgress(recorder, target.serverID, PrepareStepKindAgentMCPVerification, PrepareStepRunning, "", &verificationStarted, nil)
 	readiness := adapter.Verify(ctx, target.execution.WorkspacePath, target.execution.RuntimeEnvironment(), target.serverID)
+	if failure := cursorMCPPreparationFence(
+		ctx, m, target.execution, workspaceKey, generation,
+		cursorNativeMCPApprovalTarget{serverID: target.serverID, fingerprint: target.fingerprint},
+		filepath.Dir(target.cursorHome), target.sourceRepo, true,
+	); failure != "" {
+		diagnostic := cursorMCPFenceDiagnostic(ctx, readiness.Diagnostic)
+		m.logCursorMCPDiagnostic(target.execution, recorder, target.serverID, diagnostic)
+		updateCursorMCPProgress(recorder, verificationIndex, target.serverID, PrepareStepKindAgentMCPVerification, PrepareStepFailed, failure, verificationStarted, time.Now().UTC(), diagnostic)
+		return cursorMCPRetryReadiness(target.serverID, cursorMCPFenceReadiness(ctx, readiness.Diagnostic)), nil
+	}
 	if readiness.Status != mcpconfig.NativeMCPStatusReady {
-		updateCursorMCPProgress(recorder, verificationIndex, target.serverID, PrepareStepKindAgentMCPVerification, PrepareStepFailed, nativeMCPReasonCode(readiness), verificationStarted, time.Now().UTC())
+		m.logCursorMCPDiagnostic(target.execution, recorder, target.serverID, readiness.Diagnostic)
+		updateCursorMCPProgress(recorder, verificationIndex, target.serverID, PrepareStepKindAgentMCPVerification, PrepareStepFailed, nativeMCPReasonCode(readiness), verificationStarted, time.Now().UTC(), readiness.Diagnostic)
 		return cursorMCPRetryReadiness(target.serverID, readiness), nil
 	}
 	if err := m.validateCursorMCPRecoveryTarget(ctx, target, workspaceKey, generation); err != nil {
@@ -384,13 +418,17 @@ func (m *Manager) reloadCursorMCPACPSession(ctx context.Context, target *cursorM
 	if err := m.validateCursorMCPRecoveryTarget(ctx, target, workspaceKey, generation); err != nil {
 		return ErrCursorMCPRecoveryUnavailable
 	}
-	if err := client.LoadSession(ctx, target.execution.ACPSessionID, target.acpServers); err != nil {
+	attemptID, err := client.LoadSessionWithResult(target.operation.context(ctx), target.execution.ACPSessionID, target.operation.servers, streams.SessionSettingsPolicyStrict)
+	if err != nil {
 		return ErrCursorMCPRecoveryUnavailable
 	}
 	if err := m.validateCursorMCPRecoveryTarget(ctx, target, workspaceKey, generation); err != nil {
 		return ErrCursorMCPRecoveryUnavailable
 	}
-	if err := m.restoreSessionRuntimeConfig(ctx, target.execution, target.execution.ACPSessionID, runtimeConfig); err != nil {
+	if target.setupCaptured {
+		m.recordAcceptedMCPSetupOperation(ctx, target.execution, target.setup, target.setupRevision, attemptID)
+	}
+	if err := m.restoreSessionRuntimeConfigWithClient(ctx, target.execution, client, target.execution.ACPSessionID, runtimeConfig); err != nil {
 		return ErrCursorMCPRecoveryUnavailable
 	}
 	return m.validateCursorMCPRecoveryTarget(ctx, target, workspaceKey, generation)
@@ -422,12 +460,7 @@ func seedCursorMCPRecoverySteps(execution *AgentExecution, recorder *prepareProg
 	if execution == nil || recorder == nil {
 		return
 	}
-	var previous []PrepareStep
-	if execution.PrepareResult != nil {
-		previous = execution.PrepareResult.Steps
-	} else {
-		previous = persistedPrepareSteps(execution.MetadataSnapshot())
-	}
+	previous := cursorMCPRecoveryPreviousSteps(execution)
 	environmentSteps := make([]PrepareStep, 0, len(previous))
 	for _, step := range previous {
 		if !strings.HasPrefix(step.Kind, "agent_mcp_") || step.MCPServerID != targetServerID ||
@@ -442,6 +475,34 @@ func seedCursorMCPRecoverySteps(execution *AgentExecution, recorder *prepareProg
 			recorder.callback(step, index, total)
 		}
 	}
+}
+
+func cursorMCPRecoveryPreviousSteps(execution *AgentExecution) []PrepareStep {
+	if execution == nil {
+		return nil
+	}
+	var previous []PrepareStep
+	if execution.PrepareResult != nil {
+		previous = append([]PrepareStep(nil), execution.PrepareResult.Steps...)
+	} else {
+		previous = persistedPrepareSteps(execution.MetadataSnapshot())
+	}
+	for index := range previous {
+		if strings.HasPrefix(previous[index].Kind, "agent_mcp_") && previous[index].Diagnostic != nil {
+			previous[index].Diagnostic = normalizeCursorMCPDiagnostic(previous[index].Diagnostic)
+		}
+	}
+	return previous
+}
+
+func cursorMCPRecoveryHasTargetSteps(steps []PrepareStep, serverID string) bool {
+	for _, step := range steps {
+		if step.MCPServerID == serverID &&
+			(step.Kind == PrepareStepKindAgentMCPApproval || step.Kind == PrepareStepKindAgentMCPVerification) {
+			return true
+		}
+	}
+	return false
 }
 
 func cursorMCPRecoveryFailureCode(target *cursorMCPRecoveryTarget, _ error) string {
@@ -521,7 +582,7 @@ func cursorMCPRecoverySessionBusyLocked(execution *AgentExecution) bool {
 func cursorMCPRetryReadiness(serverID string, readiness mcpconfig.NativeMCPReadiness) CursorMCPRetryResult {
 	result := CursorMCPRetryResult{
 		ProviderID: "cursor", ServerID: serverID,
-		Status: string(readiness.Status), ReasonCode: readiness.ReasonCode,
+		Status: string(readiness.Status), ReasonCode: readiness.ReasonCode, Diagnostic: normalizeCursorMCPDiagnostic(readiness.Diagnostic),
 	}
 	if readiness.ToolCount != nil {
 		result.ToolCount = *readiness.ToolCount

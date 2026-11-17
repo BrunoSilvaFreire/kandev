@@ -331,7 +331,10 @@ function PullTriggerContent({
       ) : (
         <IconCloudDownload className="h-3 w-3" />
       )}
-      {label}
+      <span aria-hidden="true" className="hidden @[420px]/changes-panel:inline">
+        {label}
+      </span>
+      <span className="sr-only">{label}</span>
       {behindCount > 0 && !(isPulling || isRebasing) && (
         <span className="text-yellow-500 text-[10px]">{behindCount}</span>
       )}
@@ -520,8 +523,11 @@ function ChangesPanelWalkthroughButton({
     : t(WALKTHROUGH_LABEL_KEY);
   return (
     <Tooltip>
-      <TooltipTrigger asChild className="order-first @[350px]/changes-panel:order-none">
-        <span className="inline-flex" tabIndex={requestWalkthroughDisabled ? 0 : undefined}>
+      <TooltipTrigger asChild>
+        <span
+          className="hidden @[350px]/changes-panel:inline-flex"
+          tabIndex={requestWalkthroughDisabled ? 0 : undefined}
+        >
           <Button
             size="sm"
             variant="ghost"
@@ -544,7 +550,6 @@ function ChangesPanelWalkthroughButton({
 export type ChangesPanelHeaderActionProps = {
   showDiffReview?: boolean;
   onOpenDiffAll?: () => void;
-  onOpenReview?: () => void;
   onRequestWalkthrough?: () => void;
   requestWalkthroughDisabled?: boolean;
 };
@@ -552,41 +557,28 @@ export type ChangesPanelHeaderActionProps = {
 export function ChangesPanelHeaderOverflowActions({
   showDiffReview = true,
   onOpenDiffAll,
-  onOpenReview,
   onRequestWalkthrough,
   requestWalkthroughDisabled,
 }: ChangesPanelHeaderActionProps) {
   const { t } = useTranslation();
-  const walkthroughReason = requestWalkthroughDisabled
-    ? t("task:loadingChangedFiles")
-    : t(WALKTHROUGH_LABEL_KEY);
+  if (!showDiffReview) return null;
   return (
     <PanelHeaderOverflowMenu label={t("common:showMoreActions")}>
-      {showDiffReview && (
-        <>
-          <DropdownMenuItem
-            className={ACTION_MENU_ITEM_CLASS}
-            disabled={!onOpenDiffAll}
-            onSelect={() => onOpenDiffAll?.()}
-          >
-            <IconGitMerge className="size-4" />
-            {t("task:diff")}
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            className={ACTION_MENU_ITEM_CLASS}
-            disabled={!onOpenReview}
-            onSelect={() => onOpenReview?.()}
-          >
-            <IconEye className="size-4" />
-            {t(REVIEW_LABEL_KEY)}
-          </DropdownMenuItem>
-        </>
-      )}
+      <DropdownMenuItem
+        className={ACTION_MENU_ITEM_CLASS}
+        disabled={!onOpenDiffAll}
+        onSelect={() => onOpenDiffAll?.()}
+      >
+        <IconGitMerge className="size-4" />
+        {t("task:diff")}
+      </DropdownMenuItem>
       {onRequestWalkthrough && (
         <DropdownMenuItem
           className={ACTION_MENU_ITEM_CLASS}
           disabled={requestWalkthroughDisabled}
-          title={walkthroughReason}
+          title={
+            requestWalkthroughDisabled ? t("task:loadingChangedFiles") : t(WALKTHROUGH_LABEL_KEY)
+          }
           onSelect={onRequestWalkthrough}
         >
           <IconRoute className="size-4" />

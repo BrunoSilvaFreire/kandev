@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"github.com/kandev/kandev/internal/agent/docker"
 	"github.com/kandev/kandev/internal/agent/docker/seccomp"
 	agentctl "github.com/kandev/kandev/internal/agent/runtime/agentctl"
+	agentctltypes "github.com/kandev/kandev/internal/agentctl/types"
 	"github.com/kandev/kandev/internal/common/acpprovider"
 	commonconfig "github.com/kandev/kandev/internal/common/config"
 	"github.com/kandev/kandev/internal/common/constants"
@@ -40,6 +42,8 @@ const (
 
 // ContainerConfig holds configuration for launching a Docker container
 type ContainerConfig struct {
+	// CopilotNativeSessionEvents is the manager-resolved native-event opt-in.
+	CopilotNativeSessionEvents bool
 	// ProviderGatewayAuth authenticates the ACP agent against an
 	// OpenAI-compatible gateway right after initialize.
 	ProviderGatewayAuth            *acpprovider.GatewayAuth
@@ -60,6 +64,7 @@ type ContainerConfig struct {
 	MainRepoGitDir                 string // Path to main repo's .git directory (for worktrees)
 	McpServers                     []McpServerConfig
 	McpMode                        string
+	PromptSuggestions              bool
 	McpProviders                   []string
 	McpProfile                     *mcpprofile.Context
 	PrepareScript                  string // Script to run inside container before agent starts (e.g., clone repo)
@@ -72,10 +77,16 @@ type ContainerConfig struct {
 	// BaseBranches maps RepositoryName → base branch ref; forwarded into
 	// agentctl's CreateInstanceRequest so each WorkspaceTracker resolves
 	// diff stats against the task-recorded base.
-	BaseBranches             map[string]string
-	RemoteContributions      map[string]models.RemoteContribution
-	ContributionDestinations map[string]models.ContributionDestination
-	ComparisonTargets        map[string]models.ComparisonTarget
+	BaseBranches                map[string]string
+	RemoteContributions         map[string]models.RemoteContribution
+	ContributionDestinations    map[string]models.ContributionDestination
+	ComparisonTargets           map[string]models.ComparisonTarget
+	DurableJournalHostPath      string
+	DurableJournalContainerPath string
+	DeliveryStreamID            string
+	DeliveryIncarnationID       string
+	DeliveryHarnessGeneration   uint64
+	OpenCodePluginRuntime       *agentctltypes.OpenCodePluginRuntime
 	// OnProgress streams preparation progress for this launch. The remote
 	// runtime seeds container inputs during the launch rather than before it,
 	// so its warnings reach the user through the launch's own callback rather
@@ -138,6 +149,8 @@ func buildContainerCreateInstanceRequest(
 		AssumeMcpSse:               assumeMcpSse,
 		AssumeMcpHttp:              assumeMcpHttp,
 		McpMode:                    config.McpMode,
+		PromptSuggestions:          config.PromptSuggestions,
+		CopilotNativeSessionEvents: config.CopilotNativeSessionEvents,
 		McpProviders:               config.McpProviders,
 		McpProfile:                 config.McpProfile,
 		NamespacesMCPToolsByServer: namespacesMCPToolsByServerFromAgent(config.AgentConfig),
@@ -148,6 +161,11 @@ func buildContainerCreateInstanceRequest(
 		RemoteContributions:        config.RemoteContributions,
 		ContributionDestinations:   config.ContributionDestinations,
 		ComparisonTargets:          config.ComparisonTargets,
+		DurableJournalPath:         config.DurableJournalContainerPath,
+		DeliveryStreamID:           config.DeliveryStreamID,
+		DeliveryIncarnationID:      config.DeliveryIncarnationID,
+		DeliveryHarnessGeneration:  config.DeliveryHarnessGeneration,
+		OpenCodePluginRuntime:      config.OpenCodePluginRuntime,
 	}
 }
 
@@ -578,7 +596,6 @@ func (cm *ContainerManager) buildContainerConfigWithContext(ctx context.Context,
 	if err != nil {
 		return docker.ContainerConfig{}, err
 	}
-
 	// Build environment variables
 	env, err := cm.buildEnvVars(config)
 	if err != nil {
@@ -714,6 +731,13 @@ func (cm *ContainerManager) buildContainerMounts(ctx context.Context, config Con
 		})
 		cm.logger.Debug("added local clone source mount",
 			zap.String("path", config.LocalClonePath))
+	}
+	if config.DurableJournalHostPath != "" && config.DurableJournalContainerPath != "" {
+		mounts = append(mounts, docker.MountConfig{
+			Source:   filepath.Dir(config.DurableJournalHostPath),
+			Target:   filepath.Dir(config.DurableJournalContainerPath),
+			ReadOnly: false,
+		})
 	}
 
 	var agentctlPath string

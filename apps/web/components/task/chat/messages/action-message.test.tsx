@@ -1,7 +1,7 @@
 /* eslint-disable max-lines -- recovery action variants share one rendering harness. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { StateProvider, useAppStoreApi } from "@/components/state-provider";
+import { StateProvider, useAppStore, useAppStoreApi } from "@/components/state-provider";
 import type { StoreApi } from "zustand";
 import { ActionMessage } from "./action-message";
 
@@ -18,6 +18,12 @@ import {
   type TaskSessionState,
 } from "@/lib/types/http";
 import type { AppState } from "@/lib/state/store";
+import { t } from "@/lib/i18n";
+import { MessageRenderer } from "../message-renderer";
+
+const toastErrorMock = vi.hoisted(() => vi.fn());
+
+vi.mock("@/lib/toast/sonner", () => ({ toast: { error: toastErrorMock } }));
 import { SessionRecoveryProvider } from "../session-recovery-context";
 
 vi.mock("@/components/toast-provider", () => ({
@@ -39,8 +45,10 @@ afterEach(() => {
   getWebSocketClientMock.mockReturnValue({ request: requestMock });
 });
 
+const RETRY_CARD_TEST_ID = "transient-retry-card";
 const CANCEL_TEST_ID = "recovery-cancel-retry-button";
 const TECHNICAL_DETAILS = "Technical details";
+const GIT_PUSH_FIX_TEST_ID = "git-push-error-fix";
 const RECOVERY_HISTORY_TEST_ID = "session-recovery-history";
 const RECOVERY_MESSAGE = "Agent encountered an error";
 const CAPACITY_ERROR = "Selected model is at capacity. Please try a different model.";
@@ -50,6 +58,9 @@ const STALL_CANCEL_TEST_ID = "stall-cancel-turn-button";
 const TEST_SESSION_ID = "sess-1";
 const TEST_TASK_ID = "task-1";
 const SESSION_RECOVER_METHOD = "session.recover";
+const LEGACY_PUSH_ERROR_ID = "legacy-push-error";
+const GIT_PUSH_DISMISS_TEST_ID = "git-push-error-dismiss-button";
+const OTHER_SESSION_FAILURE_CONTENT = "Another session Git push failed";
 
 /** Builds a system status Message describing a transient provider retry, with an optional Cancel action. */
 function retryMessage(overrides: Partial<Message> = {}): Message {
@@ -181,6 +192,206 @@ function renderAction(
   });
 }
 
+function legacyGitPushError(): Message {
+  return retryMessage({
+    id: LEGACY_PUSH_ERROR_ID,
+    type: "error",
+    content: "Git push failed: remote rejected the branch",
+    metadata: {
+      git_operation_error: true,
+      operation: "push",
+      error_output: "remote rejected the branch",
+      actions: [
+        {
+          type: "ws_request",
+          label: "Fix",
+          test_id: GIT_PUSH_FIX_TEST_ID,
+          params: { method: "agent.prompt", payload: { session_id: TEST_SESSION_ID } },
+        },
+      ],
+    },
+  } as Partial<Message>);
+}
+
+function StoredMessageRenderer({
+  messageId,
+  onStore,
+}: {
+  messageId: string;
+  onStore: (store: StoreApi<AppState>) => void;
+}) {
+  const store = useAppStoreApi();
+  const activeSessionId = useAppStore((state) => state.tasks.activeSessionId);
+  const message = useAppStore((state) =>
+    state.messages.bySession[activeSessionId ?? TEST_SESSION_ID]?.find(
+      (entry) => entry.id === messageId,
+    ),
+  );
+  onStore(store);
+  return message ? <MessageRenderer comment={message} isTaskDescription={false} /> : null;
+}
+
+function renderStoredMessage(message: Message, otherSessionMessage?: Message) {
+  let store!: StoreApi<AppState>;
+  const initialState: Partial<AppState> = {
+    taskSessions: {
+      items: {
+        [TEST_SESSION_ID]: { state: "WAITING_FOR_INPUT" } as TaskSession,
+      },
+    },
+    messages: {
+      bySession: {
+        [message.session_id]: [message],
+        ...(otherSessionMessage ? { [otherSessionMessage.session_id]: [otherSessionMessage] } : {}),
+      },
+      metaBySession: {},
+    },
+    turns: {
+      bySession: {},
+      activeBySession: {},
+      loadedBySession: {},
+      reconcileEpochBySession: {},
+      settledBoundaryBySession: {},
+    },
+  };
+  const view = render(
+    <StateProvider initialState={initialState}>
+      <StoredMessageRenderer messageId={message.id} onStore={(nextStore) => (store = nextStore)} />
+    </StateProvider>,
+  );
+  act(() => store.getState().setActiveSession(TEST_TASK_ID, message.session_id));
+  return { ...view, store };
+}
+
+describe("ActionMessage Git push failure dismissal", () => {
+  it("retries a failed save and hides from the persisted response when the update event is missed", async () => {
+    requestMock.mockRejectedValueOnce(new Error("write failed")).mockResolvedValueOnce({
+      message_id: LEGACY_PUSH_ERROR_ID,
+      dismissed_at: "2026-09-25T10:00:00Z",
+    });
+    const message = legacyGitPushError();
+    const { container } = renderStoredMessage(message);
+    const dismiss = screen.getByTestId(GIT_PUSH_DISMISS_TEST_ID);
+
+    expect(screen.getByTestId(GIT_PUSH_FIX_TEST_ID).hasAttribute("disabled")).toBe(false);
+    expect(dismiss.hasAttribute("disabled")).toBe(false);
+    await act(async () => fireEvent.click(dismiss));
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith(t("common:requestFailed")));
+    expect(screen.getByTestId(GIT_PUSH_FIX_TEST_ID).hasAttribute("disabled")).toBe(false);
+    expect(dismiss.hasAttribute("disabled")).toBe(false);
+
+    await act(async () => fireEvent.click(dismiss));
+    await waitFor(() => expect(requestMock).toHaveBeenCalledTimes(2));
+    expect(requestMock).toHaveBeenNthCalledWith(1, "message.dismiss_git_push_error", {
+      message_id: LEGACY_PUSH_ERROR_ID,
+    });
+    expect(requestMock).toHaveBeenNthCalledWith(2, "message.dismiss_git_push_error", {
+      message_id: LEGACY_PUSH_ERROR_ID,
+    });
+    await waitFor(() => expect(container.firstChild).toBeNull());
+  });
+
+  it("applies an in-flight dismissal to its original session after switching sessions", async () => {
+    const message = legacyGitPushError();
+    const otherSessionId = "sess-2";
+    const otherSessionMessage = {
+      ...message,
+      session_id: toSessionId(otherSessionId),
+      content: OTHER_SESSION_FAILURE_CONTENT,
+    };
+    let resolveDismissal!: (response: { message_id: string; dismissed_at: string }) => void;
+    requestMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDismissal = resolve;
+        }),
+    );
+    const { container, store } = renderStoredMessage(message, otherSessionMessage);
+
+    await act(async () => fireEvent.click(screen.getByTestId(GIT_PUSH_DISMISS_TEST_ID)));
+    act(() => store.getState().setActiveSession(TEST_TASK_ID, otherSessionId));
+    expect(screen.getByText(OTHER_SESSION_FAILURE_CONTENT)).toBeTruthy();
+
+    await act(async () => {
+      resolveDismissal({
+        message_id: message.id,
+        dismissed_at: "2026-09-25T10:00:00Z",
+      });
+      await Promise.resolve();
+    });
+
+    expect(
+      store.getState().messages.bySession[TEST_SESSION_ID]?.find((entry) => entry.id === message.id)
+        ?.metadata?.git_operation_error_dismissed_at,
+    ).toBe("2026-09-25T10:00:00Z");
+    expect(
+      store.getState().messages.bySession[otherSessionId]?.find((entry) => entry.id === message.id)
+        ?.metadata?.git_operation_error_dismissed_at,
+    ).toBeUndefined();
+    expect(container.firstChild).not.toBeNull();
+    expect(screen.getByText(OTHER_SESSION_FAILURE_CONTENT)).toBeTruthy();
+  });
+});
+
+describe("ActionMessage recovery and dismissal actions", () => {
+  it("keeps Dismiss alongside a session recovery action", () => {
+    const message = legacyGitPushError();
+    renderAction(
+      {
+        ...message,
+        metadata: {
+          ...message.metadata,
+          recovery_actions: true,
+          actions: [
+            {
+              type: "ws_request",
+              label: RESUME_LABEL,
+              test_id: RESUME_TEST_ID,
+              params: {
+                method: SESSION_RECOVER_METHOD,
+                payload: {
+                  task_id: TEST_TASK_ID,
+                  session_id: TEST_SESSION_ID,
+                  action: "resume",
+                },
+              },
+            },
+          ],
+        },
+      },
+      "WAITING_FOR_INPUT",
+    );
+
+    expect(screen.getByTestId(RESUME_TEST_ID)).toBeTruthy();
+    expect(screen.getByTestId(GIT_PUSH_DISMISS_TEST_ID)).toBeTruthy();
+  });
+
+  it.each([
+    ["other Git operation", { operation: "pull" }],
+    ["missing Git error marker", { git_operation_error: false }],
+  ])("does not add Dismiss to %s", (_name, metadata) => {
+    const message = legacyGitPushError();
+    renderAction(
+      {
+        ...message,
+        metadata: { ...message.metadata, ...metadata },
+      },
+      "WAITING_FOR_INPUT",
+    );
+
+    expect(screen.queryByTestId(GIT_PUSH_DISMISS_TEST_ID)).toBeNull();
+    expect(screen.getByTestId(GIT_PUSH_FIX_TEST_ID)).toBeTruthy();
+  });
+
+  it("does not add Dismiss to an error-shaped action with another message type", () => {
+    const message = legacyGitPushError();
+    renderAction({ ...message, type: "status" }, "WAITING_FOR_INPUT");
+
+    expect(screen.queryByTestId(GIT_PUSH_DISMISS_TEST_ID)).toBeNull();
+    expect(screen.getByTestId(GIT_PUSH_FIX_TEST_ID)).toBeTruthy();
+  });
+});
+
 /** Like renderAction, but captures the store so the test can drive live session
  *  state transitions (STARTING/RUNNING → WAITING_FOR_INPUT) the way a real
  *  resume does over the WebSocket. */
@@ -234,7 +445,7 @@ function renderActionWithStore(
 describe("ActionMessage — transient retry (warning variant)", () => {
   it("announces legacy retry status politely", () => {
     renderAction(retryMessage(), "WAITING_FOR_INPUT");
-    const notice = screen.getByTestId("transient-retry-card");
+    const notice = screen.getByTestId(RETRY_CARD_TEST_ID);
     expect(notice.getAttribute("role")).toBe("status");
     expect(notice.getAttribute("aria-live")).toBe("polite");
   });
@@ -248,7 +459,7 @@ describe("ActionMessage — transient retry (warning variant)", () => {
         recovery_phase: "continuing",
       };
       renderAction(message, state);
-      expect(screen.queryByTestId("transient-retry-card")).toBeNull();
+      expect(screen.queryByTestId(RETRY_CARD_TEST_ID)).toBeNull();
       expect(screen.queryByTestId(CANCEL_TEST_ID)).toBeNull();
     },
   );
@@ -284,7 +495,7 @@ describe("ActionMessage — transient retry (warning variant)", () => {
         }),
         "WAITING_FOR_INPUT",
       );
-      expect(screen.getByTestId("transient-retry-card")).toBeTruthy();
+      expect(screen.getByTestId(RETRY_CARD_TEST_ID)).toBeTruthy();
       expect(screen.getByText(/retrying in 1:05/i)).toBeTruthy();
       expect(screen.getByText(/Codex · gpt-5/i)).toBeTruthy();
       expect(screen.getByText(/attempt 1 of 5/i)).toBeTruthy();
@@ -327,6 +538,57 @@ describe("ActionMessage — transient retry (warning variant)", () => {
 
     renderAction(errorMsg, "WAITING_FOR_INPUT", "");
     expect(screen.getByTestId(RESUME_TEST_ID)).toBeTruthy();
+  });
+});
+
+describe("ActionMessage — confirmed continuation activity", () => {
+  it("renders neutral feedback only after attested resumed activity", () => {
+    const message = retryMessage({ content: "Agent resumed" });
+    message.metadata = {
+      ...message.metadata,
+      variant: "default",
+      failure_code: "agent_transport_lost",
+      provider_name: "Cursor",
+      model_id: "claude-sonnet",
+      recovery_mode: "continue",
+      recovery_phase: "continuing",
+      recovery_activity_confirmed: true,
+    };
+    renderAction(message, "RUNNING");
+    const card = screen.getByTestId(RETRY_CARD_TEST_ID);
+    expect(card.textContent).toContain("Agent resumed");
+    expect(card.textContent).toContain("Cursor · claude-sonnet");
+    expect(card.textContent).toContain("Previous conversation is preserved.");
+    expect(card.textContent).not.toContain("Attempt 1 of 5");
+    expect(screen.queryByLabelText("Retry countdown")).toBeNull();
+    expect(screen.getByTestId(CANCEL_TEST_ID)).toBeTruthy();
+    expect(card.getAttribute("role")).toBe("status");
+    expect(card.getAttribute("aria-live")).toBe("polite");
+    expect(card.className).not.toContain("amber");
+    expect(card.className).not.toContain("red");
+  });
+
+  it.each([
+    ["omitted", {}],
+    ["false", { recovery_activity_confirmed: false }],
+    ["malformed", { recovery_activity_confirmed: "true" }],
+  ])("keeps warning feedback when the resumed marker is %s", (_label, marker) => {
+    renderAction(
+      retryMessage({
+        metadata: {
+          ...transientRetryMetadata(1, 5),
+          failure_code: "agent_transport_lost",
+          recovery_mode: "continue",
+          recovery_phase: "continuing",
+          ...marker,
+        },
+      }),
+      "RUNNING",
+    );
+    const card = screen.getByTestId(RETRY_CARD_TEST_ID);
+    expect(card.textContent).toContain("Agent connection lost");
+    expect(card.textContent).toContain("Attempt 1 of 5");
+    expect(card.textContent).not.toContain("Agent resumed");
   });
 });
 
@@ -487,7 +749,7 @@ describe("ActionMessage recovery settlement", () => {
 });
 
 describe("ActionMessage active legacy recovery ownership", () => {
-  it("keeps an active legacy recovery row compact when the owner has no stamp", () => {
+  it("keeps the error and details readable when the recovery owner has no mounted card", () => {
     const legacyMessage = recoveryMessage();
     legacyMessage.id = "legacy-recovery-owner";
     legacyMessage.metadata = {
@@ -530,9 +792,11 @@ describe("ActionMessage active legacy recovery ownership", () => {
       </StateProvider>,
     );
 
-    expect(screen.getByTestId(RECOVERY_HISTORY_TEST_ID).textContent).toContain(
-      "This failure is explained in the recovery card above.",
+    expect(screen.getByTestId(RECOVERY_HISTORY_TEST_ID).textContent).toContain(RECOVERY_MESSAGE);
+    expect(screen.getByTestId("session-recovery-history-details").textContent).toContain(
+      "The provider request failed.",
     );
+    expect(screen.queryByTestId("session-recovery-card")).toBeNull();
     expect(screen.queryByTestId("legacy-recovery-archive-button")).toBeNull();
   });
 });
@@ -564,6 +828,7 @@ describe("ActionMessage historical typed recovery evidence", () => {
   it("renders same-text historical failures from their own evidence after a successor replaces the current error", async () => {
     const first = recoveryHistoryMessage("failure-first");
     first.created_at = "2026-09-29T09:00:00Z";
+    first.content = "The provider rejected the saved session. token=private-preview-value";
     first.metadata = {
       ...(first.metadata as Record<string, unknown>),
       phase: "bootstrap",
@@ -575,13 +840,13 @@ describe("ActionMessage historical typed recovery evidence", () => {
           code: "model_unavailable",
           reason: "requested_not_advertised",
           requested_model: "first-model",
-          detail: "The saved model was not advertised.",
         },
       ],
       error_output: "token=old-private-value",
     };
     const second = recoveryHistoryMessage("failure-second");
     second.id = "recovery-second";
+    second.content = first.content;
     second.metadata = {
       ...(second.metadata as Record<string, unknown>),
       phase: "bootstrap",
@@ -630,7 +895,10 @@ describe("ActionMessage historical typed recovery evidence", () => {
     expect(displayed).toContain("Attempt: resume-1");
     expect(displayed).toContain("Requested model: first-model");
     expect(displayed).toContain("Phase: bootstrap");
+    expect(displayed).toContain("The provider rejected the saved session.");
     expect(displayed).not.toContain("old-private-value");
+    expect(displayed).not.toContain("private-preview-value");
+    expect(screen.queryByTestId("session-recovery-card")).toBeNull();
     fireEvent.click(screen.getAllByRole("button", { name: "Copy details" })[0]);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(displayed));
   });
@@ -668,7 +936,14 @@ describe("ActionMessage retained provider turn recovery feedback", () => {
     {
       disposition: "refused",
       attempts: 0,
-      copy: "Automatic retry stopped. You can send another message.",
+      reason: "future_reason",
+      copy: "Automatic continuation is unavailable. You can send another message.",
+    },
+    {
+      disposition: "refused",
+      attempts: undefined,
+      reason: undefined,
+      copy: "Automatic continuation is unavailable. You can send another message.",
     },
     {
       disposition: "cancelled",
@@ -682,14 +957,15 @@ describe("ActionMessage retained provider turn recovery feedback", () => {
     },
   ])(
     "shows $disposition without replacing the provider error",
-    ({ disposition, attempts, copy }) => {
+    ({ disposition, attempts, reason, copy }) => {
       const providerError = retryMessage({
         content: CAPACITY_ERROR,
         metadata: {
           variant: "error",
           runtime_retained: true,
           recovery_disposition: disposition,
-          attempts_started: attempts,
+          ...(attempts === undefined ? {} : { attempts_started: attempts }),
+          ...(reason === undefined ? {} : { recovery_reason: reason }),
           recovery_actions: false,
         },
       });
@@ -700,6 +976,38 @@ describe("ActionMessage retained provider turn recovery feedback", () => {
       expect(screen.getByTestId("retained-turn-recovery-feedback").textContent).toBe(copy);
     },
   );
+
+  it("uses generic copy for unsupported errors and shows only attempts that started", () => {
+    const providerError = retryMessage({
+      content: CAPACITY_ERROR,
+      metadata: {
+        variant: "error",
+        runtime_retained: true,
+        recovery_disposition: "refused",
+        recovery_reason: "unsupported_restore",
+        attempts_started: 2,
+        provider_error: {
+          source: "acp_prompt",
+          provider_id: "mock-agent",
+          error_kind: "server_error",
+          rpc_code: -32603,
+        },
+        recovery_actions: false,
+      },
+    });
+
+    renderAction(providerError, "WAITING_FOR_INPUT");
+
+    expect(screen.getByTestId("retained-turn-recovery-feedback").textContent).toContain(
+      "Kandev cannot continue automatically because this interruption does not support automatic continuation.",
+    );
+    expect(screen.getByTestId("retained-turn-recovery-feedback").textContent).not.toContain(
+      "live agent runtime is unavailable",
+    );
+    expect(screen.getByTestId("retained-turn-recovery-attempts").textContent).toBe(
+      "2 automatic attempts started.",
+    );
+  });
 });
 
 function recoveryHistoryMessage(stamp: string): Message {
@@ -786,6 +1094,25 @@ describe("ActionMessage — agent transport lost", () => {
       "WAITING_FOR_INPUT",
     );
     expect(screen.getByText(/Agent connection lost/i)).toBeTruthy();
+  });
+});
+
+describe("ActionMessage resource exhaustion", () => {
+  it("shows the resource exhaustion category in the recovery notice", () => {
+    renderAction(
+      retryMessage({
+        metadata: {
+          ...transientRetryMetadata(1, 5),
+          failure_code: "provider_resource_exhausted",
+          recovery_mode: "continue",
+          recovery_phase: "waiting",
+        },
+      }),
+      "WAITING_FOR_INPUT",
+    );
+    expect(screen.getByTestId(RETRY_CARD_TEST_ID).textContent).toContain(
+      "Provider resources exhausted",
+    );
   });
 });
 

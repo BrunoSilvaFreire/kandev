@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { Button } from "@kandev/ui/button";
 import Link from "@/components/routing/app-link";
@@ -18,18 +18,23 @@ import { useTaskRouteSessionHydrated } from "@/components/task/task-route-sessio
 import { useEnsureTaskSession } from "@/hooks/domains/session/use-ensure-task-session";
 import { useExternalVcsFileLinkHydration } from "@/hooks/domains/workspace/use-external-vcs-file-link";
 import { linkToTaskOverview } from "@/lib/links";
-import { readTaskNavigationIdentity } from "@/lib/state/task-navigation-reads";
-import { useWorkflowSnapshotById } from "@/hooks/domains/kanban/use-all-workflow-snapshots";
+import {
+  isTemporaryTaskNavigationError,
+  readTaskNavigationIdentity,
+  useTaskNavigationReadState,
+} from "@/lib/state/task-navigation-reads";
 import { useWorkflowStepsById } from "@/hooks/domains/kanban/use-workflow-steps-by-id";
 import { useResponsiveBreakpoint } from "@/hooks/use-responsive-breakpoint";
 import { useFeature } from "@/hooks/domains/features/use-feature";
 import { useTaskCanvasesStateForTask } from "@/hooks/domains/task/use-task-canvases";
-import { useForegroundRefresh } from "@/hooks/use-foreground-refresh";
+import { useSearchParams } from "@/lib/routing/client-router";
+import { FOREGROUND_EVENT_COALESCE_MS, useForegroundRefresh } from "@/hooks/use-foreground-refresh";
 import type { Layout } from "react-resizable-panels";
 import {
   deriveIsAgentWorking,
   buildArchivedValue,
   hasResolvedTaskDetails,
+  isCreationPendingSearch,
   resolveEffectiveTask,
   resolveLatestTaskProjection,
   resolveTaskContentState,
@@ -37,6 +42,8 @@ import {
 } from "@/components/task/task-page-content-helpers";
 import { TaskPageInner } from "@/components/task/task-page-inner";
 import { surfaceCapabilities, type AppSurface } from "@/lib/surface/surface-capabilities";
+import { useRenderedTaskSession } from "@/components/task/task-page-session-ownership";
+import { TaskLoadProgressState } from "@/components/task/task-load-progress-state";
 import { TaskRemovalBoundary } from "@/components/task/task-removal-boundary";
 import { GridSpinner } from "@/components/grid-spinner";
 import {
@@ -64,10 +71,6 @@ type TaskPageContentProps = {
 
 export function useWorkflowStepsMapped(workflowId: string | null | undefined) {
   return useWorkflowStepsById(workflowId);
-}
-
-function useTaskWorkflowSnapshot(task: Task | null) {
-  useWorkflowSnapshotById(task?.workspace_id ?? null, task?.workflow_id ?? null);
 }
 
 function getTaskArchivedState(task: Task | null): boolean | null {
@@ -166,7 +169,15 @@ function TaskLoadingState() {
   );
 }
 
-export function TaskLoadErrorState() {
+export function TaskLoadErrorState({
+  temporaryError = false,
+  retrying = false,
+  onRetry,
+}: {
+  temporaryError?: boolean;
+  retrying?: boolean;
+  onRetry?: () => void;
+}) {
   const { t } = useTranslation();
   const activeWorkspaceId = useAppStore((state) => state.workspaces.activeId);
 
@@ -175,16 +186,43 @@ export function TaskLoadErrorState() {
       className="flex h-full min-h-0 w-full items-center justify-center bg-background px-4"
       data-testid="task-load-error-state"
     >
-      <div className="flex min-h-24 max-w-sm min-w-0 flex-col items-center justify-center gap-3 text-center text-sm text-muted-foreground">
+      <div
+        className="flex min-h-24 max-w-sm min-w-0 flex-col items-center justify-center gap-3 text-center text-sm text-muted-foreground"
+        role={temporaryError ? "status" : undefined}
+        aria-live={temporaryError ? "polite" : undefined}
+        aria-busy={retrying}
+      >
         <IconAlertTriangle className="h-5 w-5 text-destructive" aria-hidden="true" />
         <div className="space-y-1">
-          <div className="font-medium text-foreground">{t("common:taskUnavailable")}</div>
-          <div>{t("common:taskUnavailableDescription")}</div>
+          <div className="font-medium text-foreground">
+            {t(temporaryError ? "common:taskReadTemporarilyUnavailable" : "common:taskUnavailable")}
+          </div>
+          <div>
+            {t(
+              temporaryError
+                ? "common:taskReadTemporarilyUnavailableDescription"
+                : "common:taskUnavailableDescription",
+            )}
+          </div>
         </div>
+        {temporaryError && retrying ? (
+          <div className="text-muted-foreground">{t("task:retrying")}</div>
+        ) : null}
+        {temporaryError && onRetry ? (
+          <Button
+            size="default"
+            className="w-full max-w-xs"
+            disabled={retrying}
+            onClick={onRetry}
+            data-testid="task-read-retry"
+          >
+            {t("task:retry")}
+          </Button>
+        ) : null}
         <Button
           asChild
-          size="lg"
-          className="min-h-11 px-4 sm:min-h-9"
+          size="default"
+          className="w-full max-w-xs px-3"
           data-testid="task-unavailable-overview-link"
         >
           <Link href={linkToTaskOverview({ workspaceId: activeWorkspaceId ?? undefined })}>
@@ -196,20 +234,66 @@ export function TaskLoadErrorState() {
   );
 }
 
+function isTaskNavigationReadPending(readState: ReturnType<typeof useTaskNavigationReadState>) {
+  return readState.phase === "loading" || readState.phase === "retrying";
+}
+
+type LoadTaskDetails = (
+  refresh?: boolean,
+  taskId?: string | null,
+  manualRetry?: boolean,
+  supersede?: boolean,
+  foregroundRecoveryEpisode?: object,
+) => Promise<void>;
+
+function useForegroundTaskDetailsRefresh(taskId: string | null, loadTaskDetails: LoadTaskDetails) {
+  const episodeRef = useRef<{ startedAt: number; token: object } | null>(null);
+  return useCallback(() => {
+    const now = Date.now();
+    let episode = episodeRef.current;
+    if (!episode || now - episode.startedAt >= FOREGROUND_EVENT_COALESCE_MS) {
+      episode = { startedAt: now, token: {} };
+      episodeRef.current = episode;
+    }
+    return loadTaskDetails(true, taskId, false, false, episode.token);
+  }, [loadTaskDetails, taskId]);
+}
+
+function useTaskDetailsReconnectRefresh(
+  connectionStatus: string,
+  routeDataReady: boolean,
+  refreshFromForeground: () => Promise<void>,
+) {
+  const previousStatus = useRef(connectionStatus);
+  const refreshPending = useRef(false);
+  useEffect(() => {
+    const reconnected = previousStatus.current !== "connected" && connectionStatus === "connected";
+    previousStatus.current = connectionStatus;
+    if (reconnected) refreshPending.current = true;
+    if (connectionStatus === "connected" && routeDataReady && refreshPending.current) {
+      refreshPending.current = false;
+      void refreshFromForeground();
+    }
+  }, [connectionStatus, routeDataReady, refreshFromForeground]);
+}
+
 export function useTaskDetails(activeTaskId: string | null, initialTask: Task | null) {
   const store = useAppStoreApi();
   const routeDataReady = useTaskRouteSessionHydrated();
+  const effectiveTaskId = initialTask?.id ?? activeTaskId ?? null;
+  const navigationReadState = useTaskNavigationReadState(store, effectiveTaskId);
   const [taskDetails, setTaskDetails] = useState<Task | null>(null);
   const [taskLoadError, setTaskLoadError] = useState<unknown | null>(null);
   const connectionStatus = useAppStore((state) => state.connection.status);
-  const previousConnectionStatus = useRef(connectionStatus);
-  const reconnectRefreshPending = useRef(false);
-  const effectiveTaskId = initialTask?.id ?? activeTaskId ?? null;
   const effectiveTaskIdRef = useRef(effectiveTaskId);
   const taskDetailsRequestIdRef = useRef(0);
   effectiveTaskIdRef.current = effectiveTaskId;
-  const kanbanTask = useAppStore((state) =>
-    resolveLatestTaskProjection(effectiveTaskId, state.kanban.tasks, state.kanbanMulti.snapshots),
+  const isCurrentTaskDetailsRequest = (requestId: number, taskId: string) =>
+    requestId === taskDetailsRequestIdRef.current && effectiveTaskIdRef.current === taskId;
+  const kanbanTask = useAppStore(
+    (state) =>
+      (effectiveTaskId ? state.taskOverview.byId[effectiveTaskId] : null) ??
+      resolveLatestTaskProjection(effectiveTaskId, state.kanban.tasks, state.kanbanMulti.snapshots),
   );
   const task = useMemo(
     () => resolveEffectiveTask(taskDetails, initialTask, kanbanTask, effectiveTaskId),
@@ -221,33 +305,35 @@ export function useTaskDetails(activeTaskId: string | null, initialTask: Task | 
     initialTaskId: initialTask?.id ?? null,
   });
   const loadTaskDetails = useCallback(
-    async (refresh = true, taskId = effectiveTaskId) => {
+    async (
+      refresh = true,
+      taskId = effectiveTaskId,
+      manualRetry = false,
+      supersede = false,
+      foregroundRecoveryEpisode?: object,
+    ) => {
       if (!taskId || effectiveTaskIdRef.current !== taskId) return;
       const requestedTaskId = taskId;
       const requestId = ++taskDetailsRequestIdRef.current;
       try {
-        const response = await readTaskNavigationIdentity(store, requestedTaskId, { refresh });
-        if (
-          requestId !== taskDetailsRequestIdRef.current ||
-          effectiveTaskIdRef.current !== requestedTaskId
-        ) {
-          return;
-        }
+        const response = await readTaskNavigationIdentity(store, requestedTaskId, {
+          refresh,
+          manualRetry,
+          supersede,
+          foregroundRecoveryEpisode,
+        });
+        if (!isCurrentTaskDetailsRequest(requestId, requestedTaskId)) return;
         setTaskDetails(response.task);
         setTaskLoadError(null);
       } catch (error) {
-        if (
-          requestId !== taskDetailsRequestIdRef.current ||
-          effectiveTaskIdRef.current !== requestedTaskId
-        ) {
-          return;
-        }
+        if (!isCurrentTaskDetailsRequest(requestId, requestedTaskId)) return;
         console.error("[TaskPageContent] Failed to load task details:", error);
         setTaskLoadError(error);
       }
     },
     [effectiveTaskId, store],
   );
+  const refreshFromForeground = useForegroundTaskDetailsRefresh(effectiveTaskId, loadTaskDetails);
 
   useEffect(() => {
     if (
@@ -263,19 +349,10 @@ export function useTaskDetails(activeTaskId: string | null, initialTask: Task | 
     void loadTaskDetails(false, effectiveTaskId);
   }, [routeDataReady, effectiveTaskId, taskDetails?.id, initialTask?.id, loadTaskDetails]);
 
-  useEffect(() => {
-    const reconnected =
-      previousConnectionStatus.current !== "connected" && connectionStatus === "connected";
-    previousConnectionStatus.current = connectionStatus;
-    if (reconnected) reconnectRefreshPending.current = true;
-    if (connectionStatus === "connected" && routeDataReady && reconnectRefreshPending.current) {
-      reconnectRefreshPending.current = false;
-      void loadTaskDetails(true);
-    }
-  }, [connectionStatus, routeDataReady, loadTaskDetails]);
+  useTaskDetailsReconnectRefresh(connectionStatus, routeDataReady, refreshFromForeground);
 
   useForegroundRefresh(
-    loadTaskDetails,
+    refreshFromForeground,
     routeDataReady && Boolean(effectiveTaskId),
     effectiveTaskId,
   );
@@ -283,18 +360,39 @@ export function useTaskDetails(activeTaskId: string | null, initialTask: Task | 
   const onTaskUnarchived = useCallback(
     (taskId: string) => {
       if (effectiveTaskId !== taskId) return;
-      void loadTaskDetails(true, taskId);
+      void loadTaskDetails(true, taskId, false, true);
     },
     [effectiveTaskId, loadTaskDetails],
   );
+  const isTemporaryTaskReadError =
+    navigationReadState.exhausted ||
+    (taskLoadError !== null && isTemporaryTaskNavigationError(taskLoadError));
 
   return {
     task,
     kanbanTask,
-    taskLoadError: hasTaskDetails ? null : taskLoadError,
+    taskLoadError,
+    hasTaskDetails,
+    navigationReadState,
     onTaskUnarchived,
     refreshTask: loadTaskDetails,
+    retryTaskRead: () => loadTaskDetails(true, effectiveTaskId, true),
+    isTemporaryTaskReadError,
   };
+}
+
+function useTaskPageRepositories(task: Task | null, initialRepositories: Repository[]) {
+  const workspaceId = task?.workspace_id ?? null;
+  const { repositories } = useRepositories(workspaceId, Boolean(workspaceId));
+  const effectiveRepositories = repositories.length ? repositories : initialRepositories;
+  const repository = useMemo(
+    () =>
+      effectiveRepositories.find(
+        (item: Repository) => item.id === task?.repositories?.[0]?.repository_id,
+      ) ?? null,
+    [effectiveRepositories, task?.repositories],
+  );
+  return { repositories: effectiveRepositories, repository };
 }
 
 function useTaskPageData(
@@ -313,30 +411,36 @@ function useTaskPageData(
   const activeTaskIdForSyncRef = useRef(activeTaskId);
   activeTaskIdForSyncRef.current = activeTaskId;
 
-  // Validate that activeSessionId belongs to activeTaskId to prevent showing
-  // messages from an unrelated session when navigating to a task without sessions.
-  const validatedActiveSessionId = useAppStore((state) => {
-    const sid = state.tasks.activeSessionId;
-    if (!sid || !activeTaskId) return null;
-    const session = state.taskSessions.items[sid];
-    return session?.task_id === activeTaskId ? sid : null;
-  });
-
-  const { task, taskLoadError, onTaskUnarchived, refreshTask } = useTaskDetails(
-    activeTaskId,
-    initialTask,
-  );
+  const {
+    task,
+    taskLoadError,
+    hasTaskDetails,
+    navigationReadState,
+    onTaskUnarchived,
+    refreshTask,
+    retryTaskRead,
+    isTemporaryTaskReadError,
+  } = useTaskDetails(fallbackTaskId ?? activeTaskId, initialTask);
 
   const agent = useSessionAgent(task);
-  const ensureSession = useEnsureTaskSession({
-    id: task?.id,
-    isArchived: task?.archived_at != null,
-    archiveStateKnown: task !== null,
-    workflowStepId: task?.workflow_step_id,
-    workflowId: task?.workflow_id,
-  });
+  const renderedSession = useRenderedTaskSession(task?.id ?? null, sessionId, agent.taskSessionId);
+  const searchParams = useSearchParams();
+  const creationPending = isCreationPendingSearch(searchParams);
+  const ensureSession = useEnsureTaskSession(
+    {
+      id: task?.id,
+      isArchived: task?.archived_at != null,
+      archiveStateKnown: task !== null,
+      workflowStepId: task?.workflow_step_id,
+      workflowId: task?.workflow_id,
+    },
+    {
+      enabled:
+        !creationPending && !renderedSession.routeSessionUnresolved && !renderedSession.sessionId,
+    },
+  );
   const initialSessionId = sessionId ?? agent.taskSessionId ?? null;
-  const effectiveSessionId = validatedActiveSessionId ?? initialSessionId;
+  const effectiveSessionId = renderedSession.sessionId;
 
   useEffect(() => {
     const applied = syncActiveTaskSession({
@@ -351,19 +455,18 @@ function useTaskPageData(
     if (applied) previousRouteTaskId.current = initialTask?.id ?? fallbackTaskId;
   }, [initialTask?.id, fallbackTaskId, initialSessionId, setActiveSessionAuto, setActiveTask]);
 
-  const { repositories } = useRepositories(task?.workspace_id ?? null, Boolean(task?.workspace_id));
-  const effectiveRepositories = repositories.length ? repositories : initialRepositories;
-  const repository = useMemo(
-    () =>
-      effectiveRepositories.find(
-        (item: Repository) => item.id === task?.repositories?.[0]?.repository_id,
-      ) ?? null,
-    [effectiveRepositories, task?.repositories],
+  const { repositories: effectiveRepositories, repository } = useTaskPageRepositories(
+    task,
+    initialRepositories,
   );
 
   return {
     task,
     taskLoadError,
+    hasTaskDetails,
+    navigationReadState,
+    retryTaskRead,
+    isTemporaryTaskReadError,
     agent,
     effectiveSessionId,
     repository,
@@ -402,6 +505,56 @@ function useRequestedPanelOpen(panel: string | undefined): void {
   }, [panel]);
 }
 
+function resolveTaskPageReadFallback({
+  isMounted,
+  task,
+  hasTaskDetails,
+  taskLoadError,
+  isTemporaryTaskReadError,
+  navigationReadState,
+  retryTaskRead,
+}: {
+  isMounted: boolean;
+  task: Task | null;
+  hasTaskDetails: boolean;
+  taskLoadError: unknown;
+  isTemporaryTaskReadError: boolean;
+  navigationReadState: ReturnType<typeof useTaskNavigationReadState>;
+  retryTaskRead: () => void;
+}): ReactNode {
+  if (!isMounted) return <TaskLoadingState />;
+  const hasPermanentTaskReadError = taskLoadError !== null && !isTemporaryTaskReadError;
+  const hasPermanentSharedReadFailure =
+    navigationReadState.phase === "failed" && !navigationReadState.temporary;
+  if (hasPermanentTaskReadError || hasPermanentSharedReadFailure) {
+    return <TaskLoadErrorState />;
+  }
+  const contentState = resolveTaskContentState({
+    isMounted,
+    hasTask: Boolean(task),
+    hasTaskDetails,
+    hasTaskLoadError: Boolean(taskLoadError),
+  });
+  if (contentState === "loading") {
+    return isTaskNavigationReadPending(navigationReadState) ? (
+      <TaskLoadProgressState onRetry={retryTaskRead} />
+    ) : (
+      <TaskLoadingState />
+    );
+  }
+  if (contentState === "error") {
+    return (
+      <TaskLoadErrorState
+        temporaryError={isTemporaryTaskReadError}
+        retrying={isTaskNavigationReadPending(navigationReadState)}
+        onRetry={retryTaskRead}
+      />
+    );
+  }
+  if (!task) return <TaskLoadErrorState />;
+  return null;
+}
+
 function TaskPageContentLive({
   task: initialTask,
   taskId: initialTaskId = null,
@@ -426,6 +579,10 @@ function TaskPageContentLive({
   const {
     task,
     taskLoadError,
+    hasTaskDetails,
+    navigationReadState,
+    retryTaskRead,
+    isTemporaryTaskReadError,
     agent,
     effectiveSessionId,
     repository,
@@ -434,7 +591,6 @@ function TaskPageContentLive({
     onTaskUnarchived,
     refreshTask,
   } = useTaskPageData(initialTask, initialTaskId, sessionId, initialRepositories);
-  useTaskWorkflowSnapshot(task);
   const taskCanvasesState = useTaskCanvasesStateForTask(task, canvasesEnabled);
   useExternalVcsFileLinkHydration(task, repositories);
 
@@ -459,15 +615,16 @@ function TaskPageContentLive({
 
   useRequestedPanelOpen(panel);
 
-  const contentState = resolveTaskContentState({
+  const readFallback = resolveTaskPageReadFallback({
     isMounted,
-    hasTask: Boolean(task),
-    hasTaskLoadError: Boolean(taskLoadError),
+    task,
+    hasTaskDetails,
+    taskLoadError,
+    isTemporaryTaskReadError,
+    navigationReadState,
+    retryTaskRead,
   });
-
-  if (contentState === "loading") return <TaskLoadingState />;
-  if (contentState === "error") return <TaskLoadErrorState />;
-  if (!task) return <TaskLoadErrorState />;
+  if (readFallback) return readFallback;
 
   return (
     <>

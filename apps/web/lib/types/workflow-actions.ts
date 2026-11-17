@@ -170,4 +170,6 @@ export type StepEvents = {
   on_budget_alert?: GenericAction[];
   on_agent_error?: GenericAction[];
   transitions?: StepTransition[];
+  on_pr_merged?: GenericAction[];
+  on_pr_closed?: GenericAction[];
 };

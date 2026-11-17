@@ -19,10 +19,16 @@ import { TaskPlanPanel } from "../task-plan-panel";
 import { MobileChangesPanel } from "./mobile-changes-panel";
 import { SessionMobileReviewDialog } from "./session-mobile-review-dialog";
 import { TaskFilesPanel } from "../task-files-panel";
+import {
+  ROOT_ACTIVATE_EVENT,
+  ROOT_FOCUS_EVENT,
+  type RootActivationDetail,
+} from "../root-context-menu";
 import { PassthroughToolbar } from "../passthrough-toolbar";
 import { MobileTerminalKeybar, KEYBAR_HEIGHT_PX } from "./mobile-terminal-keybar";
 import { MobileTerminalPane } from "./mobile-terminal-pane";
 import { MobileSessionsPicker } from "./mobile-sessions-section";
+import { BackgroundWorkMobilePanel } from "../chat/background-work/background-work-mobile-surface";
 import { SessionPanelContent } from "@kandev/ui/pannel-session";
 import { useSessionLayoutState } from "@/hooks/use-session-layout-state";
 import { useVisualViewportOffset } from "@/hooks/use-visual-viewport-offset";
@@ -32,6 +38,7 @@ import { fetchAndOpenFile } from "../file-browser-hooks";
 import { MobileReviewPanel } from "./mobile-review-panel";
 import type { MobileSessionPanel } from "@/lib/state/slices/ui/types";
 import type { OpenFileTab } from "@/lib/types/backend";
+import type { HistoricalTurnDiffTarget } from "@/lib/state/diff-target-types";
 import { useAppStore } from "@/components/state-provider";
 import { useNormalizedTaskReviewsState } from "../review-panel-provider";
 import type {
@@ -53,11 +60,12 @@ import { parsePluginPanelId } from "@/lib/state/layout-manager/plugin-panels";
 import { useEffectiveMobilePanel, type MobileReviewSource } from "./mobile-plugin-panel-lifecycle";
 import { useTranslation } from "react-i18next";
 import { useTaskStatusSummary } from "@/hooks/domains/task/use-task-status-summary";
+import { useFeature } from "@/hooks/domains/features/use-feature";
 import { LaunchQueueStatus } from "../launch-queue-status";
 import { WipQueueStatus } from "../wip-queue-status";
 import type { TaskTopbarRepository } from "../task-page-content-helpers";
 
-export { resolveMobilePluginPanel } from "./mobile-plugin-panel-lifecycle";
+export { resolveMobileCorePanel, resolveMobilePluginPanel } from "./mobile-plugin-panel-lifecycle";
 
 function useMobilePanelChangeHandler(
   handlePanelChangeAndClearSheet: (panel: MobileSessionPanel) => void,
@@ -68,6 +76,36 @@ function useMobilePanelChangeHandler(
     },
     [handlePanelChangeAndClearSheet],
   );
+}
+
+/**
+ * Switches to the surface named by the shared root menu, then forwards the
+ * reveal only after the destination panel has mounted. The Files tree listens
+ * for the reveal event; dispatching it before that commit loses it.
+ */
+function useMobileRootActivation(
+  handlePanelChangeAndClearSheet: (panel: MobileSessionPanel) => void,
+  activePanel: MobileSessionPanel,
+) {
+  const pendingRootRevealRef = useRef<RootActivationDetail | null>(null);
+
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<RootActivationDetail>).detail;
+      if (detail?.surface !== "files" && detail?.surface !== "changes") return;
+      pendingRootRevealRef.current = detail;
+      handlePanelChangeAndClearSheet(detail.surface);
+    };
+    window.addEventListener(ROOT_ACTIVATE_EVENT, handler);
+    return () => window.removeEventListener(ROOT_ACTIVATE_EVENT, handler);
+  }, [handlePanelChangeAndClearSheet]);
+
+  useEffect(() => {
+    const pending = pendingRootRevealRef.current;
+    if (!pending || activePanel !== pending.surface) return;
+    pendingRootRevealRef.current = null;
+    window.dispatchEvent(new CustomEvent(ROOT_FOCUS_EVENT, { detail: pending }));
+  }, [activePanel]);
 }
 
 export function useMobileReviewPanelFallback(
@@ -140,6 +178,7 @@ function MobileChatPanelContent({
   isPassthroughMode,
   effectiveSessionId,
   onOpenFile,
+  onOpenHistoricalDiff,
   scrollTarget,
   onScrollTargetConsumed,
   isVisible,
@@ -148,6 +187,7 @@ function MobileChatPanelContent({
   isPassthroughMode: boolean;
   effectiveSessionId: string | null;
   onOpenFile: (path: string, repo?: string) => void;
+  onOpenHistoricalDiff?: (target: HistoricalTurnDiffTarget) => void;
   scrollTarget: PendingMessageScrollTarget | null;
   onScrollTargetConsumed: (messageId: string) => void;
   isVisible: boolean;
@@ -182,12 +222,77 @@ function MobileChatPanelContent({
           taskId={effectiveSessionId ? activeTaskId : null}
           statusTaskId={activeTaskId}
           onOpenFile={onOpenFile}
+          onOpenHistoricalDiff={onOpenHistoricalDiff}
           pendingScrollTarget={scrollTarget}
           isVisible={isVisible}
+          detailActive={isVisible}
           onPendingScrollConsumed={onScrollTargetConsumed}
           hideLaunchQueueStatus
           hideWipQueueStatus
         />
+      )}
+    </div>
+  );
+}
+
+function MobileChatArea({
+  activeTaskId,
+  isPassthroughMode,
+  effectiveSessionId,
+  onOpenFile,
+  onOpenHistoricalDiff,
+  scrollTarget,
+  onScrollTargetConsumed,
+}: {
+  activeTaskId: string | null;
+  isPassthroughMode: boolean;
+  effectiveSessionId: string | null;
+  onOpenFile: (path: string, repo?: string) => void;
+  onOpenHistoricalDiff?: (target: HistoricalTurnDiffTarget) => void;
+  scrollTarget: PendingMessageScrollTarget | null;
+  onScrollTargetConsumed: (messageId: string) => void;
+}) {
+  return (
+    <div className="flex-1 min-h-0 flex flex-col px-2 pb-2">
+      <MobileChatPanelContent
+        activeTaskId={activeTaskId}
+        isPassthroughMode={isPassthroughMode}
+        effectiveSessionId={effectiveSessionId}
+        onOpenFile={onOpenFile}
+        onOpenHistoricalDiff={onOpenHistoricalDiff}
+        scrollTarget={scrollTarget}
+        onScrollTargetConsumed={onScrollTargetConsumed}
+        isVisible
+      />
+    </div>
+  );
+}
+
+function MobileFilesArea({
+  selectedFile,
+  selectedFilePreview,
+  effectiveSessionId,
+  onOpenFile,
+  onClose,
+}: {
+  selectedFile: OpenFileTab | null;
+  selectedFilePreview: boolean;
+  effectiveSessionId: string | null;
+  onOpenFile: (file: OpenFileTab) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="flex-1 min-h-0 flex flex-col" data-testid="files-panel">
+      {selectedFile ? (
+        <MobileFileViewerPanel
+          key={`${selectedFile.repo ?? ""}\u0000${selectedFile.path}`}
+          file={selectedFile}
+          sessionId={effectiveSessionId}
+          initialRenderedPreview={selectedFilePreview}
+          onClose={onClose}
+        />
+      ) : (
+        <TaskFilesPanel onOpenFile={onOpenFile} />
       )}
     </div>
   );
@@ -201,6 +306,8 @@ type MobilePanelAreaProps = {
   selectedFile: OpenFileTab | null;
   selectedFilePreview: boolean;
   selectedDiff: { path: string; content?: string } | null;
+  onOpenHistoricalDiff?: (target: HistoricalTurnDiffTarget) => void;
+  onCloseHistoricalDiff?: (target: HistoricalTurnDiffTarget) => void;
   handleOpenFileFromChat: (path: string, repo?: string, preview?: boolean) => void;
   handleClearSelectedDiff: () => void;
   handleOpenFile: (file: OpenFileTab) => void;
@@ -249,6 +356,18 @@ function MobileTerminalPanel({
   );
 }
 
+function mobileAreaPaddingBottom(
+  currentMobilePanel: MobileSessionPanel,
+  isPassthroughMode: boolean,
+  bottomNavHeight: string,
+  bottomOffset: number,
+): string {
+  if (currentMobilePanel === "chat" && isPassthroughMode) {
+    return `max(calc(${bottomNavHeight} + env(safe-area-inset-bottom, 0px)), ${bottomOffset}px)`;
+  }
+  return `calc(${bottomNavHeight} + env(safe-area-inset-bottom, 0px))`;
+}
+
 export function MobilePanelArea({
   currentMobilePanel,
   activeTaskId,
@@ -257,6 +376,8 @@ export function MobilePanelArea({
   selectedFile,
   selectedFilePreview,
   selectedDiff,
+  onOpenHistoricalDiff,
+  onCloseHistoricalDiff,
   handleOpenFileFromChat,
   handleClearSelectedDiff,
   handleOpenFile,
@@ -276,22 +397,25 @@ export function MobilePanelArea({
       className="flex flex-col"
       style={{
         paddingTop: topPadding,
-        paddingBottom: `calc(${bottomNavHeight} + env(safe-area-inset-bottom, 0px))`,
+        paddingBottom: mobileAreaPaddingBottom(
+          currentMobilePanel,
+          isPassthroughMode,
+          bottomNavHeight,
+          bottomOffset,
+        ),
         height: "100%",
       }}
     >
       {currentMobilePanel === "chat" && (
-        <div className="flex-1 min-h-0 flex flex-col px-2 pb-2">
-          <MobileChatPanelContent
-            activeTaskId={activeTaskId}
-            isPassthroughMode={isPassthroughMode}
-            effectiveSessionId={effectiveSessionId}
-            onOpenFile={handleOpenFileFromChat}
-            scrollTarget={mobileScrollTarget}
-            onScrollTargetConsumed={onScrollTargetConsumed}
-            isVisible
-          />
-        </div>
+        <MobileChatArea
+          activeTaskId={activeTaskId}
+          isPassthroughMode={isPassthroughMode}
+          effectiveSessionId={effectiveSessionId}
+          onOpenFile={handleOpenFileFromChat}
+          onOpenHistoricalDiff={onOpenHistoricalDiff}
+          scrollTarget={mobileScrollTarget}
+          onScrollTargetConsumed={onScrollTargetConsumed}
+        />
       )}
       {currentMobilePanel === "usage" && (
         <MobileStaticPanel testId="mobile-usage-panel">
@@ -310,28 +434,29 @@ export function MobilePanelArea({
             selectedDiff={selectedDiff}
             onClearSelected={handleClearSelectedDiff}
             onOpenFile={handleOpenFileFromChat}
+            onCloseHistoricalDiff={onCloseHistoricalDiff}
           />
         </div>
       )}
       {currentMobilePanel === "files" && (
-        <div className="flex-1 min-h-0 flex flex-col" data-testid="files-panel">
-          {selectedFile ? (
-            <MobileFileViewerPanel
-              key={`${selectedFile.repo ?? ""}\u0000${selectedFile.path}`}
-              file={selectedFile}
-              sessionId={effectiveSessionId}
-              initialRenderedPreview={selectedFilePreview}
-              onClose={() => handlePanelChangeAndClearSheet("files")}
-            />
-          ) : (
-            <TaskFilesPanel onOpenFile={handleOpenFile} />
-          )}
-        </div>
+        <MobileFilesArea
+          selectedFile={selectedFile}
+          selectedFilePreview={selectedFilePreview}
+          effectiveSessionId={effectiveSessionId}
+          onOpenFile={handleOpenFile}
+          onClose={() => handlePanelChangeAndClearSheet("files")}
+        />
       )}
       {currentMobilePanel === "terminal" && (
         <MobileTerminalPanel
           sessionId={effectiveSessionId}
           paddingBottom={terminalPaddingBottom(keyboardOpen, bottomOffset, bottomNavHeight)}
+        />
+      )}
+      {currentMobilePanel === "background-work" && (
+        <MobileBackgroundWorkArea
+          sessionId={effectiveSessionId}
+          onClose={() => handlePanelChangeAndClearSheet("chat")}
         />
       )}
       <MobileReviewPanel
@@ -451,6 +576,33 @@ function MobileDocumentsPanel({ taskId }: { taskId: string | null }) {
   );
 }
 
+function MobileBackgroundWorkArea({
+  sessionId,
+  onClose,
+}: {
+  sessionId: string | null;
+  onClose: () => void;
+}) {
+  const closeAndFocusTrigger = () => {
+    onClose();
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>('[data-testid="mobile-session-nav-panels"]')?.focus();
+    });
+  };
+  return (
+    <div
+      className="flex min-h-0 min-w-0 flex-1 flex-col p-2"
+      data-testid="background-work-mobile-panel"
+    >
+      <BackgroundWorkMobilePanel
+        key={sessionId ?? "no-session"}
+        sessionId={sessionId}
+        onClose={closeAndFocusTrigger}
+      />
+    </div>
+  );
+}
+
 /**
  * Renders a mobile-enabled plugin task panel (AC7) — `currentMobilePanel` is
  * a `plugin:<pluginId>:<panelKey>` id from `SessionMobileBottomNav`'s
@@ -484,11 +636,13 @@ function useMobileReviewPanelState({
   effectiveSessionId,
   currentMobilePanel,
   handlePanelChangeAndClearSheet,
+  backgroundWorkAvailable,
 }: {
   activeTaskId: string | null;
   effectiveSessionId: string | null;
   currentMobilePanel: MobileSessionPanel;
   handlePanelChangeAndClearSheet: (panel: MobileSessionPanel) => void;
+  backgroundWorkAvailable: boolean;
 }) {
   const preferredReviewId = useAppStore((state) =>
     effectiveSessionId
@@ -521,6 +675,7 @@ function useMobileReviewPanelState({
     effectiveMobilePanel,
     reviews.length > 0 || reviewsLoading ? "reviews" : null,
     handlePanelChangeAndClearSheet,
+    backgroundWorkAvailable,
   );
   return {
     reviews,
@@ -592,9 +747,11 @@ function MobileTopBarSticky(props: MobileTopBarStickyProps) {
 export function useMobilePanelHandlers({
   effectiveSessionId,
   handlePanelChange,
+  activePanel,
 }: {
   effectiveSessionId: string | null;
   handlePanelChange: (panel: MobileSessionPanel) => void;
+  activePanel: MobileSessionPanel;
 }) {
   const { toast } = useToast();
   const [selectedFile, setSelectedFile] = useState<OpenFileTab | null>(null);
@@ -677,6 +834,8 @@ export function useMobilePanelHandlers({
     },
     [handlePanelChange],
   );
+
+  useMobileRootActivation(handlePanelChangeAndClearSheet, activePanel);
 
   return {
     selectedFile,
@@ -779,6 +938,7 @@ export const SessionMobileLayout = memo(function SessionMobileLayout(
     effectiveSessionId,
     isPassthroughMode,
     selectedDiff,
+    handleSelectHistoricalDiff,
     handleClearSelectedDiff,
     totalChangesCount,
     hasUnseenPlanUpdate,
@@ -789,13 +949,43 @@ export const SessionMobileLayout = memo(function SessionMobileLayout(
     isTaskSwitcherOpen,
     handleMenuClick,
   } = useSessionLayoutState({ sessionId: props.sessionId });
+  const handleOpenHistoricalDiff = useCallback(
+    (target: HistoricalTurnDiffTarget) => {
+      handleSelectHistoricalDiff(target);
+      handlePanelChange("changes");
+    },
+    [handlePanelChange, handleSelectHistoricalDiff],
+  );
   const {
     selectedFile,
     selectedFilePreview,
     handleOpenFileFromChat,
     handleOpenFile,
     handlePanelChangeAndClearSheet,
-  } = useMobilePanelHandlers({ effectiveSessionId, handlePanelChange });
+  } = useMobilePanelHandlers({
+    effectiveSessionId,
+    handlePanelChange,
+    activePanel: currentMobilePanel,
+  });
+  const handleCloseHistoricalDiff = useCallback(
+    (target: HistoricalTurnDiffTarget) => {
+      handlePanelChangeAndClearSheet("chat");
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const card = [...document.querySelectorAll<HTMLElement>("[data-change-set-id]")].find(
+            (element) => element.dataset.changeSetId === target.changeSetId,
+          );
+          const trigger = target.fileChangeId
+            ? card?.querySelector<HTMLElement>(
+                `[data-turn-file-change-id="${target.fileChangeId}"]`,
+              )
+            : card?.querySelector<HTMLElement>("[data-turn-change-open-diff]");
+          trigger?.focus();
+        });
+      });
+    },
+    [handlePanelChangeAndClearSheet],
+  );
   const workflowFocusRequest = useAppStore((state) => {
     const request = state.workflowSessionFocus.request;
     return request && request.taskId === activeTaskId && request.sessionId === effectiveSessionId
@@ -846,12 +1036,21 @@ export const SessionMobileLayout = memo(function SessionMobileLayout(
   const handleMobileScrollTargetConsumed = useCallback(() => {
     setMobileScrollTarget(null);
   }, []);
+  let sessionKind: PluginSessionKind = null;
+  if (effectiveSessionId) {
+    sessionKind = isPassthroughMode ? "passthrough" : "managed";
+  }
+  const backgroundWorkEnabled = useFeature("agentBackgroundWork");
+  const backgroundWorkAvailable = Boolean(
+    effectiveSessionId && sessionKind === "managed" && backgroundWorkEnabled,
+  );
   const { reviews, selectedReview, selectReview, effectiveMobilePanel, handleMobilePanelChange } =
     useMobileReviewPanelState({
       activeTaskId,
       effectiveSessionId,
       currentMobilePanel,
       handlePanelChangeAndClearSheet: handlePanelChangeAndClearTarget,
+      backgroundWorkAvailable,
     });
   useLayoutEffect(() => {
     if (currentMobilePanel !== "chat" || effectiveMobilePanel !== "chat") {
@@ -859,10 +1058,6 @@ export const SessionMobileLayout = memo(function SessionMobileLayout(
       setMobileScrollTarget(null);
     }
   }, [currentMobilePanel, effectiveMobilePanel]);
-  let sessionKind: PluginSessionKind = null;
-  if (effectiveSessionId) {
-    sessionKind = isPassthroughMode ? "passthrough" : "managed";
-  }
   return (
     <div className="relative h-full min-h-0 bg-background" data-testid="mobile-task-layout">
       <MobileTopBarSticky
@@ -882,6 +1077,8 @@ export const SessionMobileLayout = memo(function SessionMobileLayout(
         selectedFile={selectedFile}
         selectedFilePreview={selectedFilePreview}
         selectedDiff={selectedDiff}
+        onOpenHistoricalDiff={handleOpenHistoricalDiff}
+        onCloseHistoricalDiff={handleCloseHistoricalDiff}
         handleOpenFileFromChat={handleOpenFileFromChat}
         handleClearSelectedDiff={handleClearSelectedDiff}
         handleOpenFile={handleOpenFile}

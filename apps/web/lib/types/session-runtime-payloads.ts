@@ -1,3 +1,10 @@
+import type { ModelCatalog } from "@kandev/types/model-catalog";
+import type {
+  BuiltinMCPPackage,
+  BuiltinMCPManifest,
+  BuiltinMCPAcceptedBinding,
+} from "@/lib/types/builtin-mcp";
+
 export type AuthMethodInfoPayload = {
   id: string;
   name: string;
@@ -17,6 +24,18 @@ export type AgentCapabilitiesPayload = {
   supports_image: boolean;
   supports_audio: boolean;
   supports_embedded_context: boolean;
+  /**
+   * Effective session enablement: the provider supports native next-prompt
+   * suggestions and this launch or resume asked for them. Only such sessions
+   * show suggestions.
+   */
+  supports_prompt_suggestions?: boolean;
+  /**
+   * Provider support only, independent of the user preference. Absent when an
+   * older producer or another transport did not report it. Never use this to
+   * decide whether suggestions are enabled.
+   */
+  native_prompt_suggestions_supported?: boolean;
   auth_methods: AuthMethodInfoPayload[];
   timestamp: string;
 };
@@ -37,6 +56,7 @@ export type ConfigOptionPayload = {
   current_value: string;
   category?: string;
   options?: { value: string; name: string; description?: string }[];
+  catalog?: ModelCatalog;
 };
 
 export type SessionModelsPayload = {
@@ -47,6 +67,8 @@ export type SessionModelsPayload = {
   models: SessionModelInfoPayload[];
   config_options: ConfigOptionPayload[];
   config_options_settled?: boolean;
+  config_options_source?: string;
+  agent_execution_id?: string;
   config_baseline?: Record<string, string>;
   session_settings_policy?: "strict" | "provider_restored";
   timestamp: string;
@@ -71,6 +93,8 @@ export type SessionModelSelectionWarningPayload = {
 };
 
 export type MCPAttachmentServerPayload = {
+  builtin_package?: BuiltinMCPPackage;
+  accepted_at?: string;
   name: string;
   source?: "kandev" | "profile";
   transport?: string;
@@ -93,6 +117,10 @@ export type MCPAttachmentServerPayload = {
 };
 
 export type MCPAttachmentAttemptPayload = {
+  task_id?: string;
+  session_id?: string;
+  execution_id?: string;
+  builtin_packages?: BuiltinMCPManifest;
   attachment_attempt_id: string;
   started_at: string;
   updated_at?: string;
@@ -100,6 +128,7 @@ export type MCPAttachmentAttemptPayload = {
 };
 
 export type MCPAttachmentHistoryPayload = {
+  builtin_binding?: BuiltinMCPAcceptedBinding;
   version: number;
   current: MCPAttachmentAttemptPayload;
   previous?: MCPAttachmentAttemptPayload[];
@@ -110,6 +139,14 @@ export type SessionMCPStatusPayload = {
   session_id: string;
   history: MCPAttachmentHistoryPayload;
   timestamp: string;
+};
+
+/** Native next-prompt suggestion bound to the session turn that produced it. */
+export type SessionPromptSuggestionPayload = {
+  task_id: string;
+  session_id: string;
+  turn_id: string;
+  text: string;
 };
 
 export type SessionInfoPayload = {

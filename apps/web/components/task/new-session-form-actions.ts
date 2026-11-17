@@ -255,6 +255,94 @@ async function promoteActivateAndMove(params: {
   params.onClose();
 }
 
+function _resolveSessionPrompt(
+  promptRef: RefObject<TaskFormInputsHandle | null>,
+  contextValue: string,
+  initialPrompt: string | null,
+): string {
+  const typed = promptRef.current?.getValue().trim() ?? "";
+  return contextValue === "copy_prompt" && !typed && initialPrompt ? initialPrompt : typed;
+}
+
+function buildSessionStartOptions(
+  executorId: string,
+  prompt: string,
+  profileExplicit: boolean,
+  attachments: ReturnType<typeof toMessageAttachments>,
+  mcpServerIds: string[] | undefined,
+) {
+  const options = { executorId, prompt, profileExplicit, attachments };
+  return mcpServerIds?.length ? { ...options, mcpServerIds } : options;
+}
+
+function requireSessionId(sessionId: string | null | undefined): string {
+  if (!sessionId) throw new Error("Session created but no session ID returned");
+  return sessionId;
+}
+
+type SessionLaunchActionArgs = {
+  taskId: string;
+  selectedProfileId: string;
+  profileExplicit: boolean;
+  executorId: string;
+  prompt: string;
+  selectedAttachments: ReturnType<typeof toMessageAttachments>;
+  mcpServerIds: string[] | undefined;
+  agentProfiles: AgentProfileOption[];
+  groupId: string | undefined;
+  setActiveSession: (taskId: string, sessionId: string) => void;
+  activateSession: (
+    sessionId: string,
+    taskId: string,
+    tabLabel: string,
+    groupId: string | undefined,
+    setActiveSession: (taskId: string, sessionId: string) => void,
+  ) => void;
+  applyAgentProfileRecentUse: (
+    context: "task_session",
+    record: AgentProfileRecentUseRecord,
+  ) => void;
+};
+
+async function launchAndActivateSession({
+  taskId,
+  selectedProfileId,
+  profileExplicit,
+  executorId,
+  prompt,
+  selectedAttachments,
+  mcpServerIds,
+  agentProfiles,
+  groupId,
+  setActiveSession,
+  activateSession,
+  applyAgentProfileRecentUse,
+}: SessionLaunchActionArgs) {
+  const { request } = buildStartRequest(
+    taskId,
+    selectedProfileId,
+    buildSessionStartOptions(
+      executorId,
+      prompt,
+      profileExplicit,
+      selectedAttachments,
+      mcpServerIds,
+    ),
+  );
+  const response = await launchSession(request);
+  const sessionId = requireSessionId(response.session_id);
+  const effectiveProfileId = response.agent_profile_id ?? selectedProfileId;
+  recordTaskSessionProfileUse(effectiveProfileId, applyAgentProfileRecentUse);
+  const profile = agentProfiles.find((item) => item.id === effectiveProfileId);
+  activateSession(
+    sessionId,
+    taskId,
+    profile?.label ?? t("common:agent"),
+    groupId,
+    setActiveSession,
+  );
+}
+
 export function useSessionContextChange(opts: SessionContextChangeOpts) {
   const { promptRef, initialPrompt, selectHandoffSource, setContextValue, setHasPrompt } = opts;
   return useCallback(
@@ -275,19 +363,6 @@ export function useSessionContextChange(opts: SessionContextChangeOpts) {
   );
 }
 
-function prepareSubmitInput(
-  promptRef: RefObject<TaskFormInputsHandle | null>,
-  contextValue: string,
-  initialPrompt: string | null,
-): { prompt: string; attachments: FileAttachment[] } | null {
-  const typed = promptRef.current?.getValue().trim() ?? "";
-  const prompt = contextValue === "copy_prompt" && !typed && initialPrompt ? initialPrompt : typed;
-  if (!prompt) return null;
-  const attachments = promptRef.current?.getAttachments() ?? [];
-  if (hasPendingAttachmentUploads(attachments)) return null;
-  return { prompt, attachments };
-}
-
 export type SessionLaunchParams = {
   promptRef: RefObject<TaskFormInputsHandle | null>;
   taskId: string;
@@ -298,6 +373,7 @@ export type SessionLaunchParams = {
   initialPrompt: string | null;
   agentProfiles: AgentProfileOption[];
   groupId?: string;
+  mcpServerIds?: string[];
   onClose: () => void;
   toast: SummaryToastFn;
   setActiveSession: (taskId: string, sessionId: string) => void;
@@ -315,6 +391,87 @@ export type SessionLaunchParams = {
    */
   onLaunched?: (sessionId: string) => Promise<void> | void;
 };
+
+export function useSessionLaunchSubmit({
+  promptRef,
+  taskId,
+  selectedProfileId,
+  profileExplicit,
+  executorId,
+  contextValue,
+  initialPrompt,
+  agentProfiles,
+  groupId,
+  mcpServerIds,
+  onClose,
+  toast,
+  setActiveSession,
+  activateSession,
+  setIsCreating,
+  promotePrimary,
+  onLaunched,
+}: SessionLaunchParams) {
+  const applyAgentProfileRecentUse = useAppStore((state) => state.applyAgentProfileRecentUse);
+  const handleSubmit = useCallback(
+    async (event: React.FormEvent) => {
+      event.preventDefault();
+      await executeSessionLaunch({
+        promptRef,
+        taskId,
+        selectedProfileId,
+        profileExplicit,
+        executorId,
+        contextValue,
+        initialPrompt,
+        agentProfiles,
+        groupId,
+        mcpServerIds,
+        onClose,
+        toast,
+        setActiveSession,
+        activateSession,
+        setIsCreating,
+        promotePrimary,
+        onLaunched,
+        applyAgentProfileRecentUse,
+      });
+    },
+    [
+      promptRef,
+      taskId,
+      selectedProfileId,
+      profileExplicit,
+      executorId,
+      contextValue,
+      initialPrompt,
+      agentProfiles,
+      groupId,
+      mcpServerIds,
+      onClose,
+      toast,
+      setActiveSession,
+      activateSession,
+      setIsCreating,
+      promotePrimary,
+      onLaunched,
+      applyAgentProfileRecentUse,
+    ],
+  );
+  return handleSubmit;
+}
+
+function prepareSubmitInput(
+  promptRef: RefObject<TaskFormInputsHandle | null>,
+  contextValue: string,
+  initialPrompt: string | null,
+): { prompt: string; attachments: FileAttachment[] } | null {
+  const typed = promptRef.current?.getValue().trim() ?? "";
+  const prompt = contextValue === "copy_prompt" && !typed && initialPrompt ? initialPrompt : typed;
+  if (!prompt) return null;
+  const attachments = promptRef.current?.getAttachments() ?? [];
+  if (hasPendingAttachmentUploads(attachments)) return null;
+  return { prompt, attachments };
+}
 
 async function executeSessionLaunch(
   params: SessionLaunchParams & {
@@ -358,17 +515,4 @@ async function executeSessionLaunch(
   } finally {
     params.setIsCreating(false);
   }
-}
-
-export function useSessionLaunchSubmit(params: SessionLaunchParams) {
-  const applyAgentProfileRecentUse = useAppStore((state) => state.applyAgentProfileRecentUse);
-  const handleSubmit = useCallback(
-    (e: React.FormEvent) => {
-      e.preventDefault();
-      return executeSessionLaunch({ ...params, applyAgentProfileRecentUse });
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller's launch contract is the dependency
-    [params, applyAgentProfileRecentUse],
-  );
-  return handleSubmit;
 }

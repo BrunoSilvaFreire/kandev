@@ -52,9 +52,6 @@ const WORKSPACE_ID = "ws-1";
 const TERMINAL_ONE_ID = "terminal-1";
 const SESSION_ONE_ID = "session-1";
 const CHAT_SETUP_ID = getQuickChatSetupSessionId(WORKSPACE_ID, "chat");
-const LATE_TERMINAL_ID = "terminal-late";
-const LATE_SESSION_ID = "late-session";
-
 type MockStore = Parameters<typeof useAgentSelection>[1];
 
 function makeAppState() {
@@ -86,8 +83,8 @@ function makeAppState() {
     activateQuickTerminal: vi.fn(),
     removeQuickTerminal: vi.fn(),
     renameQuickChatSession: vi.fn(),
-    setQuickChatInitialPrompt: vi.fn(),
     openQuickChat: vi.fn(),
+    setQuickChatInitialPrompt: vi.fn(),
     upsertQuickChatSessionFromEvent: vi.fn(),
     applyAgentProfileRecentUse: vi.fn(),
     setQuickChatTabOrder: vi.fn(),
@@ -116,8 +113,8 @@ function makeStore(overrides: Partial<MockStore> = {}): MockStore {
     activateQuickTerminal: vi.fn(),
     removeQuickTerminal: vi.fn(),
     renameQuickChatSession: vi.fn(),
-    setQuickChatInitialPrompt: vi.fn(),
     openQuickChat: vi.fn(),
+    setQuickChatInitialPrompt: vi.fn(),
     upsertQuickChatSessionFromEvent: vi.fn(),
     applyAgentProfileRecentUse: vi.fn(),
     agentProfiles: [
@@ -146,90 +143,6 @@ beforeEach(() => {
   });
   mockAppState = makeAppState();
   recordRecentUseMock.mockReset();
-});
-
-describe("useQuickChatModal — terminal close lifecycle", () => {
-  const terminal = (tabId: string, sessionId: string): QuickTerminalTab => ({
-    tabId,
-    workspaceId: WORKSPACE_ID,
-    sessionId,
-    sequence: Number(tabId.slice(-1)),
-    status: "running",
-  });
-
-  it("removes a terminal when the stop endpoint says it is already gone", async () => {
-    mockAppState.quickChat.terminalTabs = [terminal(TERMINAL_ONE_ID, SESSION_ONE_ID)];
-    mockDeleteQuickTerminalTab.mockRejectedValue(
-      new (await import("@/lib/api/client")).ApiError("gone", 404, null),
-    );
-
-    const { result } = renderHook(() => useQuickChatModal(WORKSPACE_ID));
-
-    await act(async () => result.current.handleCloseTerminal(TERMINAL_ONE_ID));
-
-    expect(mockDeleteQuickTerminalTab).toHaveBeenCalledWith(TERMINAL_ONE_ID);
-    expect(mockAppState.removeQuickTerminal).toHaveBeenCalledWith(TERMINAL_ONE_ID);
-  });
-
-  it("keeps a terminal and records an error when stopping fails", async () => {
-    mockAppState.quickChat.terminalTabs = [terminal(TERMINAL_ONE_ID, SESSION_ONE_ID)];
-    mockDeleteQuickTerminalTab.mockRejectedValue(new Error("stop failed"));
-
-    const { result } = renderHook(() => useQuickChatModal(WORKSPACE_ID));
-
-    await act(async () => result.current.handleCloseTerminal(TERMINAL_ONE_ID));
-
-    expect(mockAppState.removeQuickTerminal).not.toHaveBeenCalled();
-    expect(mockAppState.updateQuickTerminal).toHaveBeenCalledWith(TERMINAL_ONE_ID, {
-      status: "error",
-      error: "stop failed",
-    });
-    expect(mockToast).toHaveBeenCalled();
-  });
-
-  it("stops only the explicitly closed sibling terminal", async () => {
-    mockAppState.quickChat.terminalTabs = [
-      terminal(TERMINAL_ONE_ID, SESSION_ONE_ID),
-      terminal("terminal-2", "session-2"),
-    ];
-
-    const { result } = renderHook(() => useQuickChatModal(WORKSPACE_ID));
-
-    await act(async () => result.current.handleCloseTerminal(TERMINAL_ONE_ID));
-
-    expect(mockDeleteQuickTerminalTab).toHaveBeenCalledTimes(1);
-    expect(mockDeleteQuickTerminalTab).toHaveBeenCalledWith(TERMINAL_ONE_ID);
-    expect(mockAppState.removeQuickTerminal).toHaveBeenCalledWith(TERMINAL_ONE_ID);
-    expect(mockAppState.removeQuickTerminal).not.toHaveBeenCalledWith("terminal-2");
-  });
-
-  it("stops a detached terminal after its late start reports the session", async () => {
-    const tab: QuickTerminalTab = {
-      tabId: LATE_TERMINAL_ID,
-      workspaceId: WORKSPACE_ID,
-      sessionId: null,
-      sequence: 1,
-      status: "connecting",
-    };
-    mockAppState.quickChat.terminalTabs = [tab];
-    mockAppState.updateQuickTerminal = vi.fn((_tabId, update) => {
-      Object.assign(tab, update);
-    });
-    const { result } = renderHook(() => useQuickChatModal(WORKSPACE_ID));
-
-    act(() =>
-      result.current.handleTerminalStateChange(LATE_TERMINAL_ID, {
-        status: "running",
-        sessionId: LATE_SESSION_ID,
-        exitCode: null,
-        error: null,
-      }),
-    );
-    await act(async () => result.current.handleCloseTerminal(LATE_TERMINAL_ID));
-
-    expect(mockDeleteQuickTerminalTab).toHaveBeenCalledWith(LATE_TERMINAL_ID);
-    expect(mockAppState.removeQuickTerminal).toHaveBeenCalledWith(LATE_TERMINAL_ID);
-  });
 });
 
 describe("useQuickChatModal — setup lifecycle", () => {
@@ -324,7 +237,7 @@ describe("useQuickChatModal — setup lifecycle", () => {
 });
 
 describe("useQuickChatModal — persisted config lifecycle", () => {
-  it("closes a config tab without deleting, and deletes only after confirmation", async () => {
+  it("deletes the backing task only after config-tab close is confirmed", async () => {
     const configSessionId = "config-session";
     mockAppState.quickChat.sessions = [
       { sessionId: configSessionId, workspaceId: WORKSPACE_ID, kind: "config" },
@@ -336,12 +249,11 @@ describe("useQuickChatModal — persisted config lifecycle", () => {
 
     act(() => result.current.handleCloseTab(configSessionId));
     expect(mockDeleteTask).not.toHaveBeenCalled();
-    expect(mockAppState.removeQuickChatSession).toHaveBeenCalledWith(configSessionId);
 
-    act(() => result.current.handleRequestDelete(configSessionId));
     await act(async () => result.current.handleConfirmClose());
 
-    expect(mockDeleteTask).toHaveBeenCalledWith("config-task");
+    expect(mockAppState.removeQuickChatSession).toHaveBeenCalledWith(configSessionId);
+    expect(mockDeleteTask).toHaveBeenCalledWith("config-task", {});
   });
 
   it("keeps the session open when backing-task deletion fails", async () => {
@@ -351,15 +263,24 @@ describe("useQuickChatModal — persisted config lifecycle", () => {
     ];
     mockAppState.quickChat.activeSessionId = configSessionId;
     mockAppState.taskSessions.items = { [configSessionId]: { task_id: "config-task" } };
-    mockDeleteTask.mockRejectedValueOnce(new Error("delete failed"));
+    mockDeleteTask.mockRejectedValueOnce(
+      new ApiError("task deletion preview is no longer current", 409, {
+        error: "task deletion preview is no longer current",
+      }),
+    );
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const { result } = renderHook(() => useQuickChatModal(WORKSPACE_ID));
 
-    act(() => result.current.handleRequestDelete(configSessionId));
+    act(() => result.current.handleCloseTab(configSessionId));
     await act(async () => result.current.handleConfirmClose());
 
-    expect(mockAppState.removeQuickChatSession).not.toHaveBeenCalled();
-    expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ variant: "error" }));
+    expect(mockAppState.closeQuickChatSession).not.toHaveBeenCalled();
+    expect(mockToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        variant: "error",
+        description: expect.stringContaining("Try again"),
+      }),
+    );
     consoleError.mockRestore();
   });
 
@@ -391,9 +312,18 @@ describe("useQuickChatModal — persisted config lifecycle", () => {
     const { result } = renderHook(() => useQuickChatModal(WORKSPACE_ID));
 
     act(() => result.current.handleCloseTab(SESSION_ONE_ID));
+    await act(async () =>
+      result.current.handleConfirmClose({
+        confirmationId: "preview-1",
+        discardWorktreeChanges: true,
+      }),
+    );
 
+    expect(mockDeleteTask).toHaveBeenCalledWith("chat-task", {
+      confirmationId: "preview-1",
+      discardWorktreeChanges: true,
+    });
     expect(mockAppState.removeQuickChatSession).toHaveBeenCalledWith(SESSION_ONE_ID);
-    expect(mockDeleteTask).not.toHaveBeenCalled();
     expect(mockAppState.activateQuickTerminal).toHaveBeenCalledWith(TERMINAL_ONE_ID, WORKSPACE_ID);
   });
 
@@ -554,7 +484,7 @@ describe("useAgentSelection — error handling", () => {
     expect(result.current.setupError).toBeNull();
   });
 
-  it("sets setupError inline without toasting when current request fails before session exists", async () => {
+  it("does not report an uncertain startup as a confirmed setup failure", async () => {
     const store = makeStore();
     mockStartQuickChat.mockRejectedValueOnce(new Error("server exploded"));
     const { result } = renderHook(() => useAgentSelection(WORKSPACE_ID, store));
@@ -563,7 +493,7 @@ describe("useAgentSelection — error handling", () => {
       await result.current.handleSelectAgent("agent-a");
     });
 
-    expect(result.current.setupError).toBe("server exploded");
+    expect(result.current.setupError).toBeNull();
     expect(mockToast).not.toHaveBeenCalled();
     expect(result.current.pendingAgentId).toBeNull();
   });

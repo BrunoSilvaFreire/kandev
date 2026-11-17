@@ -6,6 +6,8 @@ import { useAppStore } from "@/components/state-provider";
 import type { AppState } from "@/lib/state/store";
 import type { FilterDimension } from "@/lib/state/slices/ui/sidebar-view-types";
 import { getExecutorLabel } from "@/lib/executor-icons";
+import { useWorkflowOptionPreviews } from "@/hooks/use-workflow-option-previews";
+import { stateReadScopeIdentity } from "@/lib/state/shared-resource-reads";
 import { repositorySlug } from "@/lib/repository-slug";
 
 type Option = { value: string; label: string; color?: string; group?: string };
@@ -57,6 +59,16 @@ export function repositoryOptions(repositoriesByWorkspace: ReposByWorkspace): Op
 
 export function useFilterValueOptions(dimension: FilterDimension): Option[] {
   const snapshots = useAppStore((s) => s.kanbanMulti.snapshots);
+  const workspaceId = useAppStore((s) => s.workspaces.activeId);
+  const workflows = useAppStore((s) => s.workflows.items);
+  const scope = useAppStore(stateReadScopeIdentity);
+  const authorizedWorkflows = workflows.filter((workflow) => workflow.workspaceId === workspaceId);
+  const { previews } = useWorkflowOptionPreviews(
+    workspaceId,
+    dimension === "workflowStep",
+    authorizedWorkflows.map((workflow) => workflow.id),
+    scope,
+  );
   const repositoriesByWorkspace = useAppStore((s) => s.repositories.itemsByWorkspaceId);
   const repositorySets = useAppStore(
     (s) => s.repositorySets.itemsByWorkspaceId[s.workspaces.activeId ?? ""],
@@ -69,14 +81,48 @@ export function useFilterValueOptions(dimension: FilterDimension): Option[] {
   // now reads the catalog. Subscribing here — and keeping the language in the
   // memo's deps — is what makes those labels follow a runtime locale switch;
   // without it the memo only recomputes when store data changes.
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   return useMemo(() => {
-    if (dimension === "workflow") return workflowOptions(snapshots);
-    if (dimension === "workflowStep") return workflowStepOptions(snapshots);
+    if (dimension === "workflow")
+      return authorizedWorkflows.map((workflow) => ({ value: workflow.id, label: workflow.name }));
+    if (dimension === "workflowStep") {
+      const metadata = Object.fromEntries(
+        authorizedWorkflows.map((workflow) => {
+          const preview = previews[workflow.id];
+          return [
+            workflow.id,
+            {
+              workflowId: workflow.id,
+              workflowName: workflow.name,
+              steps:
+                preview?.status === "success"
+                  ? preview.steps
+                  : (snapshots[workflow.id]?.steps ?? []),
+              tasks: [],
+            },
+          ];
+        }),
+      );
+      return workflowStepOptions(metadata);
+    }
     if (dimension === "executorType") return executorTypeOptions(snapshots);
-    if (dimension === "repository") return repositoryOptions(repositoriesByWorkspace);
+    if (dimension === "repository") {
+      return [
+        // Missing repository paths use the string "undefined" in filter clauses.
+        { value: String(undefined), label: t("task:none") },
+        ...repositoryOptions(repositoriesByWorkspace),
+      ];
+    }
     if (dimension === "repositoryGroup") return repositoryGroups;
     return [];
-  }, [dimension, snapshots, repositoriesByWorkspace, repositoryGroups, i18n.language]);
+  }, [
+    dimension,
+    snapshots,
+    repositoriesByWorkspace,
+    i18n.language,
+    authorizedWorkflows,
+    previews,
+    t,
+  ]);
 }

@@ -33,6 +33,9 @@ type ListClarificationBundlesOptions struct {
 	// post-query filter) so a task's own bundles are never crowded out of the
 	// page by other tasks' bundles.
 	TaskID string
+	// SessionID optionally narrows to bundles of exactly this task session.
+	// Empty means unfiltered; the query is unchanged when it is empty.
+	SessionID string
 	// CreatedSince optionally excludes bundles created before this instant
 	// (spec L8). Nil means unfiltered.
 	CreatedSince *time.Time

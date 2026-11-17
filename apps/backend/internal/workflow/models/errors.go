@@ -15,6 +15,9 @@ var ErrWorkflowStepReferenced = errors.New("workflow step has active references"
 
 var ErrWorkflowStepRetirementUnsupported = errors.New("workflow step retirement is disabled for this database")
 
+// ErrWorkflowTemplateNotFound reports that no workflow template row matched the supplied id.
+var ErrWorkflowTemplateNotFound = errors.New("workflow template not found")
+
 // ErrInvalidWorkflowStepOrder identifies an incomplete or duplicate step order.
 var ErrInvalidWorkflowStepOrder = errors.New("invalid workflow step order")
 

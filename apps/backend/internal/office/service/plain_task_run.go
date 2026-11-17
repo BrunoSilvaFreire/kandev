@@ -8,7 +8,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"github.com/kandev/kandev/internal/office/models"
+	runsmodels "github.com/kandev/kandev/internal/runs/models"
 )
 
 var (
@@ -17,7 +17,7 @@ var (
 	ErrPlainTaskRunRejected    = errors.New("plain task run identity rejected")
 )
 
-func (si *SchedulerIntegration) processPlainTaskRun(ctx context.Context, run *models.Run) {
+func (si *SchedulerIntegration) processPlainTaskRun(ctx context.Context, run *runsmodels.Run) {
 	taskID := si.extractTaskID(run.Payload)
 	if taskID == "" {
 		si.cancelPlainTaskRun(ctx, run, "plain_run_missing_task")
@@ -76,7 +76,7 @@ func (si *SchedulerIntegration) processPlainTaskRun(ctx context.Context, run *mo
 	}
 }
 
-func (si *SchedulerIntegration) cancelPlainTaskRun(ctx context.Context, run *models.Run, reason string) {
+func (si *SchedulerIntegration) cancelPlainTaskRun(ctx context.Context, run *runsmodels.Run, reason string) {
 	si.releaseCheckoutIfNeeded(ctx, run)
 	if _, err := si.svc.repo.CancelRun(ctx, run.ID, reason); err != nil {
 		si.logger.Error("failed to cancel plain task run", zap.String("run_id", run.ID), zap.Error(err))

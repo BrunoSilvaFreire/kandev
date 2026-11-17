@@ -16,6 +16,7 @@ import (
 	"github.com/kandev/kandev/internal/orchestrator/watcher"
 	"github.com/kandev/kandev/internal/task/models"
 	sqliterepo "github.com/kandev/kandev/internal/task/repository/sqlite"
+	wfmodels "github.com/kandev/kandev/internal/workflow/models"
 	v1 "github.com/kandev/kandev/pkg/api/v1"
 	"github.com/stretchr/testify/require"
 )
@@ -53,6 +54,111 @@ func TestAgentTurnFailedSettlesDurableErrorWithoutStoppingRuntime(t *testing.T) 
 	agentMgr.mu.Lock()
 	require.Empty(t, agentMgr.stopAgentWithReasonArgs, "a retained turn failure must keep the process alive")
 	agentMgr.mu.Unlock()
+}
+
+func TestAgentTurnFailedPersistsAttestedContinuationRefusalReason(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedSession(t, repo, "t1", "s1", "step1")
+	agentMgr := &mockAgentManager{repoForExecutionLookup: repo}
+	svc := createTestServiceWithScheduler(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
+	mc := &mockMessageCreator{}
+	svc.messageCreator = mc
+	svc.beginPromptAttempt("s1", "execution-1", 7, false)
+	data := retainedTurnFailureData()
+	data.AgentID = "cursor-acp"
+	data.ErrorMessage = realPeerDisconnected
+	data.ProviderError = nil
+	data.ContinuationSafety = &streams.ContinuationSafetySnapshot{
+		Support: streams.ContinuationNativeSavedHistoryV2, Known: true, Pending: true, PromptGeneration: 7,
+	}
+
+	svc.handleAgentTurnFailed(ctx, data)
+
+	require.Len(t, mc.sessionMessages, 1)
+	require.Equal(t, recoveryDispositionRefused, mc.sessionMessages[0].metadata["recovery_disposition"])
+	require.Equal(t, "unsafe_work", mc.sessionMessages[0].metadata["recovery_reason"])
+	require.Equal(t, 0, mc.sessionMessages[0].metadata["attempts_started"])
+}
+
+func TestRetainedFailedDeliveryRecordsNoSuccessWorkflowOutcome(t *testing.T) {
+	ctx := context.Background()
+	_, repo := newServiceWithRealRepo(t)
+	const (
+		taskID       = "failed-delivery-task"
+		sessionID    = "failed-delivery-session"
+		submissionID = "prompt:failed-delivery"
+		streamID     = "failed-delivery-stream"
+	)
+	seedSession(t, repo, taskID, sessionID, "step-1")
+	session, err := repo.GetTaskSession(ctx, sessionID)
+	if err != nil {
+		t.Fatalf("read failed delivery session: %v", err)
+	}
+	incarnationID := session.QueueIncarnationID
+	now := time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC)
+	if _, err := repo.DB().ExecContext(ctx, `
+		INSERT INTO workflow_steps (id, workflow_id, name, position, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, "step-1", "wf1", "Failure step", 0, now, now); err != nil {
+		t.Fatalf("seed workflow policy revision: %v", err)
+	}
+	stepGetter := newMockStepGetter()
+	stepGetter.steps["step-1"] = &wfmodels.WorkflowStep{
+		ID: "step-1", WorkflowID: "wf1", Name: "Failure step", UpdatedAt: now,
+	}
+	taskRepo := newMockTaskRepo()
+	taskRepo.tasks[taskID] = &v1.Task{ID: taskID, State: v1.TaskStateInProgress}
+	service := createTestServiceWithAgent(repo, stepGetter, taskRepo, &mockAgentManager{
+		isAgentRunning: true, repoForExecutionLookup: repo,
+	})
+	messageCreator := &mockMessageCreator{}
+	service.messageCreator = messageCreator
+	service.beginPromptAttempt(sessionID, "execution-1", 7, false)
+
+	if _, err := repo.PrepareAgentDeliverySubmission(ctx, &models.AgentDeliverySubmission{
+		ID: submissionID, SessionID: sessionID, IncarnationID: incarnationID,
+		HarnessGeneration: 1, OwnerGeneration: 1, DispatchAttemptID: "failed-delivery-attempt",
+		PayloadHash: "failed-delivery-hash", Payload: []byte("original failed prompt"),
+		State: models.DeliverySubmissionDispatching, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("prepare failed delivery submission: %v", err)
+	}
+	event := persistedTerminalEvent(sessionID, incarnationID, 1, submissionID, streamID, "error")
+	projectOrchestratorDeliveryEvent(t, repo, ctx, event)
+
+	data := retainedTurnFailureData()
+	data.TaskID = taskID
+	data.SessionID = sessionID
+	data.TurnID = "turn-" + submissionID
+	data.DeliveryStreamID = streamID
+	data.DeliveryIncarnationID = incarnationID
+	data.DeliveryHarnessGeneration = 1
+	data.DeliverySequence = 1
+	data.DeliverySubmissionID = submissionID
+	data.DeliveryOutcome = string(models.DeliverySubmissionFailed)
+	service.handleAgentTurnFailed(ctx, data)
+
+	effect, err := repo.GetAgentDeliveryEffect(ctx, "workflow.on_turn_complete:"+data.TurnID)
+	if err != nil {
+		t.Fatalf("read failed-turn workflow receipt: %v", err)
+	}
+	if effect.Outcome != "not_required" || effect.StreamID != streamID || effect.Sequence != 1 || effect.SubmissionID != submissionID {
+		t.Fatalf("failed-turn workflow receipt = %+v", effect)
+	}
+	submission, err := repo.GetAgentDeliverySubmissionMetadata(ctx, submissionID)
+	if err != nil {
+		t.Fatalf("read failed delivery metadata: %v", err)
+	}
+	if submission.State != models.DeliverySubmissionFailed || submission.FullySettledAt == nil || submission.PayloadPrunedAt != nil {
+		t.Fatalf("failed terminal settlement = %+v", submission)
+	}
+	task, err := repo.GetTask(ctx, taskID)
+	if err != nil || task.WorkflowStepID != "step-1" {
+		t.Fatalf("failed turn changed workflow step to %q, err %v", task.WorkflowStepID, err)
+	}
+	if len(messageCreator.sessionMessages) != 1 {
+		t.Fatalf("failure messages = %d, want the retained failure only", len(messageCreator.sessionMessages))
+	}
 }
 
 func TestRetainedFailureCompleteStreamDefersSettlementToTurnOwner(t *testing.T) {
@@ -317,10 +423,17 @@ func TestAgentTurnFailedRoutesAutomationOriginsToTerminalFailureOwner(t *testing
 				StartedAt: now, UpdatedAt: now,
 			}))
 			seedExecutorRunning(t, repo, "s-auto", "t-auto", "exec-auto")
+			session, err := repo.GetTaskSession(ctx, "s-auto")
+			require.NoError(t, err)
+			session.AgentProfileID = "profile-codex"
+			session.AgentProfileSnapshot = map[string]any{"model": "gpt-5-codex"}
+			session.DownstreamACPSessionID = "provider-session"
+			require.NoError(t, repo.UpdateTaskSession(ctx, session))
 
 			agentManager := &mockAgentManager{isAgentRunning: true}
 			svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentManager)
-			svc.executor = agentexecutor.NewExecutor(agentManager, repo, testLogger(), agentexecutor.ExecutorConfig{})
+			t.Cleanup(svc.cancelAllTransientRetries)
+			svc.executor = withTestCapabilities(agentexecutor.NewExecutor(agentManager, repo, testLogger(), agentexecutor.ExecutorConfig{}))
 			messageCreator := &mockMessageCreator{}
 			svc.messageCreator = messageCreator
 			svc.beginPromptAttempt("s-auto", "exec-auto", 9, false)
@@ -349,6 +462,10 @@ func TestAgentTurnFailedRoutesAutomationOriginsToTerminalFailureOwner(t *testing
 			data.AgentExecutionID = "exec-auto"
 			data.PromptGeneration = 9
 			data.TurnID = "turn-auto"
+			data.CapacityContinuation = &streams.CapacityContinuationSnapshot{
+				Support: streams.CapacityContinuationCodexLiveSessionV1, PromptGeneration: 9,
+				EvidenceComplete: true, CompletedTools: 1,
+			}
 			svc.handleAgentTurnFailed(ctx, data)
 
 			switch automation := runService.(type) {
@@ -370,6 +487,8 @@ func TestAgentTurnFailedRoutesAutomationOriginsToTerminalFailureOwner(t *testing
 			agentManager.mu.Lock()
 			require.Len(t, agentManager.stopAgentWithReasonArgs, 1,
 				"automation failure must use the existing execution cleanup owner exactly once")
+			require.Empty(t, agentManager.capturedPrompts,
+				"after-effects automation failures must not dispatch an interactive capacity continuation")
 			agentManager.mu.Unlock()
 			_, retryOwned := svc.transientRetries.Load("s-auto")
 			require.False(t, retryOwned, "automation failure must not create an interactive retained retry")
@@ -379,6 +498,41 @@ func TestAgentTurnFailedRoutesAutomationOriginsToTerminalFailureOwner(t *testing
 			}
 		})
 	}
+}
+
+func TestAutomationOwnedCapacityFailureBeforeEffectsKeepsReplayPolicy(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedAutomationTask(t, repo, "t-auto", models.TaskOriginAutomationRun, false)
+	now := time.Now().UTC()
+	require.NoError(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID: "s-auto", TaskID: "t-auto", State: models.TaskSessionStateRunning,
+		StartedAt: now, UpdatedAt: now,
+	}))
+	seedExecutorRunning(t, repo, "s-auto", "t-auto", "exec-auto")
+	agentManager := &mockAgentManager{isAgentRunning: true}
+	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentManager)
+	t.Cleanup(svc.cancelAllTransientRetries)
+	svc.executor = withTestCapabilities(agentexecutor.NewExecutor(agentManager, repo, testLogger(), agentexecutor.ExecutorConfig{}))
+	svc.SetAutomationService(&mockAutomationRunService{})
+	svc.beginPromptAttempt("s-auto", "exec-auto", 9, false)
+
+	data := retainedTurnFailureData()
+	data.TaskID = "t-auto"
+	data.SessionID = "s-auto"
+	data.AgentExecutionID = "exec-auto"
+	data.PromptGeneration = 9
+	data.OutputObserved = false
+	data.EffectObserved = false
+	data.CapacityContinuation = nil
+	svc.handleAgentTurnFailed(ctx, data)
+
+	value, owned := svc.transientRetries.Load("s-auto")
+	require.True(t, owned, "automation's pre-result capacity retry remains eligible")
+	entry := value.(*transientRetryEntry)
+	t.Cleanup(entry.cancel)
+	require.Equal(t, recoveryModeReplay, entry.mode)
+	require.Nil(t, entry.continuation)
 }
 
 func TestAgentTurnFailedRoutesOfficeTasksToTerminalFailureOwner(t *testing.T) {
@@ -411,6 +565,7 @@ func TestAgentTurnFailedRoutesOfficeTasksToTerminalFailureOwner(t *testing.T) {
 	}
 	_, retryOwned := svc.transientRetries.Load("s-office")
 	require.False(t, retryOwned, "Office failures must not enter interactive retained retry ownership")
+	waitForDynamicSuccessorWorkers(t, svc)
 	agentManager.mu.Lock()
 	require.Len(t, agentManager.stopAgentWithReasonArgs, 1,
 		"the terminal failure owner must clean up the Office execution once")
@@ -469,4 +624,146 @@ func retainedTurnFailureData() watcher.AgentEventData {
 		},
 		EvidenceKnown: true, OutputObserved: true, EffectObserved: true,
 	}
+}
+
+// testTurnErrorRecorder applies the real metadata ordering rules so tests can
+// assert that a delayed older settlement cannot replace newer attention.
+type testTurnErrorRecorder struct {
+	mu       sync.Mutex
+	metadata map[string]interface{}
+}
+
+func (r *testTurnErrorRecorder) RecordTaskTurnErrorAttention(
+	_ context.Context,
+	_ string,
+	value models.TaskTurnError,
+) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.metadata == nil {
+		r.metadata = make(map[string]interface{})
+	}
+	return models.SetTaskTurnError(r.metadata, value), nil
+}
+
+func (r *testTurnErrorRecorder) current(t *testing.T) models.TaskTurnError {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	value, ok := models.LoadTaskTurnError(r.metadata)
+	require.True(t, ok)
+	return value
+}
+
+func genericRetainedTurnFailureData() watcher.AgentEventData {
+	data := retainedTurnFailureData()
+	data.AgentID = "custom-acp"
+	data.AgentProfileID = "profile-custom"
+	data.ErrorMessage = "Internal error: Failed to execute statement"
+	data.ProviderError = &streams.ProviderError{
+		Source: streams.ProviderErrorSourceACPPrompt, ProviderID: "custom-acp",
+		Message: "Internal error: Failed to execute statement", RPCCode: -32603,
+	}
+	data.CapacityContinuation = nil
+	data.ContinuationSafety = nil
+	return data
+}
+
+// TestAgentTurnFailedGenericPromptError proves a provider-neutral retained
+// prompt error settles the same durable turn failure as a classified capacity
+// error, without stopping the runtime or granting automatic recovery.
+func TestAgentTurnFailedGenericPromptError(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedSession(t, repo, "t1", "s1", "step1")
+	agentMgr := &mockAgentManager{repoForExecutionLookup: repo}
+	svc := createTestServiceWithScheduler(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
+	t.Cleanup(svc.cancelAllTransientRetries)
+	mc := &mockMessageCreator{}
+	svc.messageCreator = mc
+	recorder := &testTurnErrorRecorder{}
+	svc.SetTaskTurnErrorRecorder(recorder)
+	svc.beginPromptAttempt("s1", "execution-1", 7, false)
+
+	data := genericRetainedTurnFailureData()
+	svc.handleAgentTurnFailed(ctx, data)
+
+	session, err := repo.GetTaskSession(ctx, "s1")
+	require.NoError(t, err)
+	require.Equal(t, models.TaskSessionStateWaitingForInput, session.State)
+	require.Len(t, mc.sessionMessages, 1)
+	message := mc.sessionMessages[0]
+	require.Equal(t, "error", message.metadata["variant"])
+	require.Equal(t, "turn", message.metadata["failure_scope"])
+	require.Equal(t, true, message.metadata["runtime_retained"])
+	require.NotEqual(t, true, message.metadata["recovery_actions"])
+	require.Nil(t, message.metadata["recovery_disposition"],
+		"an unknown error class gains manual continuity only, with no recovery disposition")
+	require.Equal(t, 0, message.metadata["attempts_started"])
+	require.Equal(t, "Internal error: Failed to execute statement", message.content)
+	require.Equal(t, message.id, recorder.current(t).StampValue,
+		"the real recorder must persist attention for the settled failed turn")
+
+	svc.handleAgentTurnFailed(ctx, data)
+	require.Len(t, mc.sessionMessages, 1, "duplicate delivery must not re-arm the failed turn")
+	agentMgr.mu.Lock()
+	require.Empty(t, agentMgr.stopAgentWithReasonArgs, "a retained generic failure must keep the process alive")
+	agentMgr.mu.Unlock()
+	_, retryOwned := svc.transientRetries.Load("s1")
+	require.False(t, retryOwned, "a generic prompt error must not start an automatic retry")
+}
+
+// TestGenericRetainedPromptErrorDoesNotRetry pins that retention is not retry
+// admission: the generic error settles the failed turn with no recovery owner.
+func TestGenericRetainedPromptErrorDoesNotRetry(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	seedSession(t, repo, "t1", "s1", "step1")
+	svc := createTestServiceWithScheduler(repo, newMockStepGetter(), newMockTaskRepo(), &mockAgentManager{repoForExecutionLookup: repo})
+	t.Cleanup(svc.cancelAllTransientRetries)
+	mc := &mockMessageCreator{}
+	svc.messageCreator = mc
+	recorder := &testTurnErrorRecorder{}
+	svc.SetTaskTurnErrorRecorder(recorder)
+	svc.beginPromptAttempt("s1", "execution-1", 7, false)
+
+	svc.handleAgentTurnFailed(ctx, genericRetainedTurnFailureData())
+
+	_, retryOwned := svc.transientRetries.Load("s1")
+	require.False(t, retryOwned, "generic retention must not enqueue a transient retry")
+	require.Len(t, mc.sessionMessages, 1)
+	require.Nil(t, mc.sessionMessages[0].metadata["recovery_disposition"],
+		"generic retention must not look like a refused automatic recovery")
+	require.Equal(t, 0, mc.sessionMessages[0].metadata["attempts_started"])
+	require.Equal(t, "turn-1", recorder.current(t).TurnID)
+}
+
+func TestDelayedOlderTurnErrorCannotReplaceNewerAttention(t *testing.T) {
+	ctx := context.Background()
+	svc := &Service{}
+	createdAt := map[string]time.Time{
+		"older-message": time.Date(2026, 10, 29, 20, 0, 0, 0, time.UTC),
+		"newer-message": time.Date(2026, 10, 29, 20, 32, 0, 0, time.UTC),
+	}
+	svc.messageCreator = &mockMessageCreator{sessionMessageCreatedAt: createdAt}
+	recorder := &testTurnErrorRecorder{}
+	svc.SetTaskTurnErrorRecorder(recorder)
+	newer := watcher.AgentEventData{
+		TaskID: "t1", SessionID: "session-b", AgentExecutionID: "execution-b",
+		ErrorMessage: "newer sibling failure",
+	}
+	older := watcher.AgentEventData{
+		TaskID: "t1", SessionID: "session-a", AgentExecutionID: "execution-a",
+		ErrorMessage: "older delayed failure",
+	}
+	if err := svc.recordTaskTurnErrorAttention(ctx, newer, "turn-b", "newer-message"); err != nil {
+		t.Fatalf("record newer attention: %v", err)
+	}
+	if err := svc.recordTaskTurnErrorAttention(ctx, older, "turn-a", "older-message"); err != nil {
+		t.Fatalf("record delayed older attention: %v", err)
+	}
+	current := recorder.current(t)
+	require.Equal(t, "newer-message", current.StampValue,
+		"the persisted message time, not recording time, orders attention")
+	require.False(t, current.Acknowledged())
 }
