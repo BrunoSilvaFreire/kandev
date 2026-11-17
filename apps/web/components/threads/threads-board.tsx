@@ -218,7 +218,6 @@ export function ThreadsBoard({
     registerColumn,
     preloadTaskIds,
     detailTaskIds,
-    visibleTaskIds,
     mobileTaskId,
     composition,
     layoutKey,

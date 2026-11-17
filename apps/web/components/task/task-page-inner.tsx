@@ -55,10 +55,7 @@ import type { Canvas } from "@/lib/api/domains/canvas-api";
 import type { TaskCanvasesLoadStatus } from "@/hooks/domains/task/use-task-canvases";
 import { surfaceCapabilities, type AppSurface } from "@/lib/surface/surface-capabilities";
 import { useTaskStatusSummary } from "@/hooks/domains/task/use-task-status-summary";
-import {
-  TaskNavigationReadFeedback,
-  type TaskNavigationReadRecovery,
-} from "@/components/task/task-navigation-read-feedback";
+import type { TaskNavigationReadRecovery } from "@/components/task/task-navigation-read-feedback";
 
 import { useAutomaticRecoveryChatOwner } from "@/hooks/domains/session/use-automatic-recovery-chat-owner";
 

@@ -21,7 +21,6 @@ import { t } from "@/lib/i18n";
 import { MobileSessionDeleteConfirmation } from "./mobile-session-delete-confirmation";
 import { SessionActionsMenu } from "./mobile-session-actions-menu";
 import { MobilePickerSheet } from "./mobile-picker-sheet";
-import { useSessionMenuOpeningGesture as _useSessionMenuOpeningGesture } from "./use-session-menu-opening-gesture";
 
 type SessionRow = {
   id: string;

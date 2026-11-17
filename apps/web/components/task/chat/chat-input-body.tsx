@@ -195,60 +195,6 @@ function useChatPluginComposer(p: {
   );
 }
 
-function EditorToolbar(props: {
-  p: ChatInputEditorAreaProps;
-  hasContent: boolean;
-  pendingPlanReason?: string;
-  submitDisabledReason?: string;
-  wrappedSubmit: () => void;
-  composerCapability: PluginComposerCapability;
-  handleAttachFiles: () => void;
-}) {
-  const { p } = props;
-  return (
-    <ChatInputToolbar
-      planModeEnabled={p.planModeEnabled}
-      planModeAvailable={p.planModeAvailable}
-      mcpServers={p.mcpServers}
-      mcpAttachmentHistory={p.mcpAttachmentHistory}
-      onPlanModeChange={p.onPlanModeChange}
-      sessionId={p.sessionId}
-      taskId={p.taskId}
-      taskTitle={p.taskTitle}
-      taskDescription={p.taskDescription}
-      isAgentBusy={p.isAgentBusy}
-      canCancelAgent={p.canCancelAgent}
-      hasContent={props.hasContent}
-      planActionDisabledReason={props.pendingPlanReason}
-      isDisabled={p.submitDisabled}
-      submitDisabledReason={props.submitDisabledReason}
-      isSending={p.isSending}
-      onCancel={p.onCancel}
-      onSubmit={props.wrappedSubmit}
-      composerCapability={props.composerCapability}
-      composerSurface={p.taskId ? "task-chat" : "quick-chat"}
-      submitKey={p.submitKey}
-      contextCount={p.contextCount}
-      contextPopoverOpen={p.contextPopoverOpen}
-      onContextPopoverOpenChange={p.setContextPopoverOpen}
-      planContextEnabled={p.planContextEnabled}
-      contextFiles={p.contextFiles}
-      onToggleFile={p.onToggleContextFile}
-      onImplementPlan={p.onImplementPlan}
-      onEnhancePrompt={p.onEnhancePrompt}
-      isEnhancingPrompt={p.isEnhancingPrompt}
-      isUtilityConfigured={p.isUtilityConfigured}
-      onAttachFiles={props.handleAttachFiles}
-      hideSessionsDropdown={p.hideSessionsDropdown}
-      minimalToolbar={p.minimalToolbar}
-      hideAgentControls={p.hideAgentControls}
-      hidePlanMode={p.hidePlanMode}
-      showUsageInspector={p.showUsageInspector}
-      onHandoffNotSent={p.onHandoffNotSent}
-    />
-  );
-}
-
 function composerPluginOptions(
   p: ChatInputEditorAreaProps,
   hasContent: boolean,

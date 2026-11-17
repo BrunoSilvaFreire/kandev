@@ -375,21 +375,6 @@ function selectionComparator(taskIds: readonly string[]) {
   return (left: ThreadCandidate, right: ThreadCandidate) => compareNumbers(rank(left), rank(right));
 }
 
-function candidateComparator(view: ThreadView) {
-  const sort = effectiveThreadSort(view.sort, view.taskScope.mode);
-  const direction = sort.direction === "desc" ? -1 : 1;
-  const sortKey = sort.key;
-  const compare =
-    sortKey === "selection"
-      ? selectionComparator(view.taskScope.taskIds)
-      : (left: ThreadCandidate, right: ThreadCandidate) => compareSortKey(left, right, sortKey);
-  return (left: ThreadCandidate, right: ThreadCandidate) => {
-    const sorted = compare(left, right);
-    if (sorted !== 0) return sorted * direction;
-    return left.taskId.localeCompare(right.taskId);
-  };
-}
-
 function cloneViewWithDraft(
   view: ThreadView,
   draft: ThreadViewDraft | null | undefined,
