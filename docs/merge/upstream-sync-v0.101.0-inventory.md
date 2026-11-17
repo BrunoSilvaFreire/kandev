@@ -113,12 +113,25 @@ to upstream) · D7 `/t/:taskId` wrapper · D8 web checks run locally.
 - Upstream's `useThreadDeck` now takes six parameters (lint `max-params`); a follow-up
   can replace the positional list with an options object.
 
-## 6. A4 and lint detail
+## 6. A4 fixes found during verification
 
-- **A4** (`go test ./internal/task/repository/sqlite`): the suite includes the
-  pre-existing `TestSidebarQueryPoolMemoryPlateau` memory-threshold failure recorded
-  on the pre-merge base. A3 (the fork's plan-approval receipt test) passes; the
-  upstream required-subtask-assignment tests live in the same package and run under
-  the same suite.
+`go test ./internal/task/repository/sqlite` surfaced two merge regressions in the
+package, both fixed on this branch before the merge commit was finalised:
+
+1. **Migration trigger regression.** `migrateSessionsRemoveWorkflowStepID` used
+   upstream's bare `"workflow_step_id"` trigger, which also matches the fork's
+   `workflow_step_id_at_creation` column. On a second schema init (reopened store)
+   the rebuild ran again after `agent_execution_id` had been dropped and failed with
+   `no such column: agent_execution_id` (23 delivery-retention/segmentation tests).
+   Restored the fork's `"workflow_step_id TEXT"` trigger.
+2. **Transfer census vs append-only step history.** The upstream task-transfer
+   preservation census discovered the fork's `task_step_visits` table and treated
+   the visit recorded by the transfer's step change as a census change
+   (`task_step_visits:1->2`). `task_step_visits` is now excluded from the digest and
+   recorded post-transfer in the receipt, mirroring the existing
+   `task_step_transitions` treatment.
+
+The remaining suite failure is the pre-existing `TestSidebarQueryPoolMemoryPlateau`
+memory-threshold test recorded on the pre-merge base. A3 passes.
 - **Web lint** is the only plan gate not fully green; the 38 findings above are
   recorded rather than silently skipped, and none of them is a type or i18n error.

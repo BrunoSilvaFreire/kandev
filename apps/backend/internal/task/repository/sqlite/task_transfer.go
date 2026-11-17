@@ -385,6 +385,15 @@ func (r *Repository) applyTaskTransfer(
 		return nil, err
 	}
 	afterCounts["task_step_transitions"] = transitionCount
+	// Step visits are append-only history as well: a transferred step change
+	// records one, so the receipt carries the post-transfer count instead of
+	// treating the growth as a census change.
+	var visitCount int
+	if err := tx.GetContext(ctx, &visitCount,
+		r.db.Rebind(`SELECT COUNT(*) FROM task_step_visits WHERE task_id = ?`), command.TaskID); err != nil {
+		return nil, err
+	}
+	afterCounts["task_step_visits"] = visitCount
 
 	receipt := &models.TaskTransferReceipt{
 		OperationID: uuid.NewString(), TaskID: command.TaskID,
@@ -729,6 +738,11 @@ func (r *Repository) taskTransferPreservation(
 	counts := make(map[string]int, len(tables)+1)
 	identities := make(map[string][]string, len(tables))
 	for _, table := range tables {
+		if table.table == "task_step_visits" {
+			// Append-only step history: a transfer's step change adds a visit,
+			// which the receipt records separately (see applyTaskTransfer).
+			continue
+		}
 		query := fmt.Sprintf(`SELECT CAST(%s AS TEXT) FROM %s WHERE %s = ? ORDER BY CAST(%s AS TEXT)`,
 			table.identityColumn, table.table, table.taskColumn, table.identityColumn)
 		var ids []string
