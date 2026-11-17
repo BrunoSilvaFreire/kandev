@@ -441,11 +441,12 @@ function TokenUsageTrigger({
 export const TokenUsageDisplay = memo(function TokenUsageDisplay({
   sessionId,
   taskId,
+  detailActive = true,
   className,
 }: TokenUsageDisplayProps) {
   const { t } = useTranslation();
   const tooltip = usePinnableTooltip();
-  const contextWindow = useSessionContextWindow(sessionId);
+  const contextWindow = useSessionContextWindow(sessionId, detailActive);
   const inspector = useSessionUsageInspector(taskId ?? null, sessionId, {
     enabled: Boolean(taskId && sessionId),
   });

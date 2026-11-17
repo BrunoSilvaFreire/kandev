@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent, RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useIsUtilityConfigured } from "@/hooks/use-is-utility-configured";
+import { useSessionPromptController } from "./use-session-prompt-controller";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@kandev/ui/dialog";
 import { Button } from "@kandev/ui/button";
 import { useAppStore } from "@/components/state-provider";
@@ -17,10 +18,7 @@ import { useTaskExecutorProfile } from "@/hooks/domains/session/use-task-executo
 import { useCompatibleAgentProfiles } from "@/hooks/domains/session/use-compatible-agent-profiles";
 import type { AgentProfileOption } from "@/lib/state/slices";
 import type { ExecutorProfile } from "@/lib/types/http";
-import { usePromptResultDelivery } from "@/hooks/use-prompt-result-delivery";
 import { buildHandoffInitialState, type HandoffPreset } from "./handoff-types";
-import { useIsUtilityConfigured } from "@/hooks/use-is-utility-configured";
-import { useUtilityAgentGenerator } from "@/hooks/use-utility-agent-generator";
 import { PromptResultRecovery } from "@/components/prompt-result-recovery";
 import { EnvironmentBadges, ContextSelect } from "./session-dialog-shared";
 import {
@@ -42,6 +40,7 @@ import { useNewSessionMCPSelection } from "./new-session-mcp";
 import { Trans, useTranslation } from "react-i18next";
 
 export type { HandoffPreset } from "./handoff-types";
+export { useSessionPromptController };
 
 const PROGRAMMATIC_SUBMIT_EVENT = { preventDefault: () => {} } as unknown as FormEvent;
 
@@ -166,53 +165,6 @@ function isMissingCompatibleProfile(
   if (!executorProfile) return false;
   if (totalAgentCount === 0) return false;
   return !hasCompatibleProfiles;
-}
-
-export function useSessionPromptController(
-  promptRef: RefObject<TaskFormInputsHandle | null>,
-  taskId: string,
-) {
-  const { t } = useTranslation();
-  const { toast } = useToast();
-  const { enhancePrompt, isEnhancingPrompt, enhancePromptPhase } = useUtilityAgentGenerator({
-    sessionId: null,
-  });
-  const latestPromptValueRef = useRef("");
-  const promptResultDelivery = usePromptResultDelivery({
-    scopeKey: `new-session:${taskId}`,
-    getCurrent: () => promptRef.current?.getValue() ?? latestPromptValueRef.current,
-    apply: (value) => {
-      const promptInput = promptRef.current;
-      if (!promptInput) return false;
-      promptInput.setValue(value);
-      return true;
-    },
-  });
-
-  const handleEnhancePrompt = useCallback(async () => {
-    const current = promptRef.current?.getValue() ?? "";
-    if (!current.trim()) return;
-    latestPromptValueRef.current = current;
-    const generation = promptResultDelivery.captureScope();
-
-    await enhancePrompt(current, (enhanced) => {
-      const delivered = promptResultDelivery.deliver(current, enhanced, generation);
-      if (delivered) {
-        toast({ description: t("task:enhancedPromptApplied"), variant: "success" });
-      }
-
-      return delivered;
-    });
-  }, [enhancePrompt, promptRef, promptResultDelivery, toast]);
-
-  return {
-    handleEnhancePrompt,
-    isEnhancingPrompt,
-    enhancePromptPhase,
-    pendingResult: promptResultDelivery.pendingResult,
-    applyPending: promptResultDelivery.applyPending,
-    copyPending: promptResultDelivery.copyPending,
-  };
 }
 
 function shouldDisableSubmit(isBusy: boolean, hasPrompt: boolean, hasProfiles: boolean) {

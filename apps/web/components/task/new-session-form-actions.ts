@@ -218,6 +218,7 @@ async function launchNewSession(params: {
   profileExplicit: boolean;
   prompt: string;
   attachments: FileAttachment[];
+  mcpServerIds?: string[];
 }) {
   const { request } = buildStartRequest(params.taskId, params.profileId, {
     executorId: params.executorId,
@@ -225,6 +226,7 @@ async function launchNewSession(params: {
     profileExplicit: params.profileExplicit,
     attachments: toMessageAttachments(params.attachments),
     activationSource: "user_action",
+    mcpServerIds: params.mcpServerIds,
   });
   const response = await launchSession(request);
   if (!response.session_id) throw new Error("Session created but no session ID returned");
@@ -413,6 +415,7 @@ async function executeSessionLaunch(
       profileExplicit: params.profileExplicit,
       prompt: input.prompt,
       attachments: input.attachments,
+      mcpServerIds: params.mcpServerIds,
     });
     await promoteActivateAndMove({
       sessionId,

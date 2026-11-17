@@ -213,16 +213,7 @@ function useTaskPageRecoveryFeedback(
     isMobile,
     ensureSession,
     taskReadRecovery,
-  }: Pick<
-    TaskPageInnerProps,
-    | "task"
-    | "effectiveSessionId"
-    | "resumption"
-    | "sessionPanel"
-    | "isMobile"
-    | "ensureSession"
-    | "taskReadRecovery"
-  >,
+  }: TaskPageInnerProps,
   taskMoveError: unknown,
 ) {
   const activeSessionMetadata = useAppStore((state) =>
@@ -267,12 +258,10 @@ function useTaskPageRecoveryFeedback(
  * props plus the three prop bundles handed to the debug overlay, top bar, and
  * layout. Kept out of `TaskPageInner` so that component stays a wiring shell.
  */
-function useTaskPageDerivedProps(
-  {
+function useTaskPageDerivedProps(input: TaskPageInnerProps, taskMoveError: unknown) {
+  const {
     task,
     effectiveSessionId,
-    ensureSession,
-    isMobile,
     repository,
     merged,
     resumption,
@@ -291,10 +280,7 @@ function useTaskPageDerivedProps(
     taskCanvases,
     taskCanvasesStatus,
     surface = "task",
-    taskReadRecovery,
-  }: TaskPageInnerProps,
-  taskMoveError: unknown,
-) {
+  } = input;
   const workspaceRepositories = useAppStore((state) =>
     selectWorkspaceRepositories(state.repositories.itemsByWorkspaceId, task?.workspace_id),
   );
@@ -311,18 +297,7 @@ function useTaskPageDerivedProps(
     bootstrapRecoveryError,
     automaticRecoveryOwnedByChat,
     hasPageLevelMobileFeedback,
-  } = useTaskPageRecoveryFeedback(
-    {
-      task,
-      effectiveSessionId,
-      resumption,
-      sessionPanel,
-      isMobile,
-      ensureSession,
-      taskReadRecovery,
-    },
-    taskMoveError,
-  );
+  } = useTaskPageRecoveryFeedback(input, taskMoveError);
   const debugEntries = buildTaskDebugEntries({
     isVisible: isDebugUI() && showDebugOverlay,
     connectionStatus,

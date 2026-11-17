@@ -19,11 +19,12 @@ merge commit message carries the preserve/supersede/decisions/double-check secti
 | post-merge test compile | `go vet -buildvcs=false ./...` | **clean** |
 | A2 plugin SDK migration | `grep -rn "github.com/kandev/kandev/pkg/pluginsdk" apps/backend --include='*.go' \| grep -v sdk_binary_compatibility_test.go \| wc -l` | **0** (the one remaining match is the embedded legacy-probe string, ruled an exception) |
 | A3 fork gate | `go test ./internal/task/repository/sqlite -run TestHasApprovedTaskPlanRevisionRequiresCurrentUneditedReceipt -count=1` | **ok** |
-| A4 upstream gate | `go test ./internal/task/repository/sqlite` | see §6 |
+| A4 upstream gate | `go test ./internal/task/repository/sqlite` | **ok** — whole package green (`ok ... 363.583s`); the two merge regressions found here are fixed in §6 |
 | A5/A7 web typecheck | `cd apps/web && pnpm run typecheck` (`tsrs --noEmit --fast`) | **exit 0** |
-| A6 locale parity | `pnpm run i18n:check` | **exit 0** (668 unreferenced entries reported as a warning) |
+| A6 locale parity | `pnpm run i18n:check` | **exit 0** (10765 keys referenced, 14416 `en` entries, 674 unreferenced entries reported as a warning) |
 | i18n new-code ratchet | `pnpm run i18n:ratchet` | **exit 0** |
-| web lint | `pnpm run lint` (`oxlint --deny-warnings`) | **exit 1** on 33 style warnings (see §5) |
+| web lint | `pnpm run lint` (`oxlint --deny-warnings`) | **exit 0** — 0 findings (33 at reviewed snapshot `a1b6e19ab2`, resolved in `70a4ba8458` and this commit; see §5) |
+| web unit suite (informational, not a plan gate) | `cd apps/web && pnpm exec vitest run` | 82 failing tests in 29 files at `70a4ba8458`; re-running exactly those files at that commit reproduces every per-file count, so the merge carried them in. The hidden-chat demand case is fixed here, leaving 81 (see §7) |
 
 Environment note: plain `go build ./...` fails VCS stamping in this worktree layout
 (`git status` runs with `cwd=$HOME`) **on the untouched base too**, so every Go
@@ -101,17 +102,26 @@ to upstream) · D7 `/t/:taskId` wrapper · D8 web checks run locally.
 
 ## 5. Follow-ups for the owner
 
-- Web lint: 33 remaining `oxlint --deny-warnings` findings, all style thresholds
-  (`max-lines`, `max-lines-per-function`, `max-params`, `complexity`,
-  `no-duplicate-string`) or unused identifiers in merged files. Typecheck, i18n and
-  the ratchet are green; lint needs a follow-up pass (split the merged long functions,
-  drop the remaining dead identifiers).
-- 668 locale entries are unreferenced after the merge (warning only) — prune with the
+- Web lint is green. The 33 `oxlint --deny-warnings` findings present at reviewed
+  snapshot `a1b6e19ab2` were resolved by extraction, not by relaxing configuration:
+  new modules `lib/types/http-preview-feedback.ts`, `lib/types/canvas-events.ts`,
+  `components/task/task-page-content-read.tsx`,
+  `components/task/use-session-prompt-controller.ts`,
+  `components/task/new-session-form-header.tsx`,
+  `components/kanban-board-mobile-selection-toggle.tsx`,
+  `components/kanban/swimlane-container-model.ts`,
+  `components/settings/workflow-pipeline-editor-event-transitions.tsx`, plus the
+  split tests `lib/api/domains/kanban-api.transfer.test.ts` and
+  `components/task/new-session-handoff-draft.test.ts`.
+- MCP servers chosen in the new-session dialog were being dropped from the launch
+  request after the merge; the launch path now forwards `mcpServerIds` again, which
+  is covered by the existing `new-session-form-actions` test.
+- 674 locale entries are unreferenced after the merge (warning only) — prune with the
   next i18n cleanup.
 - Quick-chat, list grouping, inbox tabs and the task-page layout defaults are the
   areas a human should smoke-test first (see the merge commit's "Human double-check").
-- Upstream's `useThreadDeck` now takes six parameters (lint `max-params`); a follow-up
-  can replace the positional list with an options object.
+- Upstream's `useThreadDeck` now takes an options object instead of six positional
+  parameters (`max-params`).
 
 ## 6. A4 fixes found during verification
 
@@ -131,7 +141,36 @@ package, both fixed on this branch before the merge commit was finalised:
    recorded post-transfer in the receipt, mirroring the existing
    `task_step_transitions` treatment.
 
-The remaining suite failure is the pre-existing `TestSidebarQueryPoolMemoryPlateau`
-memory-threshold test recorded on the pre-merge base. A3 passes.
-- **Web lint** is the only plan gate not fully green; the 38 findings above are
-  recorded rather than silently skipped, and none of them is a type or i18n error.
+After both fixes the whole package passes on the merge result —
+`ok github.com/kdlbs/kandev/apps/backend/internal/task/repository/sqlite 363.583s`
+— and A3 passes. Nothing in A4 is left failing or skipped.
+
+## 7. Pre-existing web unit failures carried by the merge
+
+`pnpm exec vitest run` is not one of the merge plan's gates, so it was never green
+on this branch. It reports 82 failing tests in 29 files at `70a4ba8458`. Running
+exactly those files against `70a4ba8458` with this branch's follow-up work removed
+reproduces every per-file failure count (59 in the `browser` project, 23 in
+`browser-locales` and `node`), so none of them was introduced by the lint work in
+this commit; one of them is fixed here.
+
+Fixed in this commit: `components/task/chat/token-usage-display.test.tsx` — a hidden
+chat was still subscribing to context-window updates because the merged component
+dropped the `detailActive` argument.
+
+Still failing (recorded, not skipped):
+
+- `browser`: routines detail view (4), tasks list view (1), nav sheet (4), quick-chat
+  modal lifecycle (3), dynamic agent profile save concurrency (1), chat input
+  container (1), message actions (2), mobile sessions section (6), mobile bottom nav
+  (1), session tab menu (5), task chat last prompt (6), task-move error message (2),
+  threads view controls (1), session search ownership (14), release notes (2),
+  task workflow move (3), toast sonner (1), swimlane render stability (1).
+- `browser-locales`: tasks list controls (2), swimlane graph content (2), usage panel
+  (1), cross-step move (4), app shell (3), spa-routes task preferences (1).
+- `node`: git fixture server (3, needs a Docker bridge gateway), features contract
+  (2), thread view query (4), vitest project selection (1).
+
+They cluster in the areas the merge rewrote (session search generations, tab menus,
+quick-chat lifecycle, list-view facets) and need their own follow-up; they are not
+blocked by anything in the merge itself.

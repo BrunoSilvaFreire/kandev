@@ -467,6 +467,36 @@ function useSessionTabCloseBehaviour({
   };
 }
 
+/** Actions, dialogs, and rename plumbing for a session tab. */
+function useSessionTabController({
+  sessionId,
+  taskId,
+  sessionName,
+  sessionState,
+  api,
+  containerApi,
+}: {
+  sessionId: string | undefined;
+  taskId: string | null;
+  sessionName: string | null;
+  sessionState: ReturnType<typeof useSessionTabState>["sessionState"];
+  api: IDockviewPanelHeaderProps["api"];
+  containerApi: IDockviewPanelHeaderProps["containerApi"];
+}) {
+  const actions = useSessionTabActions(sessionId, taskId ?? null, api, containerApi);
+  const dialogs = useSessionTabDialogState(sessionId);
+  const handleCommitRename = useSessionRenameCommitter(
+    sessionId,
+    taskId ?? null,
+    sessionName ?? "",
+    () => dialogs.setIsRenaming(false),
+  );
+  const isActive = useDockviewTabActiveState(api);
+  const activeSessionId = useAppStore((state) => state.tasks.activeSessionId);
+  const canShare = !!taskId && !!sessionId && shareableSessionStateClient(sessionState);
+  return { actions, dialogs, handleCommitRename, isActive, activeSessionId, canShare };
+}
+
 export function SessionTab(props: IDockviewPanelHeaderProps) {
   const { api, containerApi } = props;
   const sessionId = api.id.startsWith("session:") ? api.id.slice("session:".length) : undefined;
@@ -481,15 +511,9 @@ export function SessionTab(props: IDockviewPanelHeaderProps) {
     sessionNumber,
     sessionCount,
   } = useSessionTabState(sessionId);
-  const actions = useSessionTabActions(sessionId, taskId, api, containerApi);
+  const { actions, dialogs, handleCommitRename, isActive, activeSessionId, canShare } =
+    useSessionTabController({ sessionId, taskId, sessionName, sessionState, api, containerApi });
   const onDoubleClick = useTabMaximizeOnDoubleClick(api);
-  const dialogs = useSessionTabDialogState(sessionId);
-  const handleCommitRename = useSessionRenameCommitter(sessionId, taskId, sessionName, () =>
-    dialogs.setIsRenaming(false),
-  );
-  const isActive = useDockviewTabActiveState(api);
-  const activeSessionId = useAppStore((state) => state.tasks.activeSessionId);
-  const canShare = !!taskId && !!sessionId && shareableSessionStateClient(sessionState);
 
   useSessionTabTitleSync(api, tabTitle);
 
@@ -542,7 +566,9 @@ export function SessionTab(props: IDockviewPanelHeaderProps) {
             showDeleteOnClose={showDeleteOnClose}
             isDeleting={isDeletingFromTab}
             closeBehavior={agentTabCloseBehavior}
-            onCloseTab={agentTabCloseBehavior === "hide_panel" ? actions.handleHide : handleCloseTab}
+            onCloseTab={
+              agentTabCloseBehavior === "hide_panel" ? actions.handleHide : handleCloseTab
+            }
           />
         </ContextMenuTrigger>
         <SessionContextMenuItems

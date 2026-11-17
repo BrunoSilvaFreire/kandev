@@ -341,7 +341,6 @@ export function SessionActionsMenu({
   onAskDelete: () => void;
   onHandoffProfile: (profileId: string) => void;
 }) {
-  const { t } = useTranslation();
   const { isMobile } = useResponsiveBreakpoint();
   const pendingDelete = useRef(false);
   const [visitMenuOpen, setVisitMenuOpen] = useState(false);
@@ -353,6 +352,72 @@ export function SessionActionsMenu({
     else onAskDelete();
   };
 
+  return (
+    <SessionActionsMenuContent
+      triggerRef={triggerRef}
+      isPrimary={isPrimary}
+      state={state}
+      isMobile={isMobile}
+      visitMenuOpen={visitMenuOpen}
+      setVisitMenuOpen={setVisitMenuOpen}
+      visitProps={visitProps}
+      onSetPrimary={onSetPrimary}
+      onStop={onStop}
+      onResume={onResume}
+      requestDelete={requestDelete}
+      pendingDelete={pendingDelete}
+      onAskDelete={onAskDelete}
+      taskId={taskId}
+      onHandoffProfile={onHandoffProfile}
+      hasLifecycleAction={hasLifecycleAction}
+    />
+  );
+}
+
+/** True when the session exposes at least one lifecycle action. */
+function sessionHasLifecycleAction(state: TaskSessionState | null): boolean {
+  return (
+    !!state && (isSessionStoppable(state) || isSessionResumable(state) || isSessionDeletable(state))
+  );
+}
+
+/** Menu + sheet markup for the session actions trigger. */
+function SessionActionsMenuContent({
+  triggerRef,
+  isPrimary,
+  state,
+  isMobile,
+  visitMenuOpen,
+  setVisitMenuOpen,
+  visitProps,
+  onSetPrimary,
+  onStop,
+  onResume,
+  requestDelete,
+  pendingDelete,
+  onAskDelete,
+  taskId,
+  onHandoffProfile,
+  hasLifecycleAction,
+}: {
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
+  isPrimary: boolean;
+  state: TaskSessionState | null;
+  isMobile: boolean;
+  visitMenuOpen: boolean;
+  setVisitMenuOpen: (open: boolean) => void;
+  visitProps: React.ComponentProps<typeof SessionStepVisitMenuItems>;
+  onSetPrimary: () => void;
+  onStop: () => void;
+  onResume: () => void;
+  requestDelete: () => void;
+  pendingDelete: React.RefObject<boolean>;
+  onAskDelete: () => void;
+  taskId: string;
+  onHandoffProfile: (profileId: string) => void;
+  hasLifecycleAction: boolean;
+}) {
+  const { t } = useTranslation();
   return (
     <>
       <DropdownMenu>
@@ -412,9 +477,4 @@ export function SessionActionsMenu({
       )}
     </>
   );
-}
-
-/** True when the session exposes at least one lifecycle action. */
-function sessionHasLifecycleAction(state: TaskSessionState | null): boolean {
-  return !!state && (isSessionStoppable(state) || isSessionResumable(state) || isSessionDeletable(state));
 }
