@@ -83,14 +83,23 @@ export function scopeSnapshotsToWorkspace(
   );
 }
 
-function useThreadDeck(
-  snapshots: Record<string, WorkflowSnapshotData>,
-  workspaceId: string | null | undefined,
-  requestedTaskId: string | null,
-  repositoryGroups: readonly RepositoryGroup[],
-  repositoryNames: ReadonlyMap<string, string>,
-  initialSnapshotsReady: boolean,
-) {
+type ThreadDeckInput = {
+  snapshots: Record<string, WorkflowSnapshotData>;
+  workspaceId: string | null | undefined;
+  requestedTaskId: string | null;
+  repositoryGroups: readonly RepositoryGroup[];
+  repositoryNames: ReadonlyMap<string, string>;
+  initialSnapshotsReady: boolean;
+};
+
+function useThreadDeck({
+  snapshots,
+  workspaceId,
+  requestedTaskId,
+  repositoryGroups,
+  repositoryNames,
+  initialSnapshotsReady,
+}: ThreadDeckInput) {
   const removals = useAppStore((state) => state.taskRemoval.operationsByToken);
   const storedThreadViews = useAppStore((state) => state.threadViews);
   const threadViews = storedThreadViews ?? {
@@ -201,14 +210,14 @@ export function ThreadsPageClient() {
     () => new Map(repositories.map((repo) => [String(repo.id), repositorySlug(repo)])),
     [repositories],
   );
-  const { query, threads } = useThreadDeck(
-    scopedSnapshots,
-    scopedWorkspaceId,
+  const { query, threads } = useThreadDeck({
+    snapshots: scopedSnapshots,
+    workspaceId: scopedWorkspaceId,
     requestedTaskId,
     repositoryGroups,
     repositoryNames,
     initialSnapshotsReady,
-  );
+  });
 
   const handleOpenTask = useCallback((taskId: string) => router.push(linkToTask(taskId)), [router]);
   const handleInvalidRequestedSession = useCallback(

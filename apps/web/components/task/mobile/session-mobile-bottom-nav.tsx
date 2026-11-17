@@ -95,6 +95,60 @@ function panelsNavItem(
   };
 }
 
+/** The fixed conversation deck: chat, plan, changes, files, review, terminal. */
+function coreNavItems({
+  planBadge,
+  changesBadge,
+  hasReview,
+  t,
+}: {
+  planBadge: boolean;
+  changesBadge: number;
+  hasReview: boolean;
+  t: (key: string) => string;
+}): NavItem[] {
+  return [
+    { panel: "chat", label: t("task:chat"), icon: <IconMessage className="h-5 w-5" /> },
+    {
+      panel: "plan",
+      label: t("task:plan"),
+      icon: <IconListCheck className="h-5 w-5" />,
+      badge: planBadge ? (
+        <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500" />
+      ) : undefined,
+    },
+    {
+      panel: "changes",
+      label: t("task:changes"),
+      icon: <IconGitBranch className="h-5 w-5" />,
+      badge:
+        changesBadge > 0 ? (
+          <Badge
+            variant="secondary"
+            className="absolute -top-1 -right-2 h-4 min-w-4 px-1 text-[10px]"
+          >
+            {changesBadge > 99 ? "99+" : changesBadge}
+          </Badge>
+        ) : undefined,
+    },
+    { panel: "files", label: t("task:files"), icon: <IconFolder className="h-5 w-5" /> },
+    ...(hasReview
+      ? [
+          {
+            panel: "review" as const,
+            label: t("task:review"),
+            icon: <IconGitMerge className="h-5 w-5" />,
+          },
+        ]
+      : []),
+    {
+      panel: "terminal",
+      label: t("task:terminal"),
+      icon: <IconTerminal2 className="h-5 w-5" />,
+    },
+  ];
+}
+
 function buildMobileNavItems({
   activePanel,
   planBadge,
@@ -133,73 +187,139 @@ function buildMobileNavItems({
   mobilePluginPanelsAvailable: boolean;
 }): NavItem[] {
   return [
-    {
-      panel: "chat",
-      label: t("task:chat"),
-      icon: <IconMessage className="h-5 w-5" />,
-    },
-    {
-      panel: "plan",
-      label: t("task:plan"),
-      icon: <IconListCheck className="h-5 w-5" />,
-      badge: planBadge ? (
-        <span className="absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full bg-amber-500" />
-      ) : undefined,
-    },
-    {
-      panel: "changes",
-      label: t("task:changes"),
-      icon: <IconGitBranch className="h-5 w-5" />,
-      badge:
-        changesBadge > 0 ? (
-          <Badge
-            variant="secondary"
-            className="absolute -top-1 -right-2 h-4 min-w-4 px-1 text-[10px]"
-          >
-            {changesBadge > 99 ? "99+" : changesBadge}
-          </Badge>
-        ) : undefined,
-    },
-    {
-      panel: "files",
-      label: t("task:files"),
-      icon: <IconFolder className="h-5 w-5" />,
-    },
-    ...(hasReview
+    ...coreNavItems({ planBadge, changesBadge, hasReview, t }),
+    ...buildTrailingNavItems({
+      activePanel,
+      onOpenPluginPicker,
+      showStatus,
+      onOpenStatus,
+      connectionIssueSeverity,
+      showUsage,
+      showDocuments,
+      showTaskHistory,
+      showCompletionRequirements,
+      hasTaskCanvases,
+      hasPortForwarding,
+      hasBackgroundWork,
+      mobilePluginPanelsAvailable,
+      t,
+    }),
+  ];
+}
+
+/** Panels and status entries, kept separate so the core deck stays readable. */
+function buildTrailingNavItems(input: {
+  activePanel: MobileSessionPanel;
+  onOpenPluginPicker: () => void;
+  showStatus: boolean;
+  onOpenStatus: () => void;
+  connectionIssueSeverity: ConnectionIssueSeverity;
+  showUsage: boolean;
+  showDocuments: boolean;
+  showTaskHistory: boolean;
+  showCompletionRequirements: boolean;
+  hasTaskCanvases: boolean;
+  hasPortForwarding: boolean;
+  hasBackgroundWork: boolean;
+  mobilePluginPanelsAvailable: boolean;
+  t: (key: string) => string;
+}): NavItem[] {
+  const showsPanels =
+    input.showUsage ||
+    input.showDocuments ||
+    input.showTaskHistory ||
+    input.showCompletionRequirements ||
+    input.hasTaskCanvases ||
+    input.hasPortForwarding ||
+    input.hasBackgroundWork ||
+    input.mobilePluginPanelsAvailable;
+  return [
+    ...(showsPanels
+      ? [panelsNavItem(input.activePanel, input.onOpenPluginPicker, input.t)]
+      : []),
+    ...(input.showStatus
       ? [
           {
-            panel: "review" as const,
-            label: t("task:review"),
-            icon: <IconGitMerge className="h-5 w-5" />,
-          },
-        ]
-      : []),
-    {
-      panel: "terminal",
-      label: t("task:terminal"),
-      icon: <IconTerminal2 className="h-5 w-5" />,
-    },
-    ...(showUsage ||
-    showDocuments ||
-    showTaskHistory ||
-    showCompletionRequirements ||
-    hasTaskCanvases ||
-    hasPortForwarding ||
-    hasBackgroundWork ||
-    mobilePluginPanelsAvailable
-      ? [panelsNavItem(activePanel, onOpenPluginPicker, t)]
-      : []),
-    ...(showStatus
-      ? [
-          {
-            label: t("task:status"),
+            label: input.t("task:status"),
             icon: <IconActivity className="h-5 w-5" />,
-            onClick: onOpenStatus,
-            ...(connectionIssueSeverity !== "none" && { connectionIssueSeverity }),
+            onClick: input.onOpenStatus,
+            ...(input.connectionIssueSeverity !== "none" && {
+              connectionIssueSeverity: input.connectionIssueSeverity,
+            }),
           },
         ]
       : []),
   ];
+}
+
+/** Builds the nav deck from the memoised input, keeping the shell component thin. */
+function useMobileNavItems(
+  input: {
+    activePanel: MobileSessionPanel;
+    planBadge: boolean;
+    changesBadge: number;
+    hasReview: boolean;
+    showStatus: boolean;
+    onOpenStatus: () => void;
+    showUsage: boolean;
+    showDocuments: boolean;
+    showTaskHistory: boolean;
+    showCompletionRequirements: boolean;
+    taskCanvasesLength: number;
+    hasPortForwarding: boolean;
+    hasBackgroundWork: boolean;
+    mobilePluginPanelsAvailable: boolean;
+    connectionIssueSeverity: ConnectionIssueSeverity;
+    registryVersion: number;
+    t: (key: string) => string;
+  },
+  onOpenPluginPicker: () => void,
+): NavItem[] {
+  return useMemo(
+    () =>
+      buildMobileNavItems({
+        activePanel: input.activePanel,
+        planBadge: input.planBadge,
+        changesBadge: input.changesBadge,
+        hasReview: input.hasReview,
+        showStatus: input.showStatus,
+        onOpenStatus: input.onOpenStatus,
+        onOpenPluginPicker,
+        showUsage: input.showUsage,
+        showDocuments: input.showDocuments,
+        showTaskHistory: input.showTaskHistory,
+        showCompletionRequirements: input.showCompletionRequirements,
+        hasTaskCanvases: input.taskCanvasesLength > 0,
+        hasPortForwarding: input.hasPortForwarding,
+        hasBackgroundWork: input.hasBackgroundWork,
+        mobilePluginPanelsAvailable: input.mobilePluginPanelsAvailable,
+        connectionIssueSeverity: input.connectionIssueSeverity,
+        t: input.t,
+      }),
+    // registryVersion re-renders the deck when plugin panel registrations change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [input, onOpenPluginPicker, input.registryVersion],
+  );
+}
+
+/** Runtime capability flags that decide whether extra nav entries exist. */
+function useMobileNavCapabilities({
+  taskId,
+  sessionId,
+  sessionKind,
+}: {
+  taskId: string | null;
+  sessionId: string | null;
+  sessionKind: SessionMobileBottomNavProps["sessionKind"];
+}) {
+  const portForwarding = useOptionalPortForwardingVisibility();
+  const backgroundWorkEnabled = useFeature("agentBackgroundWork");
+  return {
+    hasPortForwarding: Boolean(taskId && portForwarding),
+    hasBackgroundWork: Boolean(
+      taskId && sessionId && sessionKind === "managed" && backgroundWorkEnabled,
+    ),
+  };
 }
 
 export function SessionMobileBottomNav({
@@ -222,57 +342,56 @@ export function SessionMobileBottomNav({
   sessionKind = null,
 }: SessionMobileBottomNavProps) {
   const { t } = useTranslation();
-  const portForwarding = useOptionalPortForwardingVisibility();
-  const hasPortForwarding = Boolean(taskId && portForwarding);
-  const backgroundWorkEnabled = useFeature("agentBackgroundWork");
-  const hasBackgroundWork = Boolean(
-    taskId && sessionId && sessionKind === "managed" && backgroundWorkEnabled,
-  );
+  const { hasPortForwarding, hasBackgroundWork } = useMobileNavCapabilities({
+    taskId,
+    sessionId,
+    sessionKind,
+  });
   usePluginRegistry();
   const registryVersion = pluginRegistry.getVersion();
   const [pluginPickerOpen, setPluginPickerOpen] = useState(false);
   const mobilePluginPanelsAvailable = hasMobilePluginPanels(taskId, sessionId, sessionKind);
-  const items: NavItem[] = useMemo(
-    () =>
-      buildMobileNavItems({
-        activePanel,
-        planBadge,
-        changesBadge,
-        hasReview,
-        showStatus,
-        onOpenStatus,
-        onOpenPluginPicker: () => setPluginPickerOpen(true),
-        showUsage,
-        showDocuments,
-        showTaskHistory,
-        showCompletionRequirements,
-        hasTaskCanvases: taskCanvases.length > 0,
-        hasPortForwarding,
-        hasBackgroundWork,
-        mobilePluginPanelsAvailable,
-        connectionIssueSeverity,
-        t,
-      }),
-    [
+  const navInput = useMemo(
+    () => ({
+      activePanel,
       planBadge,
       changesBadge,
       hasReview,
       showStatus,
       onOpenStatus,
+      showUsage,
+      showDocuments,
+      showTaskHistory,
+      showCompletionRequirements,
+      taskCanvasesLength: taskCanvases.length,
+      hasPortForwarding,
+      hasBackgroundWork,
+      mobilePluginPanelsAvailable,
       connectionIssueSeverity,
       registryVersion,
+      t,
+    }),
+    [
       activePanel,
+      planBadge,
+      changesBadge,
+      hasReview,
+      showStatus,
+      onOpenStatus,
       showUsage,
       showDocuments,
       showTaskHistory,
       showCompletionRequirements,
       taskCanvases.length,
-      mobilePluginPanelsAvailable,
       hasPortForwarding,
       hasBackgroundWork,
+      mobilePluginPanelsAvailable,
+      connectionIssueSeverity,
+      registryVersion,
       t,
     ],
   );
+  const items = useMobileNavItems(navInput, () => setPluginPickerOpen(true));
 
   return (
     <nav
@@ -280,28 +399,24 @@ export function SessionMobileBottomNav({
       data-testid="session-mobile-bottom-nav"
       style={{ paddingBottom: "env(safe-area-inset-bottom, 0px)" }}
     >
-      {items.map((item) => (
-        <MobileNavButton
-          key={item.panel ?? item.label}
-          item={item}
-          activePanel={activePanel}
-          onPanelChange={onPanelChange}
-        />
-      ))}
-      <PluginPanelPicker
-        open={pluginPickerOpen}
-        onOpenChange={setPluginPickerOpen}
-        onSelect={onPanelChange}
-        showUsage={showUsage}
-        showDocuments={showDocuments}
-        showTaskHistory={showTaskHistory}
-        showCompletionRequirements={showCompletionRequirements}
-        taskCanvases={taskCanvases}
-        onOpenCanvas={onOpenCanvas}
-        taskId={taskId}
-        sessionId={sessionId}
-        sessionKind={sessionKind}
-        backgroundWorkAvailable={hasBackgroundWork}
+      <MobileNavDeck
+        items={items}
+        activePanel={activePanel}
+        onPanelChange={onPanelChange}
+        pickerOpen={pluginPickerOpen}
+        onPickerOpenChange={setPluginPickerOpen}
+        picker={{
+          showUsage,
+          showDocuments,
+          showTaskHistory,
+          showCompletionRequirements,
+          taskCanvases,
+          onOpenCanvas,
+          taskId,
+          sessionId,
+          sessionKind,
+          backgroundWorkAvailable: hasBackgroundWork,
+        }}
       />
     </nav>
   );
@@ -362,4 +477,43 @@ function mobileNavColorClass(
   return activePanel === item.panel || item.active === true
     ? "text-primary"
     : "text-muted-foreground hover:text-foreground";
+}
+
+/** Deck buttons plus the plugin picker, split out of the shell component. */
+function MobileNavDeck({
+  items,
+  activePanel,
+  onPanelChange,
+  pickerOpen,
+  onPickerOpenChange,
+  picker,
+}: {
+  items: NavItem[];
+  activePanel: MobileSessionPanel;
+  onPanelChange: (panel: MobileSessionPanel) => void;
+  pickerOpen: boolean;
+  onPickerOpenChange: (open: boolean) => void;
+  picker: Omit<
+    React.ComponentProps<typeof PluginPanelPicker>,
+    "open" | "onOpenChange" | "onSelect"
+  >;
+}) {
+  return (
+    <>
+      {items.map((item) => (
+        <MobileNavButton
+          key={item.panel ?? item.label}
+          item={item}
+          activePanel={activePanel}
+          onPanelChange={onPanelChange}
+        />
+      ))}
+      <PluginPanelPicker
+        {...picker}
+        open={pickerOpen}
+        onOpenChange={onPickerOpenChange}
+        onSelect={onPanelChange}
+      />
+    </>
+  );
 }

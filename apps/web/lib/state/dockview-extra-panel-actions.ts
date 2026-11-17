@@ -97,6 +97,7 @@ function buildTranscriptActions(set: StoreSet, get: StoreGet) {
  */
 function buildSidePanelActions(get: StoreGet) {
   return {
+    ...buildPluginPanelActions(get),
     addPlanPanel: (opts?: SidePanelOpts) => {
       const { api, centerGroupId } = get();
       if (!api) return;
@@ -104,22 +105,6 @@ function buildSidePanelActions(get: StoreGet) {
         api,
         centerGroupId,
         { id: "plan", component: "plan", title: panelTitle("plan"), tabComponent: "planTab" },
-        opts,
-      );
-    },
-    addPluginPanel: (pluginId: string, panelKey: string, title: string, opts?: SidePanelOpts) => {
-      const { api, centerGroupId } = get();
-      if (!api) return;
-      addSidePanel(
-        api,
-        centerGroupId,
-        {
-          id: pluginPanelId(pluginId, panelKey),
-          component: PLUGIN_PANEL_COMPONENT,
-          title,
-          tabComponent: PLUGIN_PANEL_TAB_COMPONENT,
-          params: { pluginId, panelKey },
-        },
         opts,
       );
     },
@@ -301,5 +286,27 @@ export function buildExtraPanelActions(set: StoreSet, get: StoreGet) {
     ...buildCompletionRequirementsPanelActions(get),
     ...buildReviewPanelActions(get),
     ...buildTerminalPanelActions(get),
+  };
+}
+
+/** Plugin-panel add action, split out of buildSidePanelActions. */
+function buildPluginPanelActions(get: StoreGet) {
+  return {
+    addPluginPanel: (pluginId: string, panelKey: string, title: string, opts?: SidePanelOpts) => {
+      const { api, centerGroupId } = get();
+      if (!api) return;
+      addSidePanel(
+        api,
+        centerGroupId,
+        {
+          id: pluginPanelId(pluginId, panelKey),
+          component: PLUGIN_PANEL_COMPONENT,
+          title,
+          tabComponent: PLUGIN_PANEL_TAB_COMPONENT,
+          params: { pluginId, panelKey },
+        },
+        opts,
+      );
+    },
   };
 }

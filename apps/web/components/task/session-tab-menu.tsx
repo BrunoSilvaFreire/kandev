@@ -9,6 +9,9 @@ import {
   ContextMenuSubContent,
   ContextMenuSubTrigger,
 } from "@kandev/ui/context-menu";
+
+const MENU_ITEM_CURSOR = "cursor-pointer";
+const DELETE_LABEL_KEY = "task:delete";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -85,15 +88,15 @@ export function DeleteSessionDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel className="cursor-pointer">{t("common:cancel")}</AlertDialogCancel>
+          <AlertDialogCancel className={MENU_ITEM_CURSOR}>{t("common:cancel")}</AlertDialogCancel>
           <AlertDialogAction
             onClick={() => {
               onOpenChange(false);
               onConfirm();
             }}
-            className="cursor-pointer bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            className={`${MENU_ITEM_CURSOR} bg-destructive text-destructive-foreground hover:bg-destructive/90`}
           >
-            {t("task:delete")}
+            {t(DELETE_LABEL_KEY)}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -132,7 +135,7 @@ export function DeleteSessionPopover({
         <SessionDeleteDescription isPrimary={isPrimary} isOnlySession={sessionCount === 1} />
       }
       cancelLabel={t("common:cancel")}
-      confirmLabel={t("task:delete")}
+      confirmLabel={t(DELETE_LABEL_KEY)}
       confirmAriaLabel={t("task:delete2", { name })}
       confirmTestId="session-delete-confirm"
       testId="session-delete-confirm-popover"
@@ -148,16 +151,16 @@ function SessionCloseMenuItems({ actions }: { actions: SessionTabMenuActions }) 
   if (!handleClose) return null;
   return (
     <>
-      <ContextMenuItem className="cursor-pointer" onSelect={handleClose}>
+      <ContextMenuItem className={MENU_ITEM_CURSOR} onSelect={handleClose}>
         {t("task:close")}
       </ContextMenuItem>
       {handleCloseOthers && (
-        <ContextMenuItem className="cursor-pointer" onSelect={handleCloseOthers}>
+        <ContextMenuItem className={MENU_ITEM_CURSOR} onSelect={handleCloseOthers}>
           {t("task:closeOthers")}
         </ContextMenuItem>
       )}
       {handleCloseToRight && (
-        <ContextMenuItem className="cursor-pointer" onSelect={handleCloseToRight}>
+        <ContextMenuItem className={MENU_ITEM_CURSOR} onSelect={handleCloseToRight}>
           {t("task:closeTabsToRight")}
         </ContextMenuItem>
       )}
@@ -181,7 +184,7 @@ function _SessionLifecycleMenuItems({
     <>
       {sessionState && isStoppable(sessionState) && (
         <ContextMenuItem
-          className="cursor-pointer"
+          className={MENU_ITEM_CURSOR}
           onSelect={actions.handleStop}
           disabled={actions.isRestarting}
         >
@@ -199,7 +202,7 @@ function _SessionLifecycleMenuItems({
       )}
       {sessionState && isResumable(sessionState) && (
         <ContextMenuItem
-          className="cursor-pointer"
+          className={MENU_ITEM_CURSOR}
           onSelect={actions.handleResume}
           disabled={actions.isRestarting}
         >
@@ -216,7 +219,7 @@ function _SessionLifecycleMenuItems({
             onDelete(event);
           }}
         >
-          {t("task:delete")}
+          {t(DELETE_LABEL_KEY)}
         </ContextMenuItem>
       )}
     </>
@@ -255,11 +258,11 @@ export function SessionContextMenuItems({
   return (
     <ContextMenuContent>
       <SessionCloseMenuItems actions={actions} />
-      <ContextMenuItem className="cursor-pointer" onSelect={onStartRename}>
+      <ContextMenuItem className={MENU_ITEM_CURSOR} onSelect={onStartRename}>
         {t("task:rename2")}
       </ContextMenuItem>
       <ContextMenuItem
-        className="cursor-pointer"
+        className={MENU_ITEM_CURSOR}
         onSelect={actions.handleSetPrimary}
         disabled={isPrimary || !sessionState || !isStoppable(sessionState)}
       >
@@ -274,12 +277,12 @@ export function SessionContextMenuItems({
         />
       )}
       {sessionState && isStoppable(sessionState) && (
-        <ContextMenuItem className="cursor-pointer" onSelect={actions.handleStop}>
+        <ContextMenuItem className={MENU_ITEM_CURSOR} onSelect={actions.handleStop}>
           {t("task:stop")}
         </ContextMenuItem>
       )}
       {sessionState && isResumable(sessionState) && (
-        <ContextMenuItem className="cursor-pointer" onSelect={actions.handleResume}>
+        <ContextMenuItem className={MENU_ITEM_CURSOR} onSelect={actions.handleResume}>
           {t("task:resume")}
         </ContextMenuItem>
       )}
@@ -292,13 +295,13 @@ export function SessionContextMenuItems({
             onDelete(event);
           }}
         >
-          {t("task:delete")}
+          {t(DELETE_LABEL_KEY)}
         </ContextMenuItem>
       )}
       {canShare && (
         <>
           <ContextMenuSeparator />
-          <ContextMenuItem className="cursor-pointer" onSelect={onShare}>
+          <ContextMenuItem className={MENU_ITEM_CURSOR} onSelect={onShare}>
             {t("task:share")}
           </ContextMenuItem>
         </>

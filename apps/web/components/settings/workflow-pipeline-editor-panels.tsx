@@ -24,8 +24,8 @@ import {
   CompleteTaskOnEnterToggle,
   TurnStartSelect,
   TurnCompleteSelect,
-  EventTransitionSelect,
 } from "./workflow-pipeline-editor-step-actions";
+import { EventTransitionSelects } from "./workflow-pipeline-editor-event-transitions";
 import { StepWipControls } from "./workflow-pipeline-editor-wip-controls";
 import { SessionConfigEditor, SessionConfigToggle } from "./workflow-session-config-editor";
 import { StepPromptSection } from "./workflow-step-prompt-section";
@@ -397,50 +397,6 @@ function StepBehaviorSection({
         readOnly={readOnly}
       />
     </div>
-  );
-}
-
-// --- EventTransitionSelects ---
-
-type EventTransitionSelectsProps = {
-  step: WorkflowStep;
-  savedStep?: WorkflowStep;
-  otherSteps: WorkflowStep[];
-  onUpdate: (updates: Partial<WorkflowStep>) => void;
-  setEventTransition: (eventKey: TransitionEventKey, type: string, targetStepId?: string) => void;
-  readOnly: boolean;
-};
-
-/** Transition selectors for events raised outside agent turns. */
-function EventTransitionSelects(props: EventTransitionSelectsProps) {
-  const { t } = useTranslation();
-  return (
-    <>
-      <EventTransitionSelect
-        {...props}
-        eventKey="on_children_completed"
-        testIdSegment="children-completed"
-        label={t("workflows:whenChildTasksComplete")}
-        help={t("workflows:childrenCompletedHelp")}
-        helpAria={t("workflows:childrenCompletedHelpAria")}
-      />
-      <EventTransitionSelect
-        {...props}
-        eventKey="on_pr_merged"
-        testIdSegment="pr-merged"
-        label={t("workflows:whenPRMerged")}
-        help={t("workflows:prMergedHelp")}
-        helpAria={t("workflows:prMergedHelpAria")}
-      />
-      <EventTransitionSelect
-        {...props}
-        eventKey="on_pr_closed"
-        testIdSegment="pr-closed"
-        label={t("workflows:whenPRClosed")}
-        help={t("workflows:prClosedHelp")}
-        helpAria={t("workflows:prClosedHelpAria")}
-      />
-    </>
   );
 }
 

@@ -1,10 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { IconAlertTriangle } from "@tabler/icons-react";
-import { Button } from "@kandev/ui/button";
-import Link from "@/components/routing/app-link";
-import { useTranslation } from "react-i18next";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Repository, RepositoryScript, Task } from "@/lib/types/http";
 import type { Terminal } from "@/hooks/domains/session/use-terminals";
 import { useRepositories } from "@/hooks/domains/workspace/use-repositories";
@@ -13,11 +9,9 @@ import { useSessionResumption } from "@/hooks/domains/session/use-session-resump
 import { useSessionAgentctl } from "@/hooks/domains/session/use-session-agentctl";
 import { useTaskFocus } from "@/hooks/domains/session/use-task-focus";
 import { useAppStore, useAppStoreApi } from "@/components/state-provider";
-import { useDockviewStore } from "@/lib/state/dockview-store";
 import { useTaskRouteSessionHydrated } from "@/components/task/task-route-session-hydration";
 import { useEnsureTaskSession } from "@/hooks/domains/session/use-ensure-task-session";
 import { useExternalVcsFileLinkHydration } from "@/hooks/domains/workspace/use-external-vcs-file-link";
-import { linkToTaskOverview } from "@/lib/links";
 import {
   isTemporaryTaskNavigationError,
   readTaskNavigationIdentity,
@@ -37,15 +31,14 @@ import {
   isCreationPendingSearch,
   resolveEffectiveTask,
   resolveLatestTaskProjection,
-  resolveTaskContentState,
   syncActiveTaskSession,
 } from "@/components/task/task-page-content-helpers";
+export { TaskLoadErrorState } from "./task-page-content-read";
+import { resolveTaskPageReadFallback, useRequestedPanelOpen } from "./task-page-content-read";
 import { TaskPageInner } from "@/components/task/task-page-inner";
 import { surfaceCapabilities, type AppSurface } from "@/lib/surface/surface-capabilities";
 import { useRenderedTaskSession } from "@/components/task/task-page-session-ownership";
-import { TaskLoadProgressState } from "@/components/task/task-load-progress-state";
 import { TaskRemovalBoundary } from "@/components/task/task-removal-boundary";
-import { GridSpinner } from "@/components/grid-spinner";
 import {
   DocumentReferenceIntentHandler,
   MessageReferenceIntentHandler,
@@ -151,91 +144,6 @@ export function useMergedAgentState(
     task?.state ?? null,
   );
   return { isResuming, isResumed, taskSessionState, worktreePath, worktreeBranch, isAgentWorking };
-}
-
-function TaskLoadingState() {
-  const { t } = useTranslation();
-
-  return (
-    <div
-      className="flex h-full min-h-0 w-full items-center justify-center bg-background px-4"
-      data-testid="task-loading-state"
-    >
-      <div className="flex min-h-24 min-w-0 flex-col items-center justify-center gap-3 text-center text-sm text-muted-foreground">
-        <GridSpinner className="text-primary" />
-        <span>{t("common:taskLoading")}</span>
-      </div>
-    </div>
-  );
-}
-
-export function TaskLoadErrorState({
-  temporaryError = false,
-  retrying = false,
-  onRetry,
-}: {
-  temporaryError?: boolean;
-  retrying?: boolean;
-  onRetry?: () => void;
-}) {
-  const { t } = useTranslation();
-  const activeWorkspaceId = useAppStore((state) => state.workspaces.activeId);
-
-  return (
-    <div
-      className="flex h-full min-h-0 w-full items-center justify-center bg-background px-4"
-      data-testid="task-load-error-state"
-    >
-      <div
-        className="flex min-h-24 max-w-sm min-w-0 flex-col items-center justify-center gap-3 text-center text-sm text-muted-foreground"
-        role={temporaryError ? "status" : undefined}
-        aria-live={temporaryError ? "polite" : undefined}
-        aria-busy={retrying}
-      >
-        <IconAlertTriangle className="h-5 w-5 text-destructive" aria-hidden="true" />
-        <div className="space-y-1">
-          <div className="font-medium text-foreground">
-            {t(temporaryError ? "common:taskReadTemporarilyUnavailable" : "common:taskUnavailable")}
-          </div>
-          <div>
-            {t(
-              temporaryError
-                ? "common:taskReadTemporarilyUnavailableDescription"
-                : "common:taskUnavailableDescription",
-            )}
-          </div>
-        </div>
-        {temporaryError && retrying ? (
-          <div className="text-muted-foreground">{t("task:retrying")}</div>
-        ) : null}
-        {temporaryError && onRetry ? (
-          <Button
-            size="default"
-            className="w-full max-w-xs"
-            disabled={retrying}
-            onClick={onRetry}
-            data-testid="task-read-retry"
-          >
-            {t("task:retry")}
-          </Button>
-        ) : null}
-        <Button
-          asChild
-          size="default"
-          className="w-full max-w-xs px-3"
-          data-testid="task-unavailable-overview-link"
-        >
-          <Link href={linkToTaskOverview({ workspaceId: activeWorkspaceId ?? undefined })}>
-            {t("common:backToTaskOverview")}
-          </Link>
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function isTaskNavigationReadPending(readState: ReturnType<typeof useTaskNavigationReadState>) {
-  return readState.phase === "loading" || readState.phase === "retrying";
 }
 
 type LoadTaskDetails = (
@@ -486,73 +394,6 @@ function useTaskPageData(
 function useSurfaceWorkflowSteps(surface: AppSurface, workflowId: string | null | undefined) {
   const mapped = useWorkflowStepsMapped(workflowId);
   return surfaceCapabilities(surface).workflow ? mapped : [];
-}
-
-function useRequestedPanelOpen(panel: string | undefined): void {
-  useEffect(() => {
-    if (!panel) return;
-    let opened = false;
-    const openRequestedPanel = () => {
-      if (opened || !useDockviewStore.getState().api) return;
-      opened = true;
-      const dockview = useDockviewStore.getState();
-      if (panel === "plan") dockview.addPlanPanel({ quiet: false, inCenter: true });
-      else if (panel === "documents") dockview.addDocumentsPanel({ quiet: false, inCenter: true });
-    };
-    openRequestedPanel();
-    if (opened) return;
-    return useDockviewStore.subscribe(openRequestedPanel);
-  }, [panel]);
-}
-
-function resolveTaskPageReadFallback({
-  isMounted,
-  task,
-  hasTaskDetails,
-  taskLoadError,
-  isTemporaryTaskReadError,
-  navigationReadState,
-  retryTaskRead,
-}: {
-  isMounted: boolean;
-  task: Task | null;
-  hasTaskDetails: boolean;
-  taskLoadError: unknown;
-  isTemporaryTaskReadError: boolean;
-  navigationReadState: ReturnType<typeof useTaskNavigationReadState>;
-  retryTaskRead: () => void;
-}): ReactNode {
-  if (!isMounted) return <TaskLoadingState />;
-  const hasPermanentTaskReadError = taskLoadError !== null && !isTemporaryTaskReadError;
-  const hasPermanentSharedReadFailure =
-    navigationReadState.phase === "failed" && !navigationReadState.temporary;
-  if (hasPermanentTaskReadError || hasPermanentSharedReadFailure) {
-    return <TaskLoadErrorState />;
-  }
-  const contentState = resolveTaskContentState({
-    isMounted,
-    hasTask: Boolean(task),
-    hasTaskDetails,
-    hasTaskLoadError: Boolean(taskLoadError),
-  });
-  if (contentState === "loading") {
-    return isTaskNavigationReadPending(navigationReadState) ? (
-      <TaskLoadProgressState onRetry={retryTaskRead} />
-    ) : (
-      <TaskLoadingState />
-    );
-  }
-  if (contentState === "error") {
-    return (
-      <TaskLoadErrorState
-        temporaryError={isTemporaryTaskReadError}
-        retrying={isTaskNavigationReadPending(navigationReadState)}
-        onRetry={retryTaskRead}
-      />
-    );
-  }
-  if (!task) return <TaskLoadErrorState />;
-  return null;
 }
 
 function TaskPageContentLive({

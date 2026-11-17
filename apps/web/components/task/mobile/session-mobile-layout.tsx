@@ -392,20 +392,15 @@ export function MobilePanelArea({
   onSelectReview,
 }: MobilePanelAreaProps) {
   const { keyboardOpen, bottomOffset } = useVisualViewportOffset();
+  const areaStyle = mobilePanelAreaStyle({
+    currentMobilePanel,
+    isPassthroughMode,
+    bottomNavHeight,
+    bottomOffset,
+    topPadding,
+  });
   return (
-    <div
-      className="flex flex-col"
-      style={{
-        paddingTop: topPadding,
-        paddingBottom: mobileAreaPaddingBottom(
-          currentMobilePanel,
-          isPassthroughMode,
-          bottomNavHeight,
-          bottomOffset,
-        ),
-        height: "100%",
-      }}
-    >
+    <div className="flex flex-col" style={areaStyle}>
       {currentMobilePanel === "chat" && (
         <MobileChatArea
           activeTaskId={activeTaskId}
@@ -1119,3 +1114,29 @@ export const SessionMobileLayout = memo(function SessionMobileLayout(
     </div>
   );
 });
+
+/** Padding/height for the mobile panel area. */
+function mobilePanelAreaStyle({
+  currentMobilePanel,
+  isPassthroughMode,
+  bottomNavHeight,
+  bottomOffset,
+  topPadding,
+}: {
+  currentMobilePanel: MobileSessionPanel;
+  isPassthroughMode: boolean;
+  bottomNavHeight: string;
+  bottomOffset: number;
+  topPadding: string;
+}) {
+  return {
+    paddingTop: topPadding,
+    paddingBottom: mobileAreaPaddingBottom(
+      currentMobilePanel,
+      isPassthroughMode,
+      bottomNavHeight,
+      bottomOffset,
+    ),
+    height: "100%",
+  };
+}

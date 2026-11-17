@@ -484,6 +484,44 @@ export type UseChatPanelStateOptions = {
   onOpenFileAtLine?: (filePath: string, repositoryName?: string) => void;
 };
 
+/**
+ * MCP availability plus the guarded plan-mode toggle. Full toggle when MCP is
+ * available, layout-only toggle when it is not.
+ */
+function usePanelMcpAndPlanMode(
+  planMode: ReturnType<typeof usePlanMode>,
+  session: ReturnType<typeof useSessionState>["session"],
+  detailActive: boolean,
+) {
+  const { supportsMcp, mcpServers, attachmentHistory } = useSessionMcp(
+    session?.agent_profile_id,
+    session?.id,
+    detailActive,
+  );
+  const {
+    handlePlanModeChange: rawHandlePlanModeChange,
+    togglePlanLayout,
+    planModeEnabled,
+    planLayoutVisible,
+  } = planMode;
+  const guardedHandlePlanModeChange = useCallback(
+    (enabled: boolean) => {
+      if (supportsMcp) return rawHandlePlanModeChange(enabled);
+      // Toggle based on current layout state, ignoring the passed value
+      togglePlanLayout(!planLayoutVisible);
+    },
+    [supportsMcp, rawHandlePlanModeChange, togglePlanLayout, planLayoutVisible],
+  );
+  return {
+    supportsMcp,
+    mcpServers,
+    mcpAttachmentHistory: attachmentHistory,
+    planModeEnabled,
+    planLayoutVisible,
+    guardedHandlePlanModeChange,
+  };
+}
+
 export function useChatPanelState({
   sessionId,
   taskId: taskIdHint = null,
@@ -500,25 +538,10 @@ export function useChatPanelState({
   const {
     supportsMcp,
     mcpServers,
-    attachmentHistory: mcpAttachmentHistory,
-  } = useSessionMcp(sessionState.session?.agent_profile_id, sessionState.session?.id, detailActive);
-
-  // When MCP is available: full plan mode toggle (layout + chat input state)
-  // When MCP is unavailable: layout-only toggle (plan panel visible, but no plan context/border)
-  const {
-    handlePlanModeChange: rawHandlePlanModeChange,
-    togglePlanLayout,
+    mcpAttachmentHistory,
     planModeEnabled,
-    planLayoutVisible,
-  } = planMode;
-  const guardedHandlePlanModeChange = useCallback(
-    (enabled: boolean) => {
-      if (supportsMcp) return rawHandlePlanModeChange(enabled);
-      // Toggle based on current layout state, ignoring the passed value
-      togglePlanLayout(!planLayoutVisible);
-    },
-    [supportsMcp, rawHandlePlanModeChange, togglePlanLayout, planLayoutVisible],
-  );
+    guardedHandlePlanModeChange,
+  } = usePanelMcpAndPlanMode(planMode, sessionState.session, detailActive);
 
   const hasAgentProfile = Boolean(sessionState.session?.agent_profile_id);
   useAutoDisableUnsupportedPlanMode({

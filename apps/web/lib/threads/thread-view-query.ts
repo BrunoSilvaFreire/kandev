@@ -13,7 +13,6 @@ import { t } from "@/lib/i18n";
 import { selectActiveThreads, type ActiveThread } from "./active-threads";
 import type {
   ThreadGroupKey,
-  ThreadSortKey,
   ThreadSortSpec,
   ThreadView,
   ThreadViewDraft,
@@ -246,26 +245,6 @@ function threadGroupExtractor(
   }
 }
 
-const PRIORITY_RANK: Record<string, number> = {
-  critical: 0,
-  high: 1,
-  medium: 2,
-  low: 3,
-};
-
-const TASK_STATE_RANK: Record<string, number> = {
-  CREATED: 0,
-  SCHEDULING: 1,
-  TODO: 2,
-  IN_PROGRESS: 3,
-  WAITING_FOR_INPUT: 4,
-  BLOCKED: 5,
-  REVIEW: 6,
-  COMPLETED: 7,
-  FAILED: 8,
-  CANCELLED: 9,
-};
-
 function compareStrings(left: string | null, right: string | null): number {
   if (left === right) return 0;
   if (left === null) return 1;
@@ -291,71 +270,9 @@ function compareDates(left: string | null, right: string | null): number {
   return compareNumbers(leftRank, rightRank);
 }
 
-function compareRecentDates(left: string | null, right: string | null): number {
-  const leftRank = dateRank(left);
-  const rightRank = dateRank(right);
-  if (leftRank === null) return rightRank === null ? compareStrings(left, right) : 1;
-  if (rightRank === null) return -1;
-  return compareNumbers(rightRank, leftRank);
-}
 
-function attentionRank(status: ThreadStatus): number {
-  switch (status) {
-    case "needs_action":
-      return 0;
-    case "running":
-    case "ready_for_review":
-      return 1;
-    case "waiting":
-      return 2;
-  }
-}
 
 // eslint-disable-next-line complexity -- Each supported sort key has an explicit deterministic comparison.
-function compareSortKey(
-  left: ThreadCandidate,
-  right: ThreadCandidate,
-  key: Exclude<ThreadSortKey, "selection">,
-): number {
-  switch (key) {
-    case "attention": {
-      const bucket = compareNumbers(
-        attentionRank(left.threadStatus),
-        attentionRank(right.threadStatus),
-      );
-      return bucket !== 0 ? bucket : compareRecentDates(left.lastActivityAt, right.lastActivityAt);
-    }
-    case "lastActivityAt":
-      return compareDates(left.lastActivityAt, right.lastActivityAt);
-    case "updatedAt":
-      return compareDates(left.updatedAt, right.updatedAt);
-    case "createdAt":
-      return compareDates(left.createdAt, right.createdAt);
-    case "title":
-      return left.title.localeCompare(right.title);
-    case "taskState":
-      return compareNumbers(
-        TASK_STATE_RANK[left.taskState ?? ""] ?? Number.MAX_SAFE_INTEGER,
-        TASK_STATE_RANK[right.taskState ?? ""] ?? Number.MAX_SAFE_INTEGER,
-      );
-    case "workflow": {
-      const workflow = left.workflowName.localeCompare(right.workflowName);
-      return workflow !== 0
-        ? workflow
-        : (left.stepTitle?.localeCompare(right.stepTitle ?? "") ?? 0);
-    }
-    case "priority":
-      return compareNumbers(
-        PRIORITY_RANK[left.priority ?? ""] ?? Number.MAX_SAFE_INTEGER,
-        PRIORITY_RANK[right.priority ?? ""] ?? Number.MAX_SAFE_INTEGER,
-      );
-    case "primaryAgent":
-      return compareStrings(
-        left.primaryAgentName ?? left.primaryAgentProfileId,
-        right.primaryAgentName ?? right.primaryAgentProfileId,
-      );
-  }
-}
 
 /** The sort a view falls back to when Selection order has no task list to rank. */
 export const ATTENTION_SORT: ThreadSortSpec = { key: "attention", direction: "asc" };
@@ -368,12 +285,6 @@ export function effectiveThreadSort(
   return sort.key === "selection" && scopeMode === "all" ? ATTENTION_SORT : sort;
 }
 
-function selectionComparator(taskIds: readonly string[]) {
-  const rankByTaskId = new Map(taskIds.map((taskId, index) => [taskId, index]));
-  const rank = (candidate: ThreadCandidate) =>
-    rankByTaskId.get(candidate.taskId) ?? Number.MAX_SAFE_INTEGER;
-  return (left: ThreadCandidate, right: ThreadCandidate) => compareNumbers(rank(left), rank(right));
-}
 
 function cloneViewWithDraft(
   view: ThreadView,

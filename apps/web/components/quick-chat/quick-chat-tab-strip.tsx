@@ -259,6 +259,66 @@ type QuickChatTabStripProps = {
   onCloseModal: () => void;
 };
 
+/** Rows for the sortable strip, precomputed so the JSX stays flat. */
+function buildSortableTabs({
+  sortableOrder,
+  sessions,
+  sessionByReference,
+  terminalByReference,
+  activeKind,
+  activeSessionId,
+  activeTerminalTabId,
+  onTabChange,
+  onTabClose,
+  onTabCloseOthers,
+  onTabCloseToRight,
+  onTabDeleteRequest,
+  onTerminalClose,
+  onTerminalActivate,
+  onRename,
+  moveTab,
+  t,
+}: Omit<QuickChatTabStripProps, "onCloseModal" | "onNewChat" | "onNewTerminal"> & {
+  t: TFunction;
+}) {
+  const rows: Array<{
+    reference: string;
+    itemProps: React.ComponentProps<typeof QuickChatSortableTabItem>;
+  }> = [];
+  sortableOrder.forEach((reference, index) => {
+    const session = sessionByReference.get(reference);
+    const terminal = terminalByReference.get(reference);
+    if (!session && !terminal) return;
+    const sessionIndex = session
+      ? sessions.findIndex((item) => item.sessionId === session.sessionId)
+      : -1;
+    rows.push({
+      reference,
+      itemProps: {
+        reference,
+        session,
+        terminal,
+        name: session ? quickChatTabName(t, session, sessionIndex) : undefined,
+        isActive: session
+          ? activeKind === "conversation" && session.sessionId === activeSessionId
+          : activeKind === "terminal" && terminal?.tabId === activeTerminalTabId,
+        canMoveLeft: index > 0,
+        canMoveRight: index < sortableOrder.length - 1,
+        onTabChange,
+        onTabClose,
+        onTabCloseOthers,
+        onTabCloseToRight,
+        onTabDeleteRequest,
+        onTerminalClose,
+        onTerminalActivate,
+        onRename,
+        moveTab,
+      },
+    });
+  });
+  return rows;
+}
+
 function QuickChatTabStrip({
   sessions,
   sortableOrder,
@@ -284,6 +344,25 @@ function QuickChatTabStrip({
   const setupSessions = sessions.filter((session) => isQuickChatSetupSessionId(session.sessionId));
   const activeId = activeKind === "conversation" ? activeSessionId : activeTerminalTabId;
   const stripRef = useActiveQuickChatTabReveal(activeId ? `${activeKind}:${activeId}` : null);
+  const sortableTabs = buildSortableTabs({
+    sortableOrder,
+    sessions,
+    sessionByReference,
+    terminalByReference,
+    activeKind,
+    activeSessionId,
+    activeTerminalTabId,
+    onTabChange,
+    onTabClose,
+    onTabCloseOthers,
+    onTabCloseToRight,
+    onTabDeleteRequest,
+    onTerminalClose,
+    onTerminalActivate,
+    onRename,
+    moveTab,
+    t,
+  });
 
   return (
     <div className="flex min-w-0 items-center gap-1 border-b bg-muted/20 px-2 py-1">
@@ -291,39 +370,9 @@ function QuickChatTabStrip({
         ref={stripRef}
         className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto scrollbar-hide"
       >
-        {sortableOrder.map((reference, index) => {
-          const session = sessionByReference.get(reference);
-          const terminal = terminalByReference.get(reference);
-          if (!session && !terminal) return null;
-          const sessionIndex = session
-            ? sessions.findIndex((item) => item.sessionId === session.sessionId)
-            : -1;
-          return (
-            <QuickChatSortableTabItem
-              key={reference}
-              reference={reference}
-              session={session}
-              terminal={terminal}
-              name={session ? quickChatTabName(t, session, sessionIndex) : undefined}
-              isActive={
-                session
-                  ? activeKind === "conversation" && session.sessionId === activeSessionId
-                  : activeKind === "terminal" && terminal?.tabId === activeTerminalTabId
-              }
-              canMoveLeft={index > 0}
-              canMoveRight={index < sortableOrder.length - 1}
-              onTabChange={onTabChange}
-              onTabClose={onTabClose}
-              onTabCloseOthers={onTabCloseOthers}
-              onTabCloseToRight={onTabCloseToRight}
-              onTabDeleteRequest={onTabDeleteRequest}
-              onTerminalClose={onTerminalClose}
-              onTerminalActivate={onTerminalActivate}
-              onRename={onRename}
-              moveTab={moveTab}
-            />
-          );
-        })}
+        {sortableTabs.map((tab) => (
+          <QuickChatSortableTabItem key={tab.reference} {...tab.itemProps} />
+        ))}
         {setupSessions.map((session, index) => (
           <div
             key={session.sessionId || `new-${index}`}

@@ -475,6 +475,7 @@ export type CanvasLifecyclePayload = {
 
 export type BackendMessageMap = SessionBackendMessageMap &
   OfficeBackendMessageMap &
+  import("@/lib/types/canvas-events").CanvasBackendMessageMap &
   import("@/lib/types/http").WalkthroughBackendMessageMap &
   import("@/lib/types/review").ReviewBackendMessageMap & {
     "prompts.changed": BackendMessage<"prompts.changed", Record<string, never>>;
@@ -568,18 +569,6 @@ export type BackendMessageMap = SessionBackendMessageMap &
     "workflow.step.created": BackendMessage<"workflow.step.created", WorkflowStepEventPayload>;
     "workflow.step.updated": BackendMessage<"workflow.step.updated", WorkflowStepEventPayload>;
     "workflow.step.deleted": BackendMessage<"workflow.step.deleted", WorkflowStepEventPayload>;
-
-    "canvas.created": BackendMessage<"canvas.created", CanvasLifecyclePayload>;
-    "canvas.updated": BackendMessage<"canvas.updated", CanvasLifecyclePayload>;
-    "canvas.release.activated": BackendMessage<"canvas.release.activated", CanvasLifecyclePayload>;
-    "canvas.release.permission_required": BackendMessage<
-      "canvas.release.permission_required",
-      CanvasLifecyclePayload
-    >;
-    "canvas.promoted": BackendMessage<"canvas.promoted", CanvasLifecyclePayload>;
-    "canvas.archived": BackendMessage<"canvas.archived", CanvasLifecyclePayload>;
-    "canvas.restored": BackendMessage<"canvas.restored", CanvasLifecyclePayload>;
-    "canvas.removed": BackendMessage<"canvas.removed", CanvasLifecyclePayload>;
 
     "office.inbox_item": BackendMessage<"office.inbox_item", OfficeInboxItemNotificationPayload>;
 

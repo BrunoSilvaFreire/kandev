@@ -99,8 +99,6 @@ function useQuickChatSessionClose(
   removeTabReference: (reference: string) => void,
   navigation: QuickChatTabCloseNavigation,
 ) {
-  const { t } = useTranslation();
-  const { toast } = useToast();
   const { activeTabReference, onActivateTabReference, tabOrder } = navigation;
   const [sessionToClose, setSessionToClose] = useState<string | null>(null);
   const [replacementReference, setReplacementReference] = useState<string | null>(null);
@@ -152,13 +150,53 @@ function useQuickChatSessionClose(
     [activeTabReference, resetPendingStarts, tabOrder],
   );
 
-  const handleConfirmClose = useCallback(
+  const handleConfirmClose = useConfirmedQuickChatDelete({
+    store,
+    removeTabReference,
+    onActivateTabReference,
+    sessionToClose,
+    replacementReference,
+    clearPending: () => {
+      setSessionToClose(null);
+      setReplacementReference(null);
+    },
+  });
+
+  const taskIdToClose = sessionToClose ? resolveQuickChatTaskId(store, sessionToClose) : undefined;
+  return {
+    sessionToClose,
+    taskIdToClose,
+    setSessionToClose,
+    handleCloseTab,
+    handleRequestDelete,
+    handleConfirmClose,
+  };
+}
+
+/** Confirmed delete flow for a quick-chat conversation. */
+function useConfirmedQuickChatDelete({
+  store,
+  removeTabReference,
+  onActivateTabReference,
+  sessionToClose,
+  replacementReference,
+  clearPending,
+}: {
+  store: QuickChatCloseStore;
+  removeTabReference: (reference: string) => void;
+  onActivateTabReference: (reference: string) => void;
+  sessionToClose: string | null;
+  replacementReference: string | null;
+  clearPending: () => void;
+}) {
+  const { t } = useTranslation();
+  const { toast } = useToast();
+  return useCallback(
     async (options: DeleteTaskParams = {}) => {
       if (!sessionToClose) return;
       const sessionId = sessionToClose;
       const replacement = replacementReference;
-      setSessionToClose(null);
-      setReplacementReference(null);
+      clearPending();
       const taskId = resolveQuickChatTaskId(store, sessionId);
       if (!taskId) {
         store.removeQuickChatSession(sessionId);
@@ -187,6 +225,7 @@ function useQuickChatSessionClose(
       }
     },
     [
+      clearPending,
       onActivateTabReference,
       removeTabReference,
       replacementReference,
@@ -196,16 +235,6 @@ function useQuickChatSessionClose(
       toast,
     ],
   );
-
-  const taskIdToClose = sessionToClose ? resolveQuickChatTaskId(store, sessionToClose) : undefined;
-  return {
-    sessionToClose,
-    taskIdToClose,
-    setSessionToClose,
-    handleCloseTab,
-    handleRequestDelete,
-    handleConfirmClose,
-  };
 }
 
 function useQuickTerminalClose(

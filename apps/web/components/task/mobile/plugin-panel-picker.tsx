@@ -164,6 +164,56 @@ export function PluginPanelPicker({
         openingPorts.current = false;
       }}
     >
+      <PluginPanelOptions
+        onSelect={onSelect}
+        onOpenChange={onOpenChange}
+        showUsage={showUsage}
+        showDocuments={showDocuments}
+        showTaskHistory={showTaskHistory}
+        showCompletionRequirements={showCompletionRequirements}
+        taskCanvases={taskCanvases}
+        onOpenCanvas={onOpenCanvas}
+        taskId={taskId}
+        portForwarding={portForwarding}
+        registrations={registrations}
+        backgroundWorkAvailable={backgroundWorkAvailable}
+        openingPorts={openingPorts}
+      />
+    </MobilePickerSheet>
+  );
+}
+
+/** Option list for the mobile panel picker, split out of the sheet wrapper. */
+function PluginPanelOptions({
+  onSelect,
+  onOpenChange,
+  showUsage,
+  showDocuments,
+  showTaskHistory,
+  showCompletionRequirements,
+  taskCanvases,
+  onOpenCanvas,
+  taskId,
+  portForwarding,
+  registrations,
+  backgroundWorkAvailable,
+  openingPorts,
+}: {
+  onSelect: (panel: MobileSessionPanel) => void;
+  onOpenChange: (open: boolean) => void;
+  showUsage: boolean;
+  showDocuments: boolean;
+  showTaskHistory: boolean;
+  showCompletionRequirements: boolean;
+  taskCanvases: NonNullable<PluginPanelPickerProps["taskCanvases"]>;
+  onOpenCanvas: PluginPanelPickerProps["onOpenCanvas"];
+  taskId: string | null;
+  portForwarding: ReturnType<typeof useOptionalPortForwardingVisibility>;
+  registrations: ReturnType<typeof pluginRegistry.getTaskPanels>;
+  backgroundWorkAvailable: boolean;
+  openingPorts: React.RefObject<boolean>;
+}) {
+  return (
       <div className="space-y-1" data-testid="mobile-plugin-panel-options">
         {backgroundWorkAvailable && (
           <BackgroundWorkPickerAction
@@ -229,7 +279,6 @@ export function PluginPanelPicker({
           );
         })}
       </div>
-    </MobilePickerSheet>
   );
 }
 

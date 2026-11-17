@@ -330,12 +330,55 @@ export function useSwimlaneRenderData(
     workflowIdsWithAutoHideEmptySteps,
   );
 
-  const workflowOptions = useStableWorkflowOptions(
-    useMemo(() => {
-      const candidates = workflowFilter
+  const workflowOptions = useWorkflowSwimlaneOptions({
+    workspaceWorkflows,
+    snapshots,
+    workflowFilter,
+    getFilteredTasks,
+    hasLiveHiddenSteps,
+    activeWorkspaceId,
+    workflowCoverage,
+  });
+
+  return {
+    snapshots,
+    isLoading,
+    orderedWorkflows,
+    workflowOptions,
+    getFilteredTasks,
+    hasLiveHiddenSteps,
+    repoFilter,
+  };
+}
+
+/** Workflow options for the swimlane navigator, derived once per input change. */
+function useWorkflowSwimlaneOptions({
+  workspaceWorkflows,
+  snapshots,
+  workflowFilter,
+  getFilteredTasks,
+  hasLiveHiddenSteps,
+  activeWorkspaceId,
+  workflowCoverage,
+}: {
+  workspaceWorkflows: Array<{ id: string; name: string; hidden?: boolean }>;
+  snapshots: Record<string, WorkflowSnapshotData | undefined>;
+  workflowFilter: string | null | undefined;
+  getFilteredTasks: (workflowId: string) => unknown[];
+  hasLiveHiddenSteps: (workflowId: string) => boolean;
+  activeWorkspaceId: string | null;
+  workflowCoverage?: { workspace_id: string; workflow_ids: string[] } | null;
+}) {
+  const candidates = useMemo(
+    () =>
+      workflowFilter
         ? workspaceWorkflows
-        : workspaceWorkflows.filter((workflow) => !workflow.hidden);
-      return selectMobileNavigatorWorkflows(
+        : workspaceWorkflows.filter((workflow) => !workflow.hidden),
+    [workflowFilter, workspaceWorkflows],
+  );
+  const options = useMemo(
+    () =>
+      selectMobileNavigatorWorkflows(
         candidates,
         workspaceWorkflows,
         getFilteredTasks,
@@ -348,27 +391,18 @@ export function useSwimlaneRenderData(
         id: workflow.id,
         name: workflow.name,
         taskCount: snapshots[workflow.id] ? tasks.length : null,
-      }));
-    }, [
+      })),
+    [
       activeWorkspaceId,
+      candidates,
       getFilteredTasks,
       hasLiveHiddenSteps,
       snapshots,
       workflowCoverage,
-      workflowFilter,
       workspaceWorkflows,
-    ]),
+    ],
   );
-
-  return {
-    snapshots,
-    isLoading,
-    orderedWorkflows,
-    workflowOptions,
-    getFilteredTasks,
-    hasLiveHiddenSteps,
-    repoFilter,
-  };
+  return useStableWorkflowOptions(options);
 }
 
 export function useWorkflowSwimlaneData(

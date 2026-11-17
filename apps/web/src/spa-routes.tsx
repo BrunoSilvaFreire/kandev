@@ -474,6 +474,33 @@ function useTasksBootPage(route: SpaRoute, tasksPage: BootRouteData["tasksPage"]
   return bootPage.current;
 }
 
+/** Feature-gated shell routes, split out to keep each route table branch shallow. */
+function renderFeatureShellRoute(
+  route: Exclude<SpaRoute, { kind: "integratedControl" }>,
+  flags: { canvasesEnabled: boolean; needsYouInboxEnabled: boolean; coordinatorEnabled: boolean },
+) {
+  if (route.kind === "canvas" || route.kind === "canvasSettings") {
+    return <CanvasRoute route={route} enabled={flags.canvasesEnabled} />;
+  }
+  if (route.kind === "needsYouInbox") {
+    return <NeedsYouInboxRoute enabled={flags.needsYouInboxEnabled} />;
+  }
+  if (route.kind === "coordinator") {
+    return (
+      <CoordinatorRoute
+        enabled={flags.coordinatorEnabled}
+        view={route.view}
+        workspaceId={route.workspaceId}
+        coordinatorId={route.coordinatorId}
+      />
+    );
+  }
+  if (route.kind === "plugin") {
+    return <PluginRoute path={route.path} />;
+  }
+  return null;
+}
+
 function StandardSpaRoutes({
   route,
   routeData,
@@ -491,25 +518,12 @@ function StandardSpaRoutes({
   if (route.kind === "login" || route.kind === "setup" || route.kind === "invite") {
     return <AuthRouteRedirect />;
   }
-  if (route.kind === "canvas" || route.kind === "canvasSettings") {
-    return <CanvasRoute route={route} enabled={canvasesEnabled} />;
-  }
-  if (route.kind === "needsYouInbox") {
-    return <NeedsYouInboxRoute enabled={needsYouInboxEnabled} />;
-  }
-  if (route.kind === "coordinator") {
-    return (
-      <CoordinatorRoute
-        enabled={coordinatorEnabled}
-        view={route.view}
-        workspaceId={route.workspaceId}
-        coordinatorId={route.coordinatorId}
-      />
-    );
-  }
-  if (route.kind === "plugin") {
-    return <PluginRoute path={route.path} />;
-  }
+  const featureRoute = renderFeatureShellRoute(route, {
+    canvasesEnabled,
+    needsYouInboxEnabled,
+    coordinatorEnabled,
+  });
+  if (featureRoute) return featureRoute;
   if (route.kind === "kanban") {
     return <KanbanRoute route={route} fallback={<RouteLoading routeNameKey="sidebar:home" />} />;
   }
@@ -556,7 +570,8 @@ function StandardSpaRoutes({
     );
   }
 
-  return <DataBackedRoute route={route} routeData={routeData} />;
+  // Everything shell-shaped returned above; the remainder is data-backed.
+  return <DataBackedRoute route={route as DataBackedSpaRoute} routeData={routeData} />;
 }
 
 /**

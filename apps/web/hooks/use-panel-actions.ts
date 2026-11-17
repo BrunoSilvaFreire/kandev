@@ -96,17 +96,55 @@ function buildAddPlanAction(args: AddPlanArgs): () => void {
  * On desktop: delegates to dockview store.
  * On mobile/tablet: delegates to layout store (kept for backward compat).
  */
+/** Dockview add-panel actions, subscribed once per panel-actions consumer. */
+function useDockviewPanelAdders() {
+  return {
+    dockAddBrowser: useDockviewStore((s) => s.addBrowserPanel),
+    dockAddPlan: useDockviewStore((s) => s.addPlanPanel),
+    dockAddChat: useDockviewStore((s) => s.addChatPanel),
+    dockAddChanges: useDockviewStore((s) => s.addChangesPanel),
+    dockAddTerminal: useDockviewStore((s) => s.addTerminalPanel),
+    dockAddVscode: useDockviewStore((s) => s.addVscodePanel),
+  };
+}
+
+/** Panel actions that exist only on the desktop workbench. */
+function useDockviewOnlyPanelActions({
+  usesDesktopWorkbench,
+  dockAddChat,
+  dockAddChanges,
+  dockAddVscode,
+}: {
+  usesDesktopWorkbench: boolean;
+  dockAddChat: () => void;
+  dockAddChanges: () => void;
+  dockAddVscode: () => void;
+}) {
+  const addChat = useCallback(() => {
+    if (usesDesktopWorkbench) dockAddChat();
+  }, [usesDesktopWorkbench, dockAddChat]);
+  const addChanges = useCallback(() => {
+    if (usesDesktopWorkbench) dockAddChanges();
+  }, [usesDesktopWorkbench, dockAddChanges]);
+  const addVscode = useCallback(() => {
+    if (usesDesktopWorkbench) dockAddVscode();
+  }, [usesDesktopWorkbench, dockAddVscode]);
+  return { addChat, addChanges, addVscode };
+}
+
 export function usePanelActions(options: { detailActive?: boolean } = {}) {
   const detailActive = options.detailActive ?? true;
   const { usesDesktopWorkbench } = useResponsiveBreakpoint();
 
   // Desktop: dockview store
-  const dockAddBrowser = useDockviewStore((s) => s.addBrowserPanel);
-  const dockAddPlan = useDockviewStore((s) => s.addPlanPanel);
-  const dockAddChat = useDockviewStore((s) => s.addChatPanel);
-  const dockAddChanges = useDockviewStore((s) => s.addChangesPanel);
-  const dockAddTerminal = useDockviewStore((s) => s.addTerminalPanel);
-  const dockAddVscode = useDockviewStore((s) => s.addVscodePanel);
+  const {
+    dockAddBrowser,
+    dockAddPlan,
+    dockAddChat,
+    dockAddChanges,
+    dockAddTerminal,
+    dockAddVscode,
+  } = useDockviewPanelAdders();
 
   // File editors (works on desktop through dockview)
   const { openFile: dockOpenFile, openFileInMarkdownPreview: dockOpenFileInPreview } =
@@ -156,17 +194,12 @@ export function usePanelActions(options: { detailActive?: boolean } = {}) {
     ],
   );
 
-  const addChat = useCallback(() => {
-    if (usesDesktopWorkbench) {
-      dockAddChat();
-    }
-  }, [usesDesktopWorkbench, dockAddChat]);
-
-  const addChanges = useCallback(() => {
-    if (usesDesktopWorkbench) {
-      dockAddChanges();
-    }
-  }, [usesDesktopWorkbench, dockAddChanges]);
+  const { addChat, addChanges, addVscode } = useDockviewOnlyPanelActions({
+    usesDesktopWorkbench,
+    dockAddChat,
+    dockAddChanges,
+    dockAddVscode,
+  });
 
   const addTerminal = useCallback(
     (terminalId?: string) => {
@@ -176,12 +209,6 @@ export function usePanelActions(options: { detailActive?: boolean } = {}) {
     },
     [usesDesktopWorkbench, dockAddTerminal],
   );
-
-  const addVscode = useCallback(() => {
-    if (usesDesktopWorkbench) {
-      dockAddVscode();
-    }
-  }, [usesDesktopWorkbench, dockAddVscode]);
 
   const openFile = useCallback(
     (filePath: string, repo?: string) => {

@@ -23,7 +23,7 @@ merge commit message carries the preserve/supersede/decisions/double-check secti
 | A5/A7 web typecheck | `cd apps/web && pnpm run typecheck` (`tsrs --noEmit --fast`) | **exit 0** |
 | A6 locale parity | `pnpm run i18n:check` | **exit 0** (668 unreferenced entries reported as a warning) |
 | i18n new-code ratchet | `pnpm run i18n:ratchet` | **exit 0** |
-| web lint | `pnpm run lint` (`oxlint --deny-warnings`) | **exit 1** on 38 style/unused warnings (see §6) |
+| web lint | `pnpm run lint` (`oxlint --deny-warnings`) | **exit 1** on 33 style warnings (see §5) |
 
 Environment note: plain `go build ./...` fails VCS stamping in this worktree layout
 (`git status` runs with `cwd=$HOME`) **on the untouched base too**, so every Go
@@ -101,7 +101,7 @@ to upstream) · D7 `/t/:taskId` wrapper · D8 web checks run locally.
 
 ## 5. Follow-ups for the owner
 
-- Web lint: 38 remaining `oxlint --deny-warnings` findings, all style thresholds
+- Web lint: 33 remaining `oxlint --deny-warnings` findings, all style thresholds
   (`max-lines`, `max-lines-per-function`, `max-params`, `complexity`,
   `no-duplicate-string`) or unused identifiers in merged files. Typecheck, i18n and
   the ratchet are green; lint needs a follow-up pass (split the merged long functions,

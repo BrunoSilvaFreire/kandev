@@ -319,105 +319,132 @@ function makeTaskReorderedHandler(store: StoreApi<AppState>): WsHandlers["task.r
   };
 }
 
+function buildKanbanUpdateSteps(payloadSteps: unknown[]): KanbanStep[] {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  return payloadSteps.map((step: any, index: number) => ({
+    id: step.id,
+    title: step.title,
+    color: step.color ?? "bg-neutral-400",
+    position: step.position ?? index,
+    events: step.events,
+    show_in_command_panel: step.show_in_command_panel,
+    agent_profile_id: step.agent_profile_id,
+    auto_advance_requires_signal: step.auto_advance_requires_signal,
+    wip_limit: step.wip_limit,
+    pull_from_step_id: step.pull_from_step_id ?? null,
+  }));
+}
+
+/**
+ * Projects one kanban.update task onto its cached row, preserving every field a
+ * lightweight update may omit.
+ */
+function kanbanTaskFromUpdate(
+  task: KanbanUpdateTask,
+  existing: KanbanTask | undefined,
+  workflowId: string,
+): KanbanTask {
+  const cached: Partial<KanbanTask> = existing ?? {};
+  const repoFields = mergeTaskRepositoryFields(existing, {
+    repositoryId: task.repository_id,
+    repositories: task.repositories,
+  });
+  return {
+    id: task.id,
+    workflowId,
+    workflowStepId: task.workflowStepId,
+    title: task.title,
+    description: task.description,
+    position: task.position ?? 0,
+    state: task.state,
+    initialWorkspaceLayout: task.initial_workspace_layout ?? cached.initialWorkspaceLayout,
+    ...repoFields,
+    primarySessionId: cached.primarySessionId,
+    primarySessionState: cached.primarySessionState,
+    primarySessionPendingAction: cached.primarySessionPendingAction,
+    taskPendingAction: cached.taskPendingAction,
+    interrupted: cached.interrupted,
+    interruption: cached.interruption,
+    reviewEpisodeId: cached.reviewEpisodeId,
+    reviewEnteredAt: cached.reviewEnteredAt,
+    interruptedGeneration: cached.interruptedGeneration,
+    autoStartFailed: cached.autoStartFailed,
+    workspaceOrphaned: cached.workspaceOrphaned,
+    foregroundActivity: cached.foregroundActivity,
+    priority: preserveIfUndefined(task.priority, cached.priority),
+    ...queueFields(task, existing),
+    ...dependencyFields(task, existing),
+  };
+}
+
+/**
+ * Maps a kanban.update payload onto cached tasks. A lightweight update may omit
+ * fields, so every unknown value falls back to the cached one rather than being
+ * silently downgraded.
+ */
+function buildKanbanUpdateTasks(
+  payloadTasks: KanbanUpdateTask[],
+  existingById: Map<string, KanbanTask>,
+  workflowId: string,
+): KanbanTask[] {
+  return (
+    payloadTasks
+      // Filter out ephemeral tasks (e.g., quick chat)
+      .filter((task) => !task.is_ephemeral)
+      .map((task) => kanbanTaskFromUpdate(task, existingById.get(task.id), workflowId))
+  );
+}
+
+/** Mirrors a full kanban.update into the multi-workflow snapshot when tracked. */
+function applyMultiSnapshotKanbanUpdate(
+  state: AppState,
+  next: AppState,
+  workflowId: string,
+  steps: KanbanStep[],
+  tasks: KanbanTask[],
+): AppState {
+  const snapshot = state.kanbanMulti.snapshots[workflowId];
+  if (!snapshot) return next;
+  const existingMultiById = new Map(snapshot.tasks.map((t) => [t.id, t]));
+  const multiTasks = tasks.map((task) => {
+    const fallback = existingMultiById.get(task.id);
+    const repoFields = mergeTaskRepositoryFields(fallback, task);
+    return { ...task, ...repoFields, ...preserveMultiSnapshotFields(task, fallback) };
+  });
+  return {
+    ...next,
+    kanbanMulti: {
+      ...next.kanbanMulti,
+      snapshots: {
+        ...next.kanbanMulti.snapshots,
+        // A full kanban.update carries the authoritative step list; clear any
+        // placeholder marker so final-step gating resolves against real steps.
+        [workflowId]: { ...snapshot, steps, tasks: multiTasks, isPlaceholder: false },
+      },
+    },
+  };
+}
+
 export function registerKanbanHandlers(store: StoreApi<AppState>): WsHandlers {
   return {
     "task.reordered": makeTaskReorderedHandler(store),
     "kanban.update": (message) => {
       const workflowId = message.payload.workflowId;
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const steps: KanbanStep[] = message.payload.steps.map((step: any, index: number) => ({
-        id: step.id,
-        title: step.title,
-        color: step.color ?? "bg-neutral-400",
-        position: step.position ?? index,
-        events: step.events,
-        show_in_command_panel: step.show_in_command_panel,
-        agent_profile_id: step.agent_profile_id,
-        auto_advance_requires_signal: step.auto_advance_requires_signal,
-        wip_limit: step.wip_limit,
-        pull_from_step_id: step.pull_from_step_id ?? null,
-      }));
+      const steps: KanbanStep[] = buildKanbanUpdateSteps(message.payload.steps);
 
       store.setState((state) => {
         // kanban.update doesn't carry primarySessionId / primarySessionState —
         // those are set by task.updated WS events. Build tasks inside setState
         // so we can read existing values and preserve them.
         const existingById = new Map(state.kanban.tasks.map((t) => [t.id, t]));
-        const tasks: KanbanTask[] = message.payload.tasks
-          // Filter out ephemeral tasks (e.g., quick chat)
-          .filter((task: KanbanUpdateTask) => !task.is_ephemeral)
-          .map((task: KanbanUpdateTask) => {
-            const existing = existingById.get(task.id);
-            const repoFields = mergeTaskRepositoryFields(existing, {
-              repositoryId: task.repository_id,
-              repositories: task.repositories,
-            });
-            return {
-              id: task.id,
-              workflowId,
-              workflowStepId: task.workflowStepId,
-              title: task.title,
-              description: task.description,
-              position: task.position ?? 0,
-              state: task.state,
-              initialWorkspaceLayout:
-                task.initial_workspace_layout ?? existing?.initialWorkspaceLayout,
-              ...repoFields,
-              primarySessionId: existing?.primarySessionId,
-              primarySessionState: existing?.primarySessionState,
-              primarySessionPendingAction: existing?.primarySessionPendingAction,
-              taskPendingAction: existing?.taskPendingAction,
-              interrupted: existing?.interrupted,
-              interruption: existing?.interruption,
-              reviewEpisodeId: existing?.reviewEpisodeId,
-              reviewEnteredAt: existing?.reviewEnteredAt,
-              interruptedGeneration: existing?.interruptedGeneration,
-              autoStartFailed: existing?.autoStartFailed,
-              workspaceOrphaned: existing?.workspaceOrphaned,
-              foregroundActivity: existing?.foregroundActivity,
-              // A lightweight kanban.update may omit priority entirely; fall
-              // back to the cached value rather than silently downgrading an
-              // already-known priority to unranked. An explicit `null` clears it.
-              priority: preserveIfUndefined(task.priority, existing?.priority),
-              ...queueFields(task, existing),
-              ...dependencyFields(task, existing),
-            };
-          });
+        const tasks = buildKanbanUpdateTasks(message.payload.tasks, existingById, workflowId);
 
         const next = {
           ...state,
           kanban: { workflowId, steps, tasks },
         };
 
-        // Also update multi-workflow snapshots if this workflow is tracked
-        const snapshot = state.kanbanMulti.snapshots[workflowId];
-        if (snapshot) {
-          const existingMultiById = new Map(snapshot.tasks.map((t) => [t.id, t]));
-          const multiTasks = tasks.map((t) => {
-            const fallback = existingMultiById.get(t.id);
-            const repoFields = mergeTaskRepositoryFields(fallback, t);
-            return {
-              ...t,
-              ...repoFields,
-              ...preserveMultiSnapshotFields(t, fallback),
-            };
-          });
-          return {
-            ...next,
-            kanbanMulti: {
-              ...next.kanbanMulti,
-              snapshots: {
-                ...next.kanbanMulti.snapshots,
-                // A full kanban.update carries the authoritative step list;
-                // clear any placeholder marker so final-step gating can
-                // resolve against the real steps.
-                [workflowId]: { ...snapshot, steps, tasks: multiTasks, isPlaceholder: false },
-              },
-            },
-          };
-        }
-
-        return next;
+        return applyMultiSnapshotKanbanUpdate(state, next, workflowId, steps, tasks);
       });
     },
   };

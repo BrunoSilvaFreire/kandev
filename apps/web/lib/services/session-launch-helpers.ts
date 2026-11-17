@@ -12,21 +12,34 @@ type BuildResult = {
   layout: LayoutIntentHint;
 };
 
+export type StartRequestOptions = {
+  executorId?: string;
+  executorProfileId?: string;
+  prompt?: string;
+  planMode?: boolean;
+  priority?: TaskPriority;
+  autoStart?: boolean;
+  profileExplicit?: boolean;
+  attachments?: MessageAttachment[];
+  activationSource?: LaunchActivationSource;
+  mcpServerIds?: string[];
+};
+
+/** Fields that are only sent when the caller explicitly set them. */
+function optionalStartFields(opts?: StartRequestOptions): Partial<LaunchSessionRequest> {
+  return {
+    ...(opts?.profileExplicit !== undefined ? { profile_explicit: opts.profileExplicit } : {}),
+    ...(opts?.activationSource !== undefined ? { activation_source: opts.activationSource } : {}),
+    ...(opts?.mcpServerIds && opts.mcpServerIds.length > 0
+      ? { mcp_server_ids: opts.mcpServerIds }
+      : {}),
+  };
+}
+
 export function buildStartRequest(
   taskId: string,
   agentProfileId: string,
-  opts?: {
-    executorId?: string;
-    executorProfileId?: string;
-    prompt?: string;
-    planMode?: boolean;
-    priority?: TaskPriority;
-    autoStart?: boolean;
-    profileExplicit?: boolean;
-    attachments?: MessageAttachment[];
-    activationSource?: LaunchActivationSource;
-    mcpServerIds?: string[];
-  },
+  opts?: StartRequestOptions,
 ): BuildResult {
   return {
     request: {
@@ -40,11 +53,7 @@ export function buildStartRequest(
       priority: opts?.priority,
       auto_start: opts?.autoStart,
       attachments: opts?.attachments,
-      ...(opts?.profileExplicit !== undefined ? { profile_explicit: opts.profileExplicit } : {}),
-      ...(opts?.activationSource !== undefined ? { activation_source: opts.activationSource } : {}),
-      ...(opts?.mcpServerIds && opts.mcpServerIds.length > 0
-        ? { mcp_server_ids: opts.mcpServerIds }
-        : {}),
+      ...optionalStartFields(opts),
     },
     layout: opts?.planMode ? "plan" : "default",
   };

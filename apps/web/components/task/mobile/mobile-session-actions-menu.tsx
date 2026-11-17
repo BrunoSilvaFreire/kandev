@@ -346,9 +346,7 @@ export function SessionActionsMenu({
   const pendingDelete = useRef(false);
   const [visitMenuOpen, setVisitMenuOpen] = useState(false);
   const { visits, loading: visitsLoading } = useStepVisits(taskId, visitMenuOpen);
-  const hasLifecycleAction =
-    !!state &&
-    (isSessionStoppable(state) || isSessionResumable(state) || isSessionDeletable(state));
+  const hasLifecycleAction = sessionHasLifecycleAction(state);
   const visitProps = { taskId, sessionId, associatedStepVisitID, visits, loading: visitsLoading };
   const requestDelete = () => {
     if (isMobile) pendingDelete.current = true;
@@ -414,4 +412,9 @@ export function SessionActionsMenu({
       )}
     </>
   );
+}
+
+/** True when the session exposes at least one lifecycle action. */
+function sessionHasLifecycleAction(state: TaskSessionState | null): boolean {
+  return !!state && (isSessionStoppable(state) || isSessionResumable(state) || isSessionDeletable(state));
 }

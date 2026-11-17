@@ -654,6 +654,17 @@ function renderSpecializedClarificationCard(
   return null;
 }
 
+/** Shape facts the carousel body renders from, derived once per message list. */
+function deriveCarouselShape(sortedMessages: Message[], agentDisconnected: boolean) {
+  const total = sortedMessages.length;
+  const showAgentDisconnectedAtTop =
+    agentDisconnected ||
+    sortedMessages.some(
+      (m) => (m.metadata as ClarificationRequestMetadata | undefined)?.agent_disconnected === true,
+    );
+  return { total, showAgentDisconnectedAtTop, isSingleQuestion: total === 1 };
+}
+
 function ClarificationCarouselBody({
   previewsEnabled,
   stageOwnsImages,
@@ -680,13 +691,10 @@ function ClarificationCarouselBody({
   onFinalSubmit,
   onDismiss,
 }: CarouselBodyProps) {
-  const total = sortedMessages.length;
-  const showAgentDisconnectedAtTop =
-    agentDisconnected ||
-    sortedMessages.some(
-      (m) => (m.metadata as ClarificationRequestMetadata | undefined)?.agent_disconnected === true,
-    );
-  const isSingleQuestion = total === 1;
+  const { total, showAgentDisconnectedAtTop, isSingleQuestion } = deriveCarouselShape(
+    sortedMessages,
+    agentDisconnected,
+  );
 
   if (!meta) return null;
 

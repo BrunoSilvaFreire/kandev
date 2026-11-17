@@ -420,6 +420,53 @@ function SessionTabDialogHost({
  * Custom dockview tab for session panels.
  * Shows agent logo, index badge, and star for primary; right-click for lifecycle actions.
  */
+/** Close/delete/rename plumbing for one session tab, split out of SessionTab. */
+function useSessionTabCloseBehaviour({
+  sessionId,
+  sessionState,
+  sessionCount,
+  activeSessionId,
+  isActive,
+  actions,
+  dialogs,
+}: {
+  sessionId: string | undefined;
+  sessionState: ReturnType<typeof useSessionTabState>["sessionState"];
+  sessionCount: number;
+  activeSessionId: string | null;
+  isActive: boolean;
+  actions: ReturnType<typeof useSessionTabActions>;
+  dialogs: ReturnType<typeof useSessionTabDialogState>;
+}) {
+  const agentTabCloseBehavior = useAppStore((state) => state.userSettings.agentTabCloseBehavior);
+  const showDeleteOnClose = shouldShowSessionTabCloseAction(agentTabCloseBehavior, sessionState, {
+    sessionCount,
+    visibleSessionCount: actions.visibleSessionCount,
+    isRestarting: actions.isRestarting,
+  });
+  const deleteState = useSessionTabDelete(dialogs.setConfirmDelete, actions.handleDelete);
+  const { handleCloseTab, handleMenuDelete: openMenuDelete, isDeletingFromTab } = deleteState;
+  const { menuDeleteAnchorRef, menuDeleteFocusBoundaryRef, handleMenuDelete } =
+    useSessionMenuDelete(openMenuDelete);
+  const { handlePointerDownCapture, handleKeyDownCapture } = useSessionTabUserActivationIntent(
+    sessionId,
+    activeSessionId,
+    isActive,
+  );
+  return {
+    agentTabCloseBehavior,
+    showDeleteOnClose,
+    deleteState,
+    handleCloseTab,
+    isDeletingFromTab,
+    menuDeleteAnchorRef,
+    menuDeleteFocusBoundaryRef,
+    handleMenuDelete,
+    handlePointerDownCapture,
+    handleKeyDownCapture,
+  };
+}
+
 export function SessionTab(props: IDockviewPanelHeaderProps) {
   const { api, containerApi } = props;
   const sessionId = api.id.startsWith("session:") ? api.id.slice("session:".length) : undefined;
@@ -447,21 +494,26 @@ export function SessionTab(props: IDockviewPanelHeaderProps) {
   useSessionTabTitleSync(api, tabTitle);
 
   const showMultiSessionBadges = sessionCount > 1;
-  const agentTabCloseBehavior = useAppStore((state) => state.userSettings.agentTabCloseBehavior);
-  const showDeleteOnClose = shouldShowSessionTabCloseAction(agentTabCloseBehavior, sessionState, {
-    sessionCount,
-    visibleSessionCount: actions.visibleSessionCount,
-    isRestarting: actions.isRestarting,
-  });
-  const deleteState = useSessionTabDelete(dialogs.setConfirmDelete, actions.handleDelete);
-  const { handleCloseTab, handleMenuDelete: openMenuDelete, isDeletingFromTab } = deleteState;
-  const { menuDeleteAnchorRef, menuDeleteFocusBoundaryRef, handleMenuDelete } =
-    useSessionMenuDelete(openMenuDelete);
-  const { handlePointerDownCapture, handleKeyDownCapture } = useSessionTabUserActivationIntent(
+  const {
+    agentTabCloseBehavior,
+    showDeleteOnClose,
+    deleteState,
+    handleCloseTab,
+    isDeletingFromTab,
+    menuDeleteAnchorRef,
+    menuDeleteFocusBoundaryRef,
+    handleMenuDelete,
+    handlePointerDownCapture,
+    handleKeyDownCapture,
+  } = useSessionTabCloseBehaviour({
     sessionId,
+    sessionState,
+    sessionCount,
     activeSessionId,
     isActive,
-  );
+    actions,
+    dialogs,
+  });
 
   return (
     <>
@@ -490,9 +542,7 @@ export function SessionTab(props: IDockviewPanelHeaderProps) {
             showDeleteOnClose={showDeleteOnClose}
             isDeleting={isDeletingFromTab}
             closeBehavior={agentTabCloseBehavior}
-            onCloseTab={
-              agentTabCloseBehavior === "hide_panel" ? actions.handleHide : handleCloseTab
-            }
+            onCloseTab={agentTabCloseBehavior === "hide_panel" ? actions.handleHide : handleCloseTab}
           />
         </ContextMenuTrigger>
         <SessionContextMenuItems

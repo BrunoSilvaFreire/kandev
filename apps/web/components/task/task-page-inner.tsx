@@ -302,8 +302,10 @@ function useTaskPageDerivedProps(
   const actionsMenuBoardRow = useTaskActionsMenuBoardRow(task);
   // Task-only actions (move, handoff, state) have no meaning on a Quick Chat.
 
-  const remote = resolveRemoteExecutor(resumption.sessionStatus as RemoteExecutorStatus | null);
-  const embeddedVscode = useEmbeddedVscodeSupport(effectiveSessionId, resumption.sessionStatus);
+  const { remote, embeddedVscode } = useTaskPageExecutorSignals(
+    resumption.sessionStatus,
+    effectiveSessionId,
+  );
   const {
     activeSessionMetadata,
     bootstrapRecoveryError,
@@ -321,7 +323,7 @@ function useTaskPageDerivedProps(
     },
     taskMoveError,
   );
-  const debugEntries = maybeBuildDebugEntries({
+  const debugEntries = buildTaskDebugEntries({
     isVisible: isDebugUI() && showDebugOverlay,
     connectionStatus,
     task,
@@ -332,10 +334,10 @@ function useTaskPageDerivedProps(
     sessionPanel,
     agentctlStatus,
   });
-  const topBarProps = buildTaskTopBarProps({
+  const topBarProps = buildTaskPageTopBarProps({
     task,
     taskProps,
-    actionsMenuBoardRow: surfaceCapabilities(surface).taskActions ? actionsMenuBoardRow : null,
+    actionsMenuBoardRow,
     workflowSteps,
     showDebugOverlay,
     onToggleDebugOverlay,
@@ -345,6 +347,7 @@ function useTaskPageDerivedProps(
     embeddedVscodeSupported: embeddedVscode,
     officeTaskHref,
     onTaskUnarchived,
+    surface,
   });
   const layoutProps = buildTaskLayoutProps({
     taskProps,
@@ -370,6 +373,59 @@ function useTaskPageDerivedProps(
     automaticRecoveryOwnedByChat,
     hasPageLevelMobileFeedback,
   };
+}
+
+/** Top bar props with the surface-dependent action gating applied. */
+function buildTaskPageTopBarProps({
+  task,
+  taskProps,
+  actionsMenuBoardRow,
+  workflowSteps,
+  showDebugOverlay,
+  onToggleDebugOverlay,
+  effectiveSessionId,
+  remote,
+  sessionWorkflowStepId,
+  embeddedVscodeSupported,
+  officeTaskHref,
+  onTaskUnarchived,
+  surface,
+}: {
+  task: Task | null;
+  taskProps: ReturnType<typeof resolveTaskProps>;
+  actionsMenuBoardRow: ReturnType<typeof useTaskActionsMenuBoardRow>;
+  workflowSteps: ReturnType<typeof useWorkflowStepsMapped>;
+  showDebugOverlay: boolean;
+  onToggleDebugOverlay: () => void;
+  effectiveSessionId: string | null;
+  remote: ReturnType<typeof resolveRemoteExecutor>;
+  sessionWorkflowStepId: string | null;
+  embeddedVscodeSupported: boolean;
+  officeTaskHref?: string | null;
+  onTaskUnarchived: (taskId: string) => void;
+  surface: AppSurface;
+}) {
+  return buildTaskTopBarProps({
+    task,
+    taskProps,
+    actionsMenuBoardRow: surfaceCapabilities(surface).taskActions ? actionsMenuBoardRow : null,
+    workflowSteps,
+    showDebugOverlay,
+    onToggleDebugOverlay,
+    effectiveSessionId,
+    remote,
+    sessionWorkflowStepId,
+    embeddedVscodeSupported,
+    officeTaskHref,
+    onTaskUnarchived,
+  });
+}
+
+/** Debug overlay entries, kept out of the derived-props hook body. */
+function buildTaskDebugEntries(
+  input: Parameters<typeof maybeBuildDebugEntries>[0],
+): ReturnType<typeof maybeBuildDebugEntries> {
+  return maybeBuildDebugEntries(input);
 }
 
 export function TaskPageInner(props: TaskPageInnerProps) {
@@ -468,4 +524,14 @@ export function TaskPageInner(props: TaskPageInnerProps) {
       </PortForwardingVisibilityProvider>
     </TooltipProvider>
   );
+}
+
+/** Remote-executor descriptor plus embedded-VSCode support for this session. */
+function useTaskPageExecutorSignals(
+  sessionStatus: TaskPageInnerProps["resumption"]["sessionStatus"],
+  effectiveSessionId: string | null,
+) {
+  const remote = resolveRemoteExecutor(sessionStatus as RemoteExecutorStatus | null);
+  const embeddedVscode = useEmbeddedVscodeSupport(effectiveSessionId, sessionStatus);
+  return { remote, embeddedVscode };
 }

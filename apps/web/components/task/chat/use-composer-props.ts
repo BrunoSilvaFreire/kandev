@@ -87,6 +87,23 @@ function hasContextComments(panelState: ChatPanelState): boolean {
   );
 }
 
+/** Delivery/uncertainty recovery presentation derived from panel state. */
+function useComposerRecoveryPresentation(panelState: ChatPanelState, resolvedSessionId: string | null) {
+  const deliveryRecovery = readAgentDeliveryRecovery(panelState.session?.metadata);
+  const composerRecovery = useSessionComposerRecovery(resolvedSessionId);
+  const { hasDeliveryRecoveryBlock, requiresRecovery } = deliveryRecoveryBlockPresentation(
+    panelState.session,
+    Boolean(composerRecovery?.model && !composerRecovery.model.requestLocal),
+  );
+  const legacyUncertainDelivery = panelState.lastAgentError?.code === DURABLE_DELIVERY_UNCERTAIN;
+  const recoveryPresentation = deliveryRecoveryPresentation(
+    deliveryRecovery?.phase,
+    legacyUncertainDelivery,
+    hasDeliveryRecoveryBlock,
+  );
+  return { requiresRecovery, recoveryPresentation };
+}
+
 /**
  * Builds the (large) prop object for `ChatInputContainer` from panel state
  * and derived values. Kept separate so `ChatInputArea`'s render body stays
@@ -118,17 +135,9 @@ export function useComposerProps(args: ComposerPropsArgs) {
   } = args;
   const { resolvedSessionId, taskId, isAgentBusy, isWorking, needsRecovery, planModeEnabled } =
     panelState;
-  const deliveryRecovery = readAgentDeliveryRecovery(panelState.session?.metadata);
-  const composerRecovery = useSessionComposerRecovery(resolvedSessionId);
-  const { hasDeliveryRecoveryBlock, requiresRecovery } = deliveryRecoveryBlockPresentation(
-    panelState.session,
-    Boolean(composerRecovery?.model && !composerRecovery.model.requestLocal),
-  );
-  const legacyUncertainDelivery = panelState.lastAgentError?.code === DURABLE_DELIVERY_UNCERTAIN;
-  const recoveryPresentation = deliveryRecoveryPresentation(
-    deliveryRecovery?.phase,
-    legacyUncertainDelivery,
-    hasDeliveryRecoveryBlock,
+  const { requiresRecovery, recoveryPresentation } = useComposerRecoveryPresentation(
+    panelState,
+    resolvedSessionId,
   );
   const promptSuggestion = useComposerPromptSuggestion(
     panelState,
