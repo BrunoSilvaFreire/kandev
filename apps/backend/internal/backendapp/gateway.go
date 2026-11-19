@@ -741,6 +741,15 @@ func isAbandonedTurnCompletion(data map[string]interface{}) bool {
 	return started && completed && completedAt != nil && startedAt.Equal(*completedAt)
 }
 
+// clarificationResourceTaskID adapts the clarification predicate the
+// notification service uses to the broker's hook, so the MCP resource channel
+// and the human notification providers can never disagree about what counts as
+// a raised question.
+func clarificationResourceTaskID(data map[string]interface{}) (string, bool) {
+	taskID, _, _, ok := clarificationNotificationOccurrence(data)
+	return taskID, ok
+}
+
 func clarificationNotificationOccurrence(data map[string]interface{}) (taskID, sessionID, pendingID string, ok bool) {
 	if data["type"] != "clarification_request" || data["requests_input"] != true || data["author_type"] != "agent" {
 		return "", "", "", false

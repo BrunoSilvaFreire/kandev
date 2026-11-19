@@ -524,6 +524,45 @@ func (c *Client) SetPluginTools(ctx context.Context, snapshot plugintools.Snapsh
 	return nil
 }
 
+// NotifyResource pushes one task-resource update to the MCP sessions subscribed
+// on this agentctl instance. The caller is an event broker worker, and agentctl
+// gates delivery on its own local subscription registry.
+//
+// delivered counts subscribed sessions that accepted the notification; dropped
+// counts subscribed sessions whose channel was full or already closed. Both
+// are reported so the broker can account for the drop instead of assuming a
+// successful fan-out.
+func (c *Client) NotifyResource(ctx context.Context, uri string) (delivered, dropped int, err error) {
+	body, err := json.Marshal(struct {
+		URI string `json:"uri"`
+	}{URI: uri})
+	if err != nil {
+		return 0, 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/v1/mcp/resource-notify", bytes.NewReader(body))
+	if err != nil {
+		return 0, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respBody, _ := readResponseBody(resp)
+		return 0, 0, fmt.Errorf("notify MCP resource failed with status %d: %s", resp.StatusCode, string(respBody))
+	}
+	var result struct {
+		Delivered int `json:"delivered"`
+		Dropped   int `json:"dropped"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return 0, 0, fmt.Errorf("decode MCP resource notify response: %w", err)
+	}
+	return result.Delivered, result.Dropped, nil
+}
+
 // StreamCanvasSource requests the assigned canvas source root from agentctl.
 // The response is a bounded tar stream and must be closed by the caller. The
 // route is deliberately kept in the agentctl client so every executor type

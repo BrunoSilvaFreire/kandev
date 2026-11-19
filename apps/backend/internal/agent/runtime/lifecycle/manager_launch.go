@@ -2698,6 +2698,44 @@ func (m *Manager) SetPluginToolsForAllExecutions(ctx context.Context, snapshot p
 	return refreshErr
 }
 
+// NotifyMCPResourceForTask pushes one MCP resource update to every live
+// agentctl instance for taskID. In-session MCP subscriptions live in agentctl,
+// so the backend can only address them through the task's executions; one broken
+// peer never blocks the others.
+//
+// The return values are the delivery boundary's accounting: delivered counts
+// sessions that accepted the notification, dropped counts subscribed sessions
+// whose channel was full, and failed counts calls that did not complete (a
+// timeout or transport error, including a cancelled delivery budget).
+func (m *Manager) NotifyMCPResourceForTask(ctx context.Context, taskID, uri string) (delivered, dropped, failed int) {
+	if taskID == "" || uri == "" {
+		return 0, 0, 0
+	}
+	for _, reference := range m.executionStore.ListExecutionsForTask(taskID) {
+		execution, ok := m.executionStore.Get(reference.ExecutionID)
+		if !ok || execution == nil {
+			continue
+		}
+		client, releaseClient := execution.AcquireAgentCtlClient()
+		if client == nil {
+			continue
+		}
+		executionDelivered, executionDropped, err := client.NotifyResource(ctx, uri)
+		releaseClient()
+		if err != nil {
+			failed++
+			m.logger.Debug("MCP resource notify failed for execution",
+				zap.String("execution_id", reference.ExecutionID),
+				zap.String("uri", uri),
+				zap.Error(err))
+			continue
+		}
+		delivered += executionDelivered
+		dropped += executionDropped
+	}
+	return delivered, dropped, failed
+}
+
 // resolveAgentDisplayName resolves the agent display name from the execution's
 // agent profile and registry.
 func (m *Manager) resolveAgentDisplayName(ctx context.Context, execution *AgentExecution) string {
