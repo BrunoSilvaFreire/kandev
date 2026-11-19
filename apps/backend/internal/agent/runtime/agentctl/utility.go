@@ -52,6 +52,11 @@ func (c *Client) doLongRunningJSON(ctx context.Context, path, label string, in, 
 // When a progress reporter is attached to ctx it streams NDJSON progress frames;
 // otherwise the response is one JSON body, exactly as before.
 func (c *Client) InferencePrompt(ctx context.Context, req *utility.PromptRequest) (*utility.PromptResponse, error) {
+	if req.InferenceConfig != nil {
+		if err := c.requireLaunchWrapper(ctx, req.InferenceConfig.LaunchWrapper); err != nil {
+			return nil, err
+		}
+	}
 	reporter := utility.ProgressReporterFrom(ctx)
 	if reporter == nil {
 		var result utility.PromptResponse

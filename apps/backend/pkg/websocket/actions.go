@@ -610,6 +610,11 @@ const (
 	ActionMCPListTaskSessions            = "mcp.list_task_sessions"
 	ActionMCPListPendingAgentPermissions = "mcp.list_pending_agent_permissions"
 	ActionMCPResolveAgentPermission      = "mcp.resolve_agent_permission"
+	// ActionMCPResourceAuthorizeSubscribe authorizes one MCP task-state
+	// resource URI for the requesting caller. The MCP transport host has no
+	// database and no task service, so subscribe (and the read pre-check) must
+	// round-trip here to apply the shared workspace read rule.
+	ActionMCPResourceAuthorizeSubscribe = "mcp.resource.authorize_subscribe"
 )
 
 const (

@@ -621,6 +621,7 @@ func (h *Handlers) registerTaskModeHandlers(d *guardedMCPDispatcher) {
 	h.registerCompletionGateHandlers(d)
 	h.registerTaskHealthHandlers(d)
 	h.registerInboxItemHandlers(d)
+	h.registerResourceHandlers(d)
 }
 
 func (h *Handlers) registerTaskReadHandlers(d *guardedMCPDispatcher) {

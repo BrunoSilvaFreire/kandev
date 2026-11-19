@@ -293,6 +293,7 @@ func (s *Server) setupRoutes() {
 		api.GET("/mcp/builtin-binding", func(c *gin.Context) { c.JSON(http.StatusOK, s.mcpServer.Profile()) })
 		api.PUT("/mcp/providers", s.handleSetMcpProviders)
 		api.PUT("/mcp/plugin-tools", s.handleSetPluginTools)
+		api.POST("/mcp/resource-notify", s.handleNotifyResource)
 	}
 
 	// pprof + memory stats (enabled via KANDEV_DEBUG_PPROF_ENABLED=true)
@@ -430,6 +431,25 @@ func (s *Server) handleSetMcpProviders(c *gin.Context) {
 	providers := mcpproviders.Normalize(req.Providers)
 	s.mcpServer.SetProviders(providers)
 	c.JSON(http.StatusOK, gin.H{"mcp_providers": providers})
+}
+
+// handleNotifyResource pushes one task-resource update to the MCP sessions
+// subscribed on this agentctl instance. The backend event broker fans out per
+// execution; a host with no matching subscriber is a successful no-op.
+func (s *Server) handleNotifyResource(c *gin.Context) {
+	var req struct {
+		URI string `json:"uri"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if req.URI == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "uri is required"})
+		return
+	}
+	delivered, dropped := s.mcpServer.NotifyResource(req.URI)
+	c.JSON(http.StatusOK, gin.H{"uri": req.URI, "delivered": delivered, "dropped": dropped})
 }
 
 func (s *Server) handleSetPluginTools(c *gin.Context) {

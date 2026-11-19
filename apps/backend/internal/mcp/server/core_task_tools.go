@@ -8,8 +8,11 @@ import (
 func (s *Server) registerListTasksTool() {
 	s.mcpServer.AddTool(
 		mcp.NewTool("list_tasks_kandev",
-			mcp.WithDescription("List all tasks in a workflow. Each task includes its associated GitHub pull requests (number, url, title, state) under the \"prs\" field when any exist — use the PR state (open/closed/merged) to find tasks whose work has landed."),
+			mcp.WithDescription("List all tasks in a workflow. Each task includes its associated GitHub pull requests (number, url, title, state) under the \"prs\" field when any exist — use the PR state (open/closed/merged) to find tasks whose work has landed. Optionally filter by state, workflow_step_id, or a case-insensitive title/description/identifier/id query."),
 			mcp.WithString("workflow_id", mcp.Required(), mcp.Description("The workflow ID")),
+			mcp.WithString("state", mcp.Description("Optional: only return tasks in this state (e.g. not_started, in_progress, done, waiting_for_input, failed, cancelled).")),
+			mcp.WithString("workflow_step_id", mcp.Description("Optional: only return tasks currently in this workflow step.")),
+			mcp.WithString("query", mcp.Description("Optional case-insensitive text match against task title, description, identifier, or ID.")),
 		),
 		s.wrapHandler("list_tasks_kandev", s.listTasksHandler()),
 	)
@@ -28,6 +31,7 @@ func (s *Server) registerMoveTaskTool() {
 			mcp.WithString("workflow_step_id", mcp.Required(), mcp.Description("Target workflow step ID")),
 			mcp.WithNumber("position", mcp.Description("Requested position (0-based); the server determines arrival order, and a current-step request preserves the stored position.")),
 			mcp.WithString("prompt", mcp.Description(argumentDescription)),
+			mcp.WithBoolean("dry_run", mcp.Description("Preview only. Runs the same request validation, transition resolution, same-step detection, and source-session check as a real move, then reports disposition would_apply, would_defer, or no_op without applying or deferring the move. A request a real move would reject (unknown or foreign target step, archived or unwritable task, invalid entry options) returns the same error, and a current-step request reports no_op with already_applied set when a named transition already landed there. The completion-gate verdict is advisory under gate_advisory: the authoritative guard runs inside the move transaction and cannot be evaluated read-only.")),
 			moveTaskEntryOptionsToolOption(),
 		),
 		s.wrapHandler("move_task_kandev", s.moveTaskHandler()),

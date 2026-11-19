@@ -154,6 +154,17 @@ type Server struct {
 	filteredPluginTools        plugintools.Snapshot
 	filteredPluginToolsReady   bool
 	pluginToolsEpoch           atomic.Uint64
+	// subscriptions is the fork-owned, process-local map from MCP transport
+	// session ID to the task-resource URIs that session subscribed to. See
+	// subscription_registry.go.
+	subscriptions *subscriptionRegistry
+	// authorizer decides whether a caller may read or subscribe to a task
+	// resource. Defaults to a backend round-trip.
+	authorizer ResourceAuthorizer
+	// resourcesRegistered records that this server's profile surface advertises
+	// task-state resources. Only surfaces approved for the channel get the
+	// capability and the registrations.
+	resourcesRegistered bool
 }
 
 // ServerOption configures the per-instance MCP transport.
@@ -281,11 +292,15 @@ func newServerWithProfile(backend BackendClient, sessionID, taskID string, log *
 		attachmentAttempts:         make(map[string]streams.MCPAttachmentAttempt),
 		pendingAttachmentEvidence:  make(map[string][]streams.MCPAttachmentEvidence),
 		discardedAttachmentAttempt: make(map[string]struct{}),
+		subscriptions:              newSubscriptionRegistry(),
 	}
 	for _, option := range options {
 		if option != nil {
 			option(s)
 		}
+	}
+	if s.authorizer == nil {
+		s.authorizer = backendResourceAuthorizer{backend: backend}
 	}
 
 	// Set up optional file logger for MCP debug traces
@@ -303,13 +318,21 @@ func newServerWithProfile(backend BackendClient, sessionID, taskID string, log *
 	}
 
 	hooks := &server.Hooks{}
-	s.mcpServer = server.NewMCPServer(
-		"kandev-mcp",
-		"1.0.0",
+	serverOptions := []server.ServerOption{
 		server.WithToolCapabilities(true),
 		server.WithCacheHints(0, mcp.CacheScopePrivate),
 		server.WithHooks(hooks),
-	)
+	}
+	// Task state is the fork's resource channel: a client can read one task or
+	// the board, and subscribe to be told when a task changes. Tools are
+	// unchanged (the capability is additive). Office, Automation, configuration,
+	// and managed-conversation profiles are outside the approved scope, so they
+	// must not advertise it.
+	s.resourcesRegistered = resourceSurfaceAllowed(profileContext.Surface)
+	if s.resourcesRegistered {
+		serverOptions = append(serverOptions, server.WithResourceCapabilities(true, true))
+	}
+	s.mcpServer = server.NewMCPServer("kandev-mcp", "1.0.0", serverOptions...)
 	hooks.AddBeforeAny(func(ctx context.Context, _ any, _ mcp.MCPMethod, _ any) {
 		if server.IsModernRequest(ctx) {
 			s.observeMCPRequest(ctx, streams.MCPAttachmentEvidenceProtocolAccepted, 0, "")
@@ -340,9 +363,13 @@ func newServerWithProfile(backend BackendClient, sessionID, taskID string, log *
 	})
 	hooks.AddOnUnregisterSession(func(_ context.Context, session server.ClientSession) {
 		s.unregisterMCPConnection(session.SessionID())
+		s.subscriptions.clearSession(session.SessionID())
 	})
 	s.registerTools()
 	s.initializeBuiltinPackages()
+	if s.resourcesRegistered {
+		s.registerResources()
+	}
 	s.running = true
 	return s
 }
@@ -735,13 +762,19 @@ func opaqueMCPConnectionID(connectionID string) string {
 	return fmt.Sprintf("mcp-%x", sum[:8])
 }
 
+// serveCurrentStreamableHTTPIntercepted is the gin form of
+// interceptedCurrentStreamableHTTP: the live transport is resolved per request.
+func (s *Server) serveCurrentStreamableHTTPIntercepted(c *gin.Context) {
+	s.interceptedCurrentStreamableHTTP().ServeHTTP(c.Writer, c.Request)
+}
+
 // RegisterRoutes adds MCP routes to the gin router at the root.
 // Used by agentctl which serves the MCP transport at /sse, /message, /mcp.
 func (s *Server) RegisterRoutes(router gin.IRouter) {
 	s.registerBuiltinRoutes(router)
 	router.GET("/sse", gin.WrapH(s.sseServer.SSEHandler()))
-	router.POST("/message", gin.WrapH(s.sseServer.MessageHandler()))
-	router.Any("/mcp", s.serveCurrentStreamableHTTP)
+	router.POST("/message", gin.WrapH(s.interceptSSEMessage(s.sseServer.MessageHandler())))
+	router.Any("/mcp", s.serveCurrentStreamableHTTPIntercepted)
 
 	s.logger.Info("registered MCP routes", zap.String("sse", "/sse"), zap.String("http", "/mcp"))
 }
@@ -751,8 +784,8 @@ func (s *Server) RegisterRoutes(router gin.IRouter) {
 // share a clean URL prefix on the multi-purpose backend HTTP server.
 func (s *Server) RegisterBackendRoutes(router gin.IRouter) {
 	router.GET("/mcp/sse", gin.WrapH(s.sseServer.SSEHandler()))
-	router.POST("/mcp/message", gin.WrapH(s.sseServer.MessageHandler()))
-	router.Any("/mcp", gin.WrapH(s.streamableHTTPHandler()))
+	router.POST("/mcp/message", gin.WrapH(s.interceptSSEMessage(s.sseServer.MessageHandler())))
+	router.Any("/mcp", gin.WrapH(s.interceptStreamableHTTP(s.streamableHTTPHandler())))
 
 	s.logger.Info("registered MCP backend routes",
 		zap.String("sse", "/mcp/sse"),
@@ -1629,6 +1662,9 @@ func (s *Server) registerTaskExecutionTools() {
 		s.wrapHandler("stop_task_kandev", s.stopTaskHandler()),
 	)
 	s.registerSpawnSessionTool()
+	if s.profile.Surface == mcpprofile.SurfaceKanbanTask {
+		s.registerCancelStepWorkerTool()
+	}
 }
 
 func (s *Server) registerUpdateTaskTool() {

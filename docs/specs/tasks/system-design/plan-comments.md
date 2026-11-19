@@ -240,29 +240,28 @@ chance that the stale session received the feedback.
 
 When no primary exists, or the primary is terminal and cannot accept direct or
 queued input, the Run control is disabled and the Popover or Drawer explains
-that a primary session must be available. **Add**, edit, and delete remain
+that a primary session is required. **Add**, edit, and delete remain
 enabled because comment ownership is independent of session availability.
 
 ## Atomic acceptance
 
 Direct delivery holds a task admission lease from exact preflight through
-task-state and turn-start hooks to the final transaction. Comment mutations
-and plan deletion share the lease. SQLite uses a process-local guard.
-PostgreSQL also takes a cross-process advisory lock. It needs two writer
-connections because the lease holds one while hooks and acceptance use another.
+the task-state and turn-start hooks to the final transaction. Comment mutations
+and plan deletion share the lease. SQLite uses a process-local guard;
+PostgreSQL also takes a cross-process advisory lock, needing two writer
+connections while hooks and acceptance use another.
 
 Call `NotifyQueuedUserPrompt` with the caller context after
-`WithInitialTaskBriefAdmission` returns. This releases the per-session admission
+`WithInitialTaskBriefAdmission` returns, releasing the per-session admission
 lock before notification takes the cancellation guard. Lifecycle drains take
 the cancellation guard before session admission. Keep commit and brief tracking
 inside admission.
-Rebuild stale briefs from the original submission. Retained comment receipts use
-the [reservation token and delivery-attempt validation](#receipt-dispatch), not
+Rebuild stale briefs from the original submission; retained comment receipts use
+[reservation token and delivery-attempt validation](#receipt-dispatch), not
 ordinary queue dispatch claims. Agent admission negotiates the protocol and
-persists durable submissions.
+persists submissions.
 
-Comment-bearing variants then extend the final transaction boundary in this
-order:
+Comment-bearing variants extend the final transaction boundary in this order:
 
 1. Lock or guard the active, unarchived task row, then take the existing
    per-session admission lock. This preserves the repository's

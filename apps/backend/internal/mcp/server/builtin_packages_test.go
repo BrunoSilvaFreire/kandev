@@ -315,6 +315,8 @@ func TestBuiltinConfigurationMembership(t *testing.T) {
 		"list_workspaces_kandev", "list_workflows_kandev", "list_workflow_steps_kandev", "list_repositories_kandev", "list_agents_kandev", "list_executor_profiles_kandev",
 		"list_tasks_kandev", "move_task_kandev", "delete_task_kandev", "archive_task_kandev", "update_task_state_kandev", "get_task_conversation_kandev",
 		"transfer_task_kandev", "ask_user_question_kandev", "list_task_sessions_kandev", "list_executors_kandev",
+		"list_task_transitions_kandev", "bulk_task_operation_kandev", "get_task_health_kandev", "get_session_resume_approval_kandev",
+		"get_agent_profile_utilization_kandev", "request_approval_kandev",
 	}, s.BuiltinCatalog()[mcpprofile.PackageCore], "new configuration definitions must have reviewed package ownership")
 	require.Len(t, s.BuiltinCatalog()[mcpprofile.PackageConfiguration], 29)
 }

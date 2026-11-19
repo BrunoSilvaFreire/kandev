@@ -64,6 +64,7 @@ import (
 	"github.com/kandev/kandev/internal/linear"
 	lspinstaller "github.com/kandev/kandev/internal/lsp/installer"
 	mcphandlers "github.com/kandev/kandev/internal/mcp/handlers"
+	"github.com/kandev/kandev/internal/mcp/resourcebroker"
 	mcpscope "github.com/kandev/kandev/internal/mcp/scope"
 	mcpserver "github.com/kandev/kandev/internal/mcp/server"
 	notificationcontroller "github.com/kandev/kandev/internal/notifications/controller"
@@ -2878,9 +2879,23 @@ func registerExternalMCP(p routeParams) {
 	if p.services != nil && p.services.PluginToolCatalog != nil {
 		unsubscribe = p.services.PluginToolCatalog.Subscribe(srv)
 	}
+	// The broker owns the task-event → notifications/resources/updated bridge for
+	// both surfaces: the external endpoint (in-process) and every live in-session
+	// agentctl host (HTTP control call). It does its I/O off the event bus.
+	broker := resourcebroker.New(resourcebroker.Options{
+		Bus:                 p.eventBus,
+		External:            srv,
+		Sessions:            p.lifecycleMgr,
+		Logger:              p.log,
+		ClarificationTaskID: clarificationResourceTaskID,
+	})
+	if err := broker.Start(context.Background()); err != nil {
+		p.log.Error("failed to start MCP resource broker", zap.Error(err))
+	}
 	if p.addCleanup != nil {
 		p.addCleanup(func() error {
 			unsubscribe()
+			broker.Stop()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			return srv.Close(ctx)

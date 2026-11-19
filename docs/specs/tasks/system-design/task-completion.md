@@ -401,27 +401,24 @@ layout. Shared state and retry behavior remain identical across viewports.
 - `CompletesTaskOnEnter(step, next)`: `IsFinalStep` and `CompleteTaskOnEnter`.
   `IsTerminalStep` is renamed to this name; callers keep their successor lookup.
 
-They answer different questions. "May a human Done request target this step"
-and Office's "this task has nowhere further to advance" are final-step
-questions. "Does entering this step complete the task" is a completing-step
-question. Comments at each caller name which one it asks.
+They answer different questions: "may a human Done request target this step"
+and Office's "nowhere further to advance" are final-step questions, while
+"does entering this step complete the task" is a completing-step question.
 
 SQL callers do not restate the rule. The same package exports
 `FinalStepSQL(alias)` and `CompletingStepSQL(alias)` predicate fragments over a
 `workflow_steps` alias. Both use `NOT EXISTS (... successor.position >
-alias.position)`, so tied maxima are final in Go and SQL alike. The task
-repository's completion policy query and Office's step-position read
-(`IsTaskWorkflowStepTerminal`, renamed `IsTaskOnFinalStep`) use these
-fragments. The explicit Done path stops selecting "the highest position, then
-highest id" and instead checks `FinalStepSQL` on the task's current step. A
-table-driven test runs each Go predicate and each SQL fragment over the same
-fixtures on SQLite and PostgreSQL. Office's `IsTaskInTerminalStep` reads task
-state only; it is renamed `IsTaskInTerminalState`.
+alias.position)`, so tied maxima are final in Go and SQL alike. The completion
+policy query and Office's step-position read (`IsTaskWorkflowStepTerminal` to
+`IsTaskOnFinalStep`) use them; the explicit Done path checks `FinalStepSQL`
+instead of selecting the highest position and id. A table-driven test runs
+every predicate and SQL fragment on the same SQLite and PostgreSQL fixtures.
+`IsTaskInTerminalStep` (state only) is renamed `IsTaskInTerminalState`.
 
 ## Completion policy hook
 
 The task repository admits completions without knowing who contributes policy.
-A `completion` package under `internal/task/repository/` defines:
+`internal/task/repository/completion` defines:
 
 ```go
 type Admission struct {
@@ -436,26 +433,24 @@ type Policy interface {
 }
 ```
 
-`Querier` is the read subset that both `*sql.Tx` and the read pool satisfy, so
-bulk preflight can call the same policy outside the write transaction.
+`Querier` is the read subset `*sql.Tx` and the read pool share, so bulk
+preflight calls the same policy outside the write transaction.
 `Repository.SetCompletionPolicies(...Policy)` registers policies at startup.
 
 The admission travels as an explicit typed parameter, never in
 `context.Context`. Every admission-aware repository method takes one required
 `*completion.Admission`; non-human callers pass nil. Full-row, field, state,
 same-step, WIP cross-step, workflow-change, and exact cross-step writes expose
-it. The service builds it from the authenticated request in
-`MoveTaskWithOptions`, `UpdateTaskAsHuman`, `UpdateTaskStateAsHuman`, and the
-Office Done adapter, then passes it to the authorized repository write.
+it. The service builds it from the authenticated request and passes it to the
+authorized write.
 Post-commit work, step-entry dispatch, and event publication receive no
 admission
 (`AC-TASKS-COMPLETION-005.3`).
 
 Inside the transaction, after `lockTaskHierarchy`, the generic scope fence
 compares the locked row with `Expected`. WIP admission then decides whether
-the move completes or queues. Only an admitted completion reaches the generic
-step check and policies, which run against `(current, candidate)`. A queued
-move keeps its state and skips completion policy. `lockTaskHierarchy` only
+the move completes or queues; only an admitted completion reaches the step
+check and policies, which run against `(current, candidate)`. `lockTaskHierarchy` only
 locks, and the human WIP-limit re-read keys on a non-nil admission. A policy refusal is a typed
 `completion.RefusedError{Code, Subjects}`; the service maps code
 `approvals_pending` to the existing `ApprovalsPendingMoveError` and HTTP 409
@@ -469,13 +464,11 @@ Office-specific context type or string kinds.
 
 The service-level fallback (`guardOfficeHumanCompletion`,
 `OfficeApprovalGuard.PendingApproversForCompletion`,
-`atomicOfficeCompletionConfigured`, and the legacy branch of
-`persistHumanTaskState`) is removed. Name resolution for a refusal remains a
-service dependency, `SetApproverNameResolver`. Tests that relied on the
-fallback use a real SQLite repository with the Office policy registered.
-Policy queries through the task transaction use the workflow repository's SQL
-binding. One startup helper registers the policy; approver-name resolution
-uses a named reader interface.
+`atomicOfficeCompletionConfigured`, and `persistHumanTaskState`'s legacy
+branch) is removed. Name resolution for a refusal remains the
+`SetApproverNameResolver` service dependency. Fallback tests use a real SQLite
+repository with the Office policy registered; task-transaction policy queries
+use the workflow repository's SQL binding.
 
 ## Completion effects
 
@@ -489,9 +482,9 @@ durable `task_blocker_failed` alert defined by
 `processParentChildrenCompletedForTaskState` wakes the parent. Reconciliation
 must not duplicate that wake; its test covers run and receipt visibility.
 Routine-run sync moves from the `task.moved` name check to a
-`task.state_changed` subscriber. It maps `COMPLETED` to `done`, `CANCELLED`
-to `cancelled`, and `FAILED` to `failed`, and calls `SyncRunStatus`, which is
-already idempotent through `UpdateRunStatusIfTaskCreated`. `finalizeDone` and
+`task.state_changed` subscriber, mapping `COMPLETED` to `done`, `CANCELLED` to
+`cancelled`, and `FAILED` to `failed`; `SyncRunStatus` is already idempotent
+through `UpdateRunStatusIfTaskCreated`. `finalizeDone` and
 its blocker and parent calls are deleted; the dedup keys of the state-keyed
 owners satisfy `AC-TASKS-COMPLETION-001.10`. `handleTaskMoved` keeps only its
 activity-log write, and that write keeps its assignee condition.
