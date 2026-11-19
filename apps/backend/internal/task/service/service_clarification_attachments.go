@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/kandev/kandev/internal/auth/authn"
+	clarificationprotocol "github.com/kandev/kandev/internal/clarification/protocol"
 	"github.com/kandev/kandev/internal/task/models"
 )
 
@@ -16,8 +17,7 @@ import (
 // response and adopts its complete answer-file set in one transaction. The
 // caller resolves authenticated ownership here; no descriptor field can select
 // its own owner or scope.
-func (s *Service) CompleteActiveClarificationBundleWithAttachments(
-	ctx context.Context,
+func (s *Service) CompleteActiveClarificationBundleWithAttachments(ctx context.Context,
 	pendingID, status string,
 	responses map[string]interface{},
 	claims []models.ClarificationAttachmentClaim,
@@ -39,6 +39,48 @@ func (s *Service) CompleteActiveClarificationBundleWithAttachments(
 		s.releaseRemovedClarificationAttachments(ctx, scope, released)
 	}
 	return messages, claimed, nil
+}
+
+// CompleteActiveClarificationBundleWithActorAndAttachments is the delegated
+// claim that also adopts the answer-file set in the same transaction.
+func (s *Service) CompleteActiveClarificationBundleWithActorAndAttachments(
+	ctx context.Context,
+	pendingID, status string,
+	responses map[string]interface{},
+	claims []models.ClarificationAttachmentClaim,
+	actor clarificationprotocol.AnswerActor,
+) ([]*models.Message, bool, error) {
+	if actor.IsDelegate() && !s.delegatedApprovals {
+		return nil, false, errors.New("delegated approvals are disabled")
+	}
+	scope, err := s.clarificationAttachmentScope(ctx, pendingID, claims)
+	if err != nil {
+		return nil, false, err
+	}
+	if clarificationClaimsNeedOwner(claims) && s.attachmentSvc == nil {
+		return nil, false, errors.New("file-backed attachments are unavailable")
+	}
+	if combined, ok := s.messages.(interface {
+		CompleteActiveClarificationBundleWithActorAndAttachments(
+			context.Context, string, string, map[string]interface{}, []models.ClarificationAttachmentClaim,
+			models.ClarificationAttachmentScope, clarificationprotocol.AnswerActor,
+		) ([]*models.Message, bool, []string, error)
+	}); ok {
+		messages, claimed, released, claimErr := combined.CompleteActiveClarificationBundleWithActorAndAttachments(
+			ctx, pendingID, status, responses, claims, scope, actor,
+		)
+		if claimErr != nil {
+			return nil, false, claimErr
+		}
+		if claimed && len(released) > 0 {
+			s.releaseRemovedClarificationAttachments(ctx, scope, released)
+		}
+		return messages, claimed, nil
+	}
+	if actor.IsDelegate() {
+		return nil, false, errors.New("clarification store does not support delegated answers with attachments")
+	}
+	return s.CompleteActiveClarificationBundleWithAttachments(ctx, pendingID, status, responses, claims)
 }
 
 func (s *Service) clarificationAttachmentScope(

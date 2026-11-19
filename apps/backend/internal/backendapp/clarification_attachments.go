@@ -4,9 +4,22 @@ import (
 	"context"
 	"errors"
 
+	clarificationprotocol "github.com/kandev/kandev/internal/clarification/protocol"
 	"github.com/kandev/kandev/internal/task/models"
 	v1 "github.com/kandev/kandev/pkg/api/v1"
 )
+
+// CompleteActiveClarificationBundleWithActorAndAttachments keeps a delegated
+// answer on the attachment-aware claim path.
+func (a *messageCreatorAdapter) CompleteActiveClarificationBundleWithActorAndAttachments(
+	ctx context.Context,
+	pendingID, status string,
+	responses map[string]interface{},
+	claims []models.ClarificationAttachmentClaim,
+	actor clarificationprotocol.AnswerActor,
+) ([]*models.Message, bool, error) {
+	return a.svc.CompleteActiveClarificationBundleWithActorAndAttachments(ctx, pendingID, status, responses, claims, actor)
+}
 
 // CompleteActiveClarificationBundleWithAttachments keeps the production
 // message adapter on the attachment-aware claim path.

@@ -165,6 +165,11 @@ type Server struct {
 	// task-state resources. Only surfaces approved for the channel get the
 	// capability and the registrations.
 	resourcesRegistered bool
+	// delegatedApprovals enables the delegation tool groups. It is set from
+	// the MCP profile capability for in-session servers and from an explicit
+	// option for the external server. Off means the tools are not registered
+	// at all.
+	delegatedApprovals bool
 }
 
 // ServerOption configures the per-instance MCP transport.
@@ -183,6 +188,14 @@ func WithMCPToolNamespacingByServer(enabled bool) ServerOption {
 func WithSSEBaseURL(baseURL string) ServerOption {
 	return func(s *Server) {
 		s.sseBaseURL = strings.TrimSuffix(baseURL, "/")
+	}
+}
+
+// WithDelegatedApprovals enables the delegation tool groups on a server that
+// has no profile capability (the external human surface). Off by default.
+func WithDelegatedApprovals(enabled bool) ServerOption {
+	return func(s *Server) {
+		s.delegatedApprovals = enabled
 	}
 }
 
@@ -245,9 +258,9 @@ func (s *Server) sseBaseURLForPort(port int) string {
 // NewExternal creates an MCP server for the Kandev backend's external endpoint.
 // External coding agents (Claude Code, Cursor, etc.) connect here to manage Kandev
 // configuration and create tasks. Routes are mounted under /mcp on the backend.
-func NewExternal(backend BackendClient, log *logger.Logger, mcpLogFile string) *Server {
+func NewExternal(backend BackendClient, log *logger.Logger, mcpLogFile string, options ...ServerOption) *Server {
 	// External mode has no live session, so disable ask-question and use empty IDs.
-	s := newServerWithProfile(backend, "", "", log, mcpLogFile, mcpprofile.Legacy(ModeExternal, true, nil))
+	s := newServerWithProfile(backend, "", "", log, mcpLogFile, mcpprofile.Legacy(ModeExternal, true, nil), options...)
 
 	// SSE handlers are mounted at /mcp/sse and /mcp/message — the static base path
 	// makes the SSE endpoint event emit /mcp/message. Keeping the message endpoint
@@ -288,6 +301,7 @@ func newServerWithProfile(backend BackendClient, sessionID, taskID string, log *
 		mcpProviders:               mcpproviders.Normalize(profileContext.Providers),
 		profile:                    profileContext,
 		legacyModeCapabilities:     slices.Clone(profileContext.Capabilities),
+		delegatedApprovals:         profileContext.HasCapability(mcpprofile.CapabilityDelegatedApprovals),
 		logger:                     log.WithFields(zap.String("component", "mcp-server")),
 		attachmentAttempts:         make(map[string]streams.MCPAttachmentAttempt),
 		pendingAttachmentEvidence:  make(map[string][]streams.MCPAttachmentEvidence),
@@ -1533,6 +1547,22 @@ func (s *Server) registerTaskTransferTool() {
 	)
 }
 
+// registerDelegationTools registers the delegated-approval surfaces. The
+// external API keeps the human grant/revoke/answer tools; task, Office, and
+// automation agents get the delegate answer and scope query. Registration is
+// atomic with the feature flag: with delegation off no delegation tool exists.
+func (s *Server) registerDelegationTools() {
+	if !s.delegatedApprovals {
+		return
+	}
+	switch s.profile.Surface {
+	case mcpprofile.SurfaceExternal:
+		s.registerDelegationHumanTools()
+	case mcpprofile.SurfaceKanbanTask, mcpprofile.SurfaceOfficeTask, mcpprofile.SurfaceAutomation:
+		s.registerDelegationDelegateTools()
+	}
+}
+
 func (s *Server) registerAgentPermissionTools() {
 	s.mcpServer.AddTool(
 		mcp.NewTool("list_pending_agent_permissions_kandev",
@@ -1558,6 +1588,7 @@ func (s *Server) registerAgentPermissionTools() {
 // registerTools assembles the selected packages before publishing their views.
 func (s *Server) registerTools() {
 	s.registerContextTools()
+	s.registerDelegationTools()
 	s.registerPluginTools()
 	s.logger.Info("registered MCP tools",
 		zap.String("mode", s.mode),

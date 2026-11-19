@@ -94,7 +94,7 @@ func TestCriteriaChangeStaleClaimReturnsVisibleRefreshError(t *testing.T) {
 	}}}
 	approval := &ApprovalOutcome{Subject: ApprovalSubjectTaskCompletionCriteriaChange, Decision: ApprovalDecisionApprove}
 
-	_, claimed, err := resolver.claimAndDeliver(context.Background(), pendingID, "session-1", "task-1", questions, outcome, approval)
+	_, claimed, err := resolver.claimAndDeliver(context.Background(), pendingID, "session-1", "task-1", questions, outcome, approval, AnswerActor{Kind: AnswerActorHuman})
 	if !errors.Is(err, ErrCriteriaChangeApprovalStale) || claimed {
 		t.Fatalf("stale criteria approval = claimed %v, err %v; want visible stale error without a claim", claimed, err)
 	}
@@ -619,7 +619,7 @@ func TestResolverDetachedResumeUsesFreshBoundedContextAfterCallerCancellation(t 
 		ID: "q1", Prompt: "Continue?",
 		Options: []Option{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}},
 	}}
-	_, claimed, err := resolver.claimAndDeliver(ctx, pendingID, "session-1", "task-1", questions, resolverAnswer(), nil)
+	_, claimed, err := resolver.claimAndDeliver(ctx, pendingID, "session-1", "task-1", questions, resolverAnswer(), nil, AnswerActor{Kind: AnswerActorHuman})
 	if err != nil || !claimed {
 		t.Fatalf("cancelled-context response = claimed %v, err %v", claimed, err)
 	}
@@ -649,7 +649,7 @@ func TestResolverClaimUsesShortDedicatedTimeoutNotThePersistenceTimeout(t *testi
 		ID: "q1", Prompt: "Continue?",
 		Options: []Option{{ID: "yes", Label: "Yes"}, {ID: "no", Label: "No"}},
 	}}
-	_, claimed, err := resolver.claimAndDeliver(context.Background(), pendingID, "session-1", "task-1", questions, resolverAnswer(), nil)
+	_, claimed, err := resolver.claimAndDeliver(context.Background(), pendingID, "session-1", "task-1", questions, resolverAnswer(), nil, AnswerActor{Kind: AnswerActorHuman})
 	if err != nil || !claimed {
 		t.Fatalf("response = claimed %v, err %v", claimed, err)
 	}

@@ -1,7 +1,7 @@
 ---
 id: "04-audit-reversal"
 title: "Delegated decision audit read and reversal"
-status: pending
+status: done
 wave: 4
 depends_on:
   - "03-delegated-answer"
@@ -105,4 +105,6 @@ cd apps/backend && KANDEV_TEST_POSTGRES_DSN="$KANDEV_TEST_POSTGRES_DSN" \
 
 ## Results
 
-Not started.
+Implemented. `list_delegated_decisions_kandev` and `reverse_delegated_decision_kandev` are external-only; reversal is append-only, idempotent, owner-only, and requires a reason. Every plan-receipt authority lookup excludes a reversed decision through one shared SQL predicate. Delegated criterion evidence counts as unverified when its decision is reversed. A reversed criteria-set change surfaces `completion_gate.delegation_decision_reversed` as a gate blocker. Tests prove a reversed delegated receipt stops authorizing enrollment and that no decision row is rewritten or deleted.
+
+Review reconciliation (2026-11-16): the final snapshot `Blocked` rule keeps its pre-existing "criteria and blockers" shape and is widened only for the set-level reversed-decision blocker, so a reversed delegated criteria set with no criteria rows is still blocked and reported. Covered by `TestReversedDelegatedCriteriaSetBlocksAZeroCriteriaGate`.

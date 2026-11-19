@@ -42,6 +42,7 @@ const (
 	// CapabilityWorkspaceCollaborationReport exposes the report-only delivery
 	// mode on the task message tool while collaboration enforcement is enabled.
 	CapabilityWorkspaceCollaborationReport Capability = "workspace-collaboration-report"
+	CapabilityDelegatedApprovals           Capability = "delegated-approvals"
 )
 
 // Context is the complete, backend-resolved MCP profile for one agent

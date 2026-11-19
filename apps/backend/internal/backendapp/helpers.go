@@ -44,6 +44,7 @@ import (
 	"github.com/kandev/kandev/internal/coordinator"
 	"github.com/kandev/kandev/internal/db"
 	debughandlers "github.com/kandev/kandev/internal/debug"
+	delegationsvc "github.com/kandev/kandev/internal/delegation/service"
 	dockerremote "github.com/kandev/kandev/internal/dockerremote"
 	editorcontroller "github.com/kandev/kandev/internal/editors/controller"
 	editorhandlers "github.com/kandev/kandev/internal/editors/handlers"
@@ -2738,6 +2739,15 @@ func registerMCPAndDebugRoutes(
 	// ClarificationBundleLister (ListUnresolvedClarificationBundles,
 	// FindMessagesByPendingID).
 	mcpHandlers.SetClarificationResolver(clarificationResolver, p.taskRepo)
+	if p.features.DelegatedApprovals && p.agentSettingsController != nil {
+		delegationSvc := delegationsvc.New(
+			p.taskRepo, p.agentSettingsController, p.taskSvc, p.taskSvc,
+			func() bool { return p.features.DelegatedApprovals }, p.log,
+		)
+		delegationSvc.SetApprovalAnswerer(clarificationResolver)
+		delegationSvc.SetBundleReader(p.taskRepo)
+		mcpHandlers.SetDelegationService(delegationSvc)
+	}
 	// The same task repository backs the per-user inbox sidecar the HTTP
 	// handlers use, so manage_inbox_item_kandev shares the store.
 	mcpHandlers.SetInboxItemStore(p.taskRepo)
@@ -2872,7 +2882,7 @@ func registerExternalMCP(p routeParams) {
 	baseURL := fmt.Sprintf("http://localhost:%d", port)
 
 	backendClient := mcpserver.NewExternalDispatcherBackendClient(p.gateway.Dispatcher, p.log)
-	srv := mcpserver.NewExternal(backendClient, p.log, "")
+	srv := mcpserver.NewExternal(backendClient, p.log, "", mcpserver.WithDelegatedApprovals(p.features.DelegatedApprovals))
 	mcpGroup := p.router.Group("", externalMCPAuthMiddleware(p.authSvc))
 	srv.RegisterBackendRoutes(mcpGroup)
 	unsubscribe := func() {}

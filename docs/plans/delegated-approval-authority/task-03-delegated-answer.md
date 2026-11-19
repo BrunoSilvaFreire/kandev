@@ -1,7 +1,7 @@
 ---
 id: "03-delegated-answer"
 title: "Delegated answer path and repository self-approval guard"
-status: pending
+status: done
 wave: 3
 depends_on:
   - "02-producing-identity"
@@ -132,4 +132,6 @@ cd apps/backend && KANDEV_TEST_POSTGRES_DSN="$KANDEV_TEST_POSTGRES_DSN" \
 
 ## Results
 
-Not started.
+Implemented. `clarification.ResolveBundleWithActor` threads an explicit answer actor into the bundle claim; the repository re-derives the grant, session, task, profile, subject authorship, expiry, revocation, allowlist, and policy inside the same transaction, writes the decision row, and cites it on the receipt/attestation/criteria change. `answer_approval_as_delegate_kandev` and `list_my_delegations_kandev` register on kanban/office/automation only. The live outcome carries delegate attribution and the fallback text names the delegate, delegator, grant, and decision. Tests cover the allowed path plus self-session, producer-task, producing-profile, missing-authorship, revoked, expired, task-binding, and policy refusals; each refusal leaves the bundle pending and writes no decision row.
+
+Review reconciliation (2026-11-16): aligned to the design's preserved human guard. A delegate answer to a weakening `task_completion_criteria_change` is refused exactly like an agent with `task_completion_human_confirmation_required`; the claim rolls back and the bundle stays pending, and the delegated path never supplies the human-confirmation fields. A non-weakening delegated criteria change still applies through the bundle and cites its decision. Covered by `TestDelegatedCriteriaWeakeningIsRefusedLikeAnAgent` and `TestDelegatedCriteriaChangeThroughBundleAppliesNonWeakeningChange`.

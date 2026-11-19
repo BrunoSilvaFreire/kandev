@@ -74,6 +74,8 @@ var automationSurfaceActions = map[string]struct{}{
 	ws.ActionMCPSpawnSession:                {},
 	ws.ActionMCPListPendingQuestions:        {},
 	ws.ActionMCPAnswerQuestion:              {},
+	ws.ActionMCPListMyDelegations:           {},
+	ws.ActionMCPAnswerApprovalAsDelegate:    {},
 	ws.ActionMCPListPendingAgentPermissions: {},
 	ws.ActionMCPResolveAgentPermission:      {},
 	ws.ActionMCPListPluginTools:             {},

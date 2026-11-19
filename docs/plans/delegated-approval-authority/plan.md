@@ -1,6 +1,6 @@
 ---
 created: 2026-11-16
-status: draft
+status: implemented
 requirements:
   - REQ-AUTH-DELEGATED-APPROVAL-001
   - REQ-AUTH-DELEGATED-APPROVAL-002

@@ -629,6 +629,13 @@ type FeaturesConfig struct {
 	// OpenCodePlugin supplies the Kandev integration plugin to supported
 	// OpenCode v2 launches. Off in every shipped profile and restart-required.
 	OpenCodePlugin bool `mapstructure:"opencode_plugin" json:"opencodePlugin"`
+	// DelegatedApprovals gates delegated approval authority: time-boxed,
+	// subject-allowlisted grants that let one agent profile answer plan and
+	// completion-criteria approvals on the owner's behalf, with an immutable
+	// audit ledger and no self-approval. Off in every shipped profile until
+	// shadow-mode review proves it; disabling it removes every delegation tool
+	// and refuses delegated authority on internal paths.
+	DelegatedApprovals bool `mapstructure:"delegated_approvals" json:"delegatedApprovals"`
 }
 
 // LoggingConfig holds logging configuration.

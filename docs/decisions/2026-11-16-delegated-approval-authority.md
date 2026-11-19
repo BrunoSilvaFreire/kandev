@@ -1,6 +1,6 @@
 # ADR-2026-11-16-delegated-approval-authority: Delegated approval authority
 
-**Status:** proposed
+**Status:** accepted
 **Date:** 2026-11-16
 **Area:** backend
 

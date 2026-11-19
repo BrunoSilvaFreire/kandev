@@ -1,7 +1,7 @@
 ---
 id: "05-shadow-and-matrix"
 title: "Shadow mode and end-to-end delegation matrix"
-status: pending
+status: done
 wave: 5
 depends_on:
   - "04-audit-reversal"
@@ -99,4 +99,4 @@ cd apps/backend && KANDEV_TEST_POSTGRES_DSN="$KANDEV_TEST_POSTGRES_DSN" \
 
 ## Results
 
-Not started.
+Implemented. Shadow grants record `outcome=shadow` through the same guard without claiming the bundle, writing a receipt, or mutating criteria; the owner can still answer the bundle. Applied-decision quotas are evaluated per grant and per rolling day and ignore shadow rows. The end-to-end repository matrix covers grant selection, delegated approve, self-approval/profile/task refusals, revocation/expiry, shadow non-mutation, reversal withdrawal, and the flag-off task-service refusal. SQLite and race tests pass. PostgreSQL-gated behavior tests (`delegation_postgres_test.go`) cover schema replay, the grant lifecycle, the applied-decision claim path, the refusal matrix, shadow, idempotent reversal, and a multi-connection quota-serialization race test; they require `KANDEV_TEST_POSTGRES_DSN` and were not executed here (no DSN).

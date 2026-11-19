@@ -19,6 +19,7 @@ import (
 	"github.com/kandev/kandev/internal/agent/runtime/lifecycle"
 	"github.com/kandev/kandev/internal/agentctl/types/streams"
 	"github.com/kandev/kandev/internal/clarification"
+	clarificationprotocol "github.com/kandev/kandev/internal/clarification/protocol"
 	"github.com/kandev/kandev/internal/common/logger"
 	githubsvc "github.com/kandev/kandev/internal/github"
 	"github.com/kandev/kandev/internal/orchestrator"
@@ -2196,6 +2197,18 @@ func (a *messageCreatorAdapter) CompleteActiveClarificationBundle(
 	responses map[string]interface{},
 ) ([]*models.Message, bool, error) {
 	return a.svc.CompleteActiveClarificationBundle(ctx, pendingID, status, responses)
+}
+
+// CompleteActiveClarificationBundleWithActor forwards the explicit answer
+// principal so the task repository can write a delegated decision in the same
+// transaction as the bundle claim.
+func (a *messageCreatorAdapter) CompleteActiveClarificationBundleWithActor(
+	ctx context.Context,
+	pendingID, status string,
+	responses map[string]interface{},
+	actor clarificationprotocol.AnswerActor,
+) ([]*models.Message, bool, error) {
+	return a.svc.CompleteActiveClarificationBundleWithActor(ctx, pendingID, status, responses, actor)
 }
 
 func (a *messageCreatorAdapter) FinalizeClarificationResponseDelivery(

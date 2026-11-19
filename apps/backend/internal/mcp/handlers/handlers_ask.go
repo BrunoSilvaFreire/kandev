@@ -12,12 +12,12 @@ import (
 )
 
 type askUserQuestionRequest struct {
-	SessionID         string                   `json:"session_id"`
-	TaskID            string                   `json:"task_id"`
-	Questions         []clarification.Question `json:"questions"`
-	Context           string                   `json:"context"`
+	SessionID         string                      `json:"session_id"`
+	TaskID            string                      `json:"task_id"`
+	Questions         []clarification.Question    `json:"questions"`
+	Context           string                      `json:"context"`
 	Approval          *clarification.ApprovalMeta `json:"approval"`
-	AllowFreeTextOnly bool                     `json:"allow_free_text_only,omitempty"`
+	AllowFreeTextOnly bool                        `json:"allow_free_text_only,omitempty"`
 	// RetryKey is the connection-scoped transport identity the MCP server
 	// attaches so an exact retry maps to the same durable bundle.
 	RetryKey string `json:"retry_key"`
@@ -181,6 +181,9 @@ func (h *Handlers) handleAskUserQuestion(ctx context.Context, msg *ws.Message) (
 	taskID := h.clarificationTaskID(ctx, req.TaskID, req.SessionID)
 	if req.Approval != nil && h.approvalVersionFiller != nil {
 		h.approvalVersionFiller.FillApprovalVersion(ctx, taskID, req.Approval)
+	}
+	if req.Approval != nil && req.Approval.Subject == protocol.ApprovalSubjectTaskCompletionCriteriaChange {
+		stampApprovalProposer(ctx, h.sessionRepo, req.SessionID, req.Approval)
 	}
 	retry := h.registerClarificationRetry(req, taskID)
 	durable, response, err := h.reconcileClarificationRetry(ctx, msg, req, taskID, retry)

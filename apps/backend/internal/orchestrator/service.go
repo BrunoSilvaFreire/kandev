@@ -2247,6 +2247,15 @@ func (s *Service) SetWorkspaceCollaborationEnabled(enabled bool) {
 	}
 }
 
+// SetDelegatedApprovalsEnabled applies the release gate to task MCP profiles
+// before sessions launch. Disabling it keeps every delegation tool
+// unregistered and every delegated internal path refused.
+func (s *Service) SetDelegatedApprovalsEnabled(enabled bool) {
+	if s.executor != nil {
+		s.executor.SetDelegatedApprovalsEnabled(enabled)
+	}
+}
+
 // SetCoordinatorLookup forwards the coordinator lookup to the executor's
 // fail-closed coordinator-session-start check. Guarded by the caller on the
 // coordinator feature flag (docs/specs/coordinator/system-design/copilot.md#fail-closed).

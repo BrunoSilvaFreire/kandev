@@ -1,5 +1,5 @@
 ---
-status: draft
+status: current
 system: auth
 requirements:
   - REQ-AUTH-DELEGATED-APPROVAL-001

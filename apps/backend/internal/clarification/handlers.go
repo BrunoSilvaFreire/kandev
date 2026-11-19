@@ -127,6 +127,18 @@ type AttachmentAwareMessageCreator interface {
 	) ([]*taskmodels.Message, bool, error)
 }
 
+// ActorAndAttachmentAwareMessageCreator is the delegated claim path that also
+// adopts the answer-file set in the same transaction.
+type ActorAndAttachmentAwareMessageCreator interface {
+	CompleteActiveClarificationBundleWithActorAndAttachments(
+		ctx context.Context,
+		pendingID, status string,
+		responses map[string]interface{},
+		claims []taskmodels.ClarificationAttachmentClaim,
+		actor AnswerActor,
+	) ([]*taskmodels.Message, bool, error)
+}
+
 // AnswerAttachmentMaterializer streams already-claimed answer files into one
 // live execution and returns the executor paths keyed by attachment ID.
 type AnswerAttachmentMaterializer interface {

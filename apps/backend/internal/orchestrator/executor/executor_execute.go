@@ -265,6 +265,10 @@ func (e *Executor) withTaskCapabilities(profile mcpprofile.Context) mcpprofile.C
 		(profile.Surface == mcpprofile.SurfaceKanbanTask || profile.Surface == mcpprofile.SurfaceAutomation) {
 		profile = profile.WithCapability(mcpprofile.CapabilityWorkspaceCollaborationReport)
 	}
+	if e.delegatedApprovalsEnabled &&
+		(profile.Surface == mcpprofile.SurfaceKanbanTask || profile.Surface == mcpprofile.SurfaceOfficeTask || profile.Surface == mcpprofile.SurfaceAutomation) {
+		profile = profile.WithCapability(mcpprofile.CapabilityDelegatedApprovals)
+	}
 	return profile
 }
 

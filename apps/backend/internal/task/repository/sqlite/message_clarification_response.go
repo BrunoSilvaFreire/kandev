@@ -14,6 +14,7 @@ import (
 	"github.com/kandev/kandev/internal/auth/authn"
 	clarificationprotocol "github.com/kandev/kandev/internal/clarification/protocol"
 	"github.com/kandev/kandev/internal/db/dialect"
+	"github.com/kandev/kandev/internal/delegation"
 	"github.com/kandev/kandev/internal/task/models"
 	"github.com/kandev/kandev/internal/task/repository/repoerrors"
 )
@@ -331,7 +332,8 @@ func (r *Repository) CompleteActiveClarificationBundle(
 	pendingID, status string,
 	responses map[string]interface{},
 ) ([]*models.Message, bool, error) {
-	messages, claimed, _, err := r.completeActiveClarificationBundle(ctx, pendingID, status, responses, nil)
+	messages, claimed, _, err := r.completeActiveClarificationBundle(ctx, pendingID, status, responses, nil,
+		clarificationprotocol.AnswerActor{Kind: clarificationprotocol.AnswerActorHuman})
 	return messages, claimed, err
 }
 
@@ -346,7 +348,36 @@ func (r *Repository) CompleteActiveClarificationBundleWithAttachments(
 	scope models.ClarificationAttachmentScope,
 ) ([]*models.Message, bool, []string, error) {
 	plan := &clarificationAttachmentPlan{scope: scope, claims: claims}
-	return r.completeActiveClarificationBundle(ctx, pendingID, status, responses, plan)
+	return r.completeActiveClarificationBundle(ctx, pendingID, status, responses, plan,
+		clarificationprotocol.AnswerActor{Kind: clarificationprotocol.AnswerActorHuman})
+}
+
+// CompleteActiveClarificationBundleWithActor is the actor-aware claim. A
+// delegate answer writes its audit decision in the same transaction as the
+// claim and the subject effect; a human answer records its actor kind on the
+// receipt or attestation it produces.
+func (r *Repository) CompleteActiveClarificationBundleWithActor(
+	ctx context.Context,
+	pendingID, status string,
+	responses map[string]interface{},
+	actor clarificationprotocol.AnswerActor,
+) ([]*models.Message, bool, error) {
+	messages, claimed, _, err := r.completeActiveClarificationBundle(ctx, pendingID, status, responses, nil, actor)
+	return messages, claimed, err
+}
+
+// CompleteActiveClarificationBundleWithActorAndAttachments combines the actor-
+// aware claim with the complete answer-file set in one transaction.
+func (r *Repository) CompleteActiveClarificationBundleWithActorAndAttachments(
+	ctx context.Context,
+	pendingID, status string,
+	responses map[string]interface{},
+	claims []models.ClarificationAttachmentClaim,
+	scope models.ClarificationAttachmentScope,
+	actor clarificationprotocol.AnswerActor,
+) ([]*models.Message, bool, []string, error) {
+	plan := &clarificationAttachmentPlan{scope: scope, claims: claims}
+	return r.completeActiveClarificationBundle(ctx, pendingID, status, responses, plan, actor)
 }
 
 func (r *Repository) completeActiveClarificationBundle(
@@ -354,6 +385,7 @@ func (r *Repository) completeActiveClarificationBundle(
 	pendingID, status string,
 	responses map[string]interface{},
 	plan *clarificationAttachmentPlan,
+	actor clarificationprotocol.AnswerActor,
 ) ([]*models.Message, bool, []string, error) {
 	if status != clarificationStatusAnswered && status != clarificationStatusRejected {
 		return nil, false, nil, fmt.Errorf("invalid clarification terminal status %q", status)
@@ -390,16 +422,23 @@ func (r *Repository) completeActiveClarificationBundle(
 	if int64(len(messages)) != claimedRows {
 		return nil, false, nil, fmt.Errorf("claimed %d clarification rows but loaded %d", claimedRows, len(messages))
 	}
+	var delegated *delegation.Decision
+	if actor.IsDelegate() {
+		delegated, err = r.persistDelegatedDecisionTx(ctx, tx, r.db.Rebind, messages, actor)
+		if err != nil {
+			return nil, false, nil, err
+		}
+	}
 	released, err := r.completeClarificationClaim(
 		ctx, tx, drv, messages, status, responses, plan, queueTablePresent,
 	)
 	if err != nil {
 		return nil, false, nil, err
 	}
-	if err := r.persistPlanApprovalReceiptsInTx(ctx, tx, drv, messages, status, responses); err != nil {
+	if err := r.persistPlanApprovalReceiptsInTx(ctx, tx, drv, messages, status, responses, actor, delegated); err != nil {
 		return nil, false, nil, err
 	}
-	if err := r.persistCriterionApprovalInTx(ctx, tx, messages, status, responses); err != nil {
+	if err := r.persistCriterionApprovalInTx(ctx, tx, messages, status, responses, actor, delegated); err != nil {
 		return nil, false, nil, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -853,20 +892,23 @@ func (r *Repository) completeClaimedClarificationMessagesWithManifests(
 }
 
 // persistCriterionApprovalInTx auto-applies an approved
-// task_completion_criterion request by marking the named criterion met as a
-// human attestation, inside the same transaction that claims the bundle.
-// revise/reject leave no criteria change; the answering human is the verifier.
+// task_completion_criterion request by marking the named criterion met as an
+// attestation, inside the same transaction that claims the bundle.
+// revise/reject leave no criteria change. The answering principal (human or
+// verified delegate) is the verifier.
 func (r *Repository) persistCriterionApprovalInTx(
 	ctx context.Context,
 	tx *sqlx.Tx,
 	messages []*models.Message,
 	status string,
 	responses map[string]interface{},
+	actor clarificationprotocol.AnswerActor,
+	delegated *delegation.Decision,
 ) error {
 	if status != clarificationStatusAnswered || len(messages) == 0 {
 		return nil
 	}
-	actorID := r.clarificationHumanActor(ctx)
+	actorKind, actorID, decisionID := r.approvalActorAttribution(ctx, actor, delegated)
 	for _, message := range messages {
 		if message == nil || message.Type != "clarification_request" || message.Metadata == nil {
 			continue
@@ -887,7 +929,7 @@ func (r *Repository) persistCriterionApprovalInTx(
 		}
 		decision, _ := extractApprovalResponse(resp)
 		if subject == clarificationprotocol.ApprovalSubjectTaskCompletionCriteriaChange {
-			if err := r.persistCriteriaChangeApprovalTx(ctx, tx, message.TaskID, rawApproval, resp, decision); err != nil {
+			if err := r.persistCriteriaChangeApprovalTx(ctx, tx, message.TaskID, rawApproval, resp, decision, actorKind, actorID, decisionID); err != nil {
 				return fmt.Errorf("apply completion criteria change approval: %w", err)
 			}
 			continue
@@ -895,17 +937,49 @@ func (r *Repository) persistCriterionApprovalInTx(
 		if decision != "approve" {
 			continue
 		}
-		if err := r.applyHumanAttestationTx(ctx, tx.Tx, message.TaskID, criterionID, actorID, ""); err != nil {
+		if err := r.applyAttestationTx(ctx, tx.Tx, message.TaskID, criterionID, actorKind, actorID, "", decisionID); err != nil {
 			return fmt.Errorf("auto-apply criterion approval: %w", err)
 		}
 	}
 	return nil
 }
 
-func (r *Repository) persistCriteriaChangeApprovalTx(ctx context.Context, tx *sqlx.Tx, taskID string, rawApproval, rawResponse interface{}, decision string) error {
-	identity, ok := authn.IdentityFromContext(ctx)
-	if !ok || identity.Synthetic || strings.TrimSpace(identity.UserID) == "" {
-		return fmt.Errorf("authenticated human identity is required")
+// approvalActorAttribution resolves the actor kind, actor ID, and decision ID
+// a receipt, attestation, or history row must cite. Delegate attribution comes
+// only from a decision the transaction just wrote; a human attribution falls
+// back to the authenticated identity for legacy callers.
+func (r *Repository) approvalActorAttribution(
+	ctx context.Context, actor clarificationprotocol.AnswerActor, delegated *delegation.Decision,
+) (kind, actorID, decisionID string) {
+	if delegated != nil {
+		return completionGateActorDelegate, delegated.DelegateProfileID, delegated.ID
+	}
+	kind = actor.Kind
+	if kind == "" || kind == clarificationprotocol.AnswerActorDelegate {
+		kind = completionGateActorHuman
+	}
+	actorID = strings.TrimSpace(actor.UserID)
+	if actorID == "" {
+		actorID = r.clarificationHumanActor(ctx)
+	}
+	return kind, actorID, ""
+}
+
+// its history in a single transaction; each check has its own failure mode.
+//
+//nolint:cyclop,funlen // One approval runs several exact-revision checks and appends
+func (r *Repository) persistCriteriaChangeApprovalTx(
+	ctx context.Context, tx *sqlx.Tx, taskID string, rawApproval, rawResponse interface{},
+	decision, actorKind, actorID, decisionID string,
+) error {
+	if actorKind == completionGateActorHuman {
+		identity, ok := authn.IdentityFromContext(ctx)
+		if !ok || identity.Synthetic || strings.TrimSpace(identity.UserID) == "" {
+			return fmt.Errorf("authenticated human identity is required")
+		}
+		actorID = identity.UserID
+	} else if actorKind != completionGateActorDelegate || strings.TrimSpace(decisionID) == "" {
+		return fmt.Errorf("authenticated human identity or delegated authority is required")
 	}
 	data, err := json.Marshal(rawApproval)
 	if err != nil {
@@ -923,7 +997,7 @@ func (r *Repository) persistCriteriaChangeApprovalTx(ctx context.Context, tx *sq
 	if decision != clarificationprotocol.ApprovalDecisionApprove {
 		feedback := approvalFeedback(rawResponse)
 		if feedback == "" {
-			return fmt.Errorf("human reason is required")
+			return fmt.Errorf("a reason is required")
 		}
 		if decision == clarificationprotocol.ApprovalDecisionReject {
 			details, _ := json.Marshal(map[string]interface{}{
@@ -934,8 +1008,9 @@ func (r *Repository) persistCriteriaChangeApprovalTx(ctx context.Context, tx *sq
 			})
 			if err := insertCompletionHistoryTx(ctx, tx.Tx, r.db.Rebind, models.TaskCompletionGateHistory{
 				ID: uuid.NewString(), TaskID: taskID, WorkspaceID: current.WorkspaceID, Revision: current.Revision,
-				Action: "criteria_change_rejected", ActorKind: "human", ActorID: identity.UserID,
-				Reason: feedback, Details: string(details), CreatedAt: r.nowUTC(),
+				Action: "criteria_change_rejected", ActorKind: actorKind, ActorID: actorID,
+				DelegationDecisionID: decisionID,
+				Reason:               feedback, Details: string(details), CreatedAt: r.nowUTC(),
 			}); err != nil {
 				return err
 			}
@@ -975,7 +1050,7 @@ func (r *Repository) persistCriteriaChangeApprovalTx(ctx context.Context, tx *sq
 	}
 	feedback := approvalFeedback(rawResponse)
 	if strings.TrimSpace(feedback) == "" {
-		return fmt.Errorf("human reason is required")
+		return fmt.Errorf("a reason is required")
 	}
 	details, _ := json.Marshal(map[string]interface{}{
 		"old_criteria": proposedOld, "new_criteria": proposed,
@@ -986,8 +1061,15 @@ func (r *Repository) persistCriteriaChangeApprovalTx(ctx context.Context, tx *sq
 	gateChange := models.TaskCompletionCriteriaChange{
 		TaskID: taskID, WorkspaceID: current.WorkspaceID, ExpectedRevision: change.ExpectedRevision,
 		ReplacementIntent: true, PlanRevisionID: change.PlanRevisionID, PlanWriteVersion: change.PlanWriteVersion,
-		Criteria: proposed, ActorKind: "human", ActorID: identity.UserID,
-		HumanConfirmationRevision: change.ExpectedRevision, HumanConfirmationReason: feedback, HistoryDetails: string(details),
+		Criteria: proposed, ActorKind: actorKind, ActorID: actorID,
+		DelegationDecisionID: decisionID, HistoryDetails: string(details),
+	}
+	// Only a human answer carries human confirmation. A delegated answer must
+	// be rejected exactly like an agent when the change weakens or removes
+	// unmet criteria, so it never supplies the fields the human guard checks.
+	if actorKind == completionGateActorHuman {
+		gateChange.HumanConfirmationRevision = change.ExpectedRevision
+		gateChange.HumanConfirmationReason = feedback
 	}
 	if _, _, err := r.setTaskCompletionCriteriaTx(ctx, tx.Tx, gateChange, false); err != nil {
 		return err
@@ -1057,10 +1139,13 @@ func (r *Repository) persistPlanApprovalReceiptsInTx(
 	messages []*models.Message,
 	status string,
 	responses map[string]interface{},
+	actor clarificationprotocol.AnswerActor,
+	delegated *delegation.Decision,
 ) error {
 	if status != clarificationStatusAnswered || len(messages) == 0 {
 		return nil
 	}
+	actorKind, actorUserID, decisionID := r.approvalActorAttribution(ctx, actor, delegated)
 	now := r.nowUTC()
 	for _, message := range messages {
 		if message == nil || message.Type != "clarification_request" || message.Metadata == nil {
@@ -1129,10 +1214,12 @@ func (r *Repository) persistPlanApprovalReceiptsInTx(
 		}
 		_, err = tx.ExecContext(ctx, r.db.Rebind(`
 			INSERT INTO task_plan_approval_receipts
-				(id, task_id, plan_revision_id, write_version, decision, subject_edited, created_at)
-			VALUES (?, ?, ?, ?, ?, 0, ?)
+				(id, task_id, plan_revision_id, write_version, decision, subject_edited,
+				 actor_kind, actor_user_id, delegation_decision_id, created_at)
+			VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
 			ON CONFLICT(id) DO NOTHING
-		`), receiptID, message.TaskID, planRevisionID, versionAtRequest, decision, now)
+		`), receiptID, message.TaskID, planRevisionID, versionAtRequest, decision,
+			actorKind, actorUserID, decisionID, now)
 		if err != nil {
 			return fmt.Errorf("persist plan approval receipt: %w", err)
 		}

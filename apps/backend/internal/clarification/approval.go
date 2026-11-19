@@ -61,6 +61,12 @@ func IsApprovalBundle(msgs []*taskmodels.Message) bool {
 	return approvalMetaFromMessages(msgs) != nil
 }
 
+// ApprovalMetaOf returns the request-side approval metadata for a bundle, or
+// nil for a normal clarification bundle.
+func ApprovalMetaOf(msgs []*taskmodels.Message) *ApprovalMeta {
+	return approvalMetaFromMessages(msgs)
+}
+
 // approvalMetaFromMessages extracts the approval metadata persisted on the
 // bundle's messages. It returns nil for a normal clarification bundle.
 func approvalMetaFromMessages(msgs []*taskmodels.Message) *ApprovalMeta {
@@ -346,6 +352,10 @@ func FormatApprovalOutcome(a *ApprovalOutcome) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Approval decision: %s\n", a.Decision)
+	if a.ActorKind == AnswerActorDelegate {
+		fmt.Fprintf(&b, "Decided by: delegate profile %s on behalf of user %s (delegation %s, decision %s)\n",
+			a.DecidedByProfileID, a.DelegatorUserID, a.DelegationID, a.DecisionID)
+	}
 	if a.Feedback != "" {
 		fmt.Fprintf(&b, "Feedback: %s\n", a.Feedback)
 	}

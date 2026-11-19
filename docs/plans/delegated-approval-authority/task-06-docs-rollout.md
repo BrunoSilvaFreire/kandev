@@ -1,7 +1,7 @@
 ---
 id: "06-docs-rollout"
 title: "MCP catalog, operator documentation, and rollout notes"
-status: pending
+status: done
 wave: 6
 depends_on:
   - "05-shadow-and-matrix"
@@ -91,4 +91,4 @@ cd apps/backend && go test ./internal/mcp/server -run TestMCPToolCatalog -count=
 
 ## Results
 
-Not started.
+Implemented. Regenerated `docs/public/mcp-tool-catalog.json` and added labeled delegation surfaces so the eight tools appear on exactly the intended surfaces. `automation-and-mcp.md` documents grants, shadow-first rollout, delegate answering, audit/reversal, refusal codes, and the authentication caveat; `security.md` states the trust boundary and residual risks; `feature-status.md` lists the experimental flag; `fork-evaluation.md` records the divergence; `coverage.json` assigns the tools and evidence. Catalog, sysprompt, spec, and lint checks pass. The public-docs validator still reports a pre-existing, unrelated gap (`list_task_transitions_kandev` is not assigned in `coverage.json`).

@@ -1169,6 +1169,7 @@ type Executor struct {
 	logger                        *logger.Logger
 	canvasesEnabled               bool
 	workspaceCollaborationEnabled bool
+	delegatedApprovalsEnabled     bool
 
 	// coordinators resolves a coordinator conversation task to its
 	// coordinator and reports profile readiness, for the fail-closed
@@ -1512,6 +1513,12 @@ func (e *Executor) SetCanvasesEnabled(enabled bool) {
 // the report-only delivery mode. Applied before any new session launch.
 func (e *Executor) SetWorkspaceCollaborationEnabled(enabled bool) {
 	e.workspaceCollaborationEnabled = enabled
+}
+
+// SetDelegatedApprovalsEnabled controls whether task MCP profiles receive the
+// gated delegated-approval capability. Applied before any session launch.
+func (e *Executor) SetDelegatedApprovalsEnabled(enabled bool) {
+	e.delegatedApprovalsEnabled = enabled
 }
 
 // SetOnTaskStateChange sets a callback for task state changes.

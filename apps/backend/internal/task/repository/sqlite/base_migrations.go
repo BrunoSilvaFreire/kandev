@@ -842,6 +842,10 @@ func (r *Repository) runMigrations(ctx context.Context) error {
 		return fmt.Errorf("create task session environment index: %w", err)
 	}
 
+	// Delegated approval authority is additive: three ledger tables plus the
+	// provenance columns its decisions cite. See ensureDelegationSchema.
+	r.ensureDelegationSchema()
+
 	// Checked last so a failure on any required migration above --
 	// including this file's own marker_positions column -- fails startup
 	// instead of leaving a schema that allocateStepEntryIfPending can't write to.

@@ -189,6 +189,7 @@ func (r *Repository) humanBaselineSessionTx(ctx context.Context, tx *sql.Tx, tas
 	err := tx.QueryRowContext(ctx, r.db.Rebind(`
 		SELECT id FROM task_plan_approval_receipts
 		WHERE task_id = ? AND decision = 'approve' AND subject_edited = 0 AND kind = 'human'
+		  AND `+planReceiptAuthorityPredicate+`
 		ORDER BY created_at DESC, id DESC LIMIT 1
 	`), taskID).Scan(&receiptID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -264,6 +265,7 @@ func (r *Repository) latestApprovedBaselineTx(ctx context.Context, tx *sql.Tx, t
 	err = tx.QueryRowContext(ctx, r.db.Rebind(`
 		SELECT plan_revision_id, write_version FROM task_plan_approval_receipts
 		WHERE task_id = ? AND decision = 'approve' AND subject_edited = 0
+		  AND `+planReceiptAuthorityPredicate+`
 		ORDER BY created_at DESC, id DESC LIMIT 1
 	`), taskID).Scan(&revisionID, &writeVersion)
 	if errors.Is(err, sql.ErrNoRows) {
