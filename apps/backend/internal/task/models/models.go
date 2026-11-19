@@ -3361,6 +3361,11 @@ type TaskPlanRevision struct {
 	ContentBytes       int     `json:"-"`
 	AuthorKind         string  `json:"author_kind"` // "agent" | "user"
 	AuthorName         string  `json:"author_name"` // display snapshot (agent profile name or user identifier)
+	// AuthorSessionID and AuthorProfileID record the exact producing identity
+	// for a delegated approval's self-approval rule. They are empty for browser
+	// (user) writes and for revisions written before this provenance existed.
+	AuthorSessionID    string  `json:"author_session_id,omitempty"`
+	AuthorProfileID    string  `json:"author_profile_id,omitempty"`
 	RevertOfRevisionID *string `json:"revert_of_revision_id,omitempty"`
 	// WorkflowStepID/Name/Color snapshot the task's workflow step at write
 	// time, same display-snapshot pattern as AuthorName. Empty for revisions

@@ -45,12 +45,16 @@ func catalogProfiles() []struct {
 		{"kanban-task+parent-question", kanban(mcpprofile.CapabilityParentQuestion)},
 		{"kanban-task+task-title", kanban(mcpprofile.CapabilityTaskTitle)},
 		{"kanban-task+canvas-authoring", kanban(mcpprofile.CapabilityCanvas)},
+		{"kanban-task+delegated-approvals", kanban(mcpprofile.CapabilityDelegatedApprovals)},
 		{"kanban-task+github", mcpprofile.New(mcpprofile.SurfaceKanbanTask, userQuestion, []string{"github"})},
 		{"kanban-task+gitlab", mcpprofile.New(mcpprofile.SurfaceKanbanTask, userQuestion, []string{"gitlab"})},
 		{"office-task", mcpprofile.New(mcpprofile.SurfaceOfficeTask, userQuestion, nil)},
+		{"office-task+delegated-approvals", mcpprofile.New(mcpprofile.SurfaceOfficeTask, append(userQuestion, mcpprofile.CapabilityDelegatedApprovals), nil)},
 		{"configuration", mcpprofile.New(mcpprofile.SurfaceConfiguration, userQuestion, nil)},
 		{"external", mcpprofile.New(mcpprofile.SurfaceExternal, nil, nil)},
+		{"external+delegated-approvals", mcpprofile.New(mcpprofile.SurfaceExternal, []mcpprofile.Capability{mcpprofile.CapabilityDelegatedApprovals}, nil)},
 		{"automation", mcpprofile.NewAutomation()},
+		{"automation+delegated-approvals", mcpprofile.NewAutomation().WithCapability(mcpprofile.CapabilityDelegatedApprovals)},
 	}
 }
 

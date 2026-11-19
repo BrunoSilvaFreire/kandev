@@ -1,7 +1,7 @@
 ---
 id: "02-producing-identity"
 title: "Producing identity and decision provenance"
-status: pending
+status: done
 wave: 2
 depends_on:
   - "01-grant-ledger"
@@ -109,4 +109,6 @@ cd apps/backend && KANDEV_TEST_POSTGRES_DSN="$KANDEV_TEST_POSTGRES_DSN" \
 
 ## Results
 
-Not started.
+Implemented. `task_plan_revisions` gained `author_session_id`/`author_profile_id`; agent plan writes resolve them from the MCP principal's own session inside `PlanService`, and browser/legacy writes stay empty. `ApprovalMeta` gained `proposed_by_session_id`/`proposed_by_profile_id`, stamped from the bundle session at request time. Plan receipts, criterion evidence, completion sets, and gate history carry `delegation_decision_id`, and receipts/attestations carry an actor kind. `answer_question_kandev` now refuses an approval bundle from an agent principal before the claim, so it can no longer write an unattributed plan receipt; human answers record `actor_kind=human`. The approval outcome carries delegate attribution. Tests cover plan author stamping, coalescing preservation, receipt attribution, and the generic-path refusal.
+
+Review reconciliation (2026-11-16): the producing identity is now part of the plan-revision coalesce key, not only a column stamp. A second agent session writing inside the coalesce window appends its own revision, so the recorded author always matches the writer and a delegate that edited the subject plan cannot approve content folded into another agent's revision (`delegation_self_approval_refused`). The agent-principal refusal on `answer_question_kandev` now fails closed when the bundle read errors instead of falling through to the default human actor. Covered by `TestPlanServiceDoesNotCoalesceAcrossAgentSessions`, `TestPlanServiceStillCoalescesOneAgentSessionInsideTheWindow`, `TestDelegateCannotApprovePlanRevisionItWroteWithinTheCoalesceWindow`, and `TestAgentPrincipalRefusedWhenBundleLookupFails`.

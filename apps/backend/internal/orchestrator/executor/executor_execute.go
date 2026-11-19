@@ -156,7 +156,11 @@ func (e *Executor) ResolveTaskSessionMCPProfile(
 
 func (e *Executor) withCanvasCapability(profile mcpprofile.Context) mcpprofile.Context {
 	if e != nil && e.canvasesEnabled && profile.Surface == mcpprofile.SurfaceKanbanTask {
-		return profile.WithCapability(mcpprofile.CapabilityCanvas)
+		profile = profile.WithCapability(mcpprofile.CapabilityCanvas)
+	}
+	if e != nil && e.delegatedApprovalsEnabled &&
+		(profile.Surface == mcpprofile.SurfaceKanbanTask || profile.Surface == mcpprofile.SurfaceOfficeTask || profile.Surface == mcpprofile.SurfaceAutomation) {
+		profile = profile.WithCapability(mcpprofile.CapabilityDelegatedApprovals)
 	}
 	return profile
 }

@@ -109,6 +109,25 @@ var registrations = []runtimeFlagRegistration{
 	},
 	{
 		definition: RuntimeFlagDefinition{
+			Key:         "features.delegatedApprovals",
+			EnvVar:      "KANDEV_FEATURES_DELEGATED_APPROVALS",
+			Kind:        KindFeature,
+			Label:       "Delegated approvals",
+			Description: "Lets a workspace owner grant one agent profile time-boxed authority to answer plan and completion-criteria approvals on their behalf, with an immutable audit ledger and no self-approval.",
+			Stability:   StabilityExperimental,
+			RiskLevel:   RiskHigh,
+			RiskDescription: "A delegated decision is made without the owner's per-approval review. Every grant is subject-allowlisted, " +
+				"profile-bound, time-boxed, revocable, and reversible, and the self-approval rule is enforced in the repository. " +
+				"Start with a shadow-mode grant and review the recorded would-be decisions before granting active authority. " +
+				"With authentication disabled the delegator is the synthetic single-user owner, which is attribution, not authentication.",
+			RestartRequired: true,
+			Mutable:         true,
+		},
+		read:  func(cfg *config.Config) bool { return cfg.Features.DelegatedApprovals },
+		apply: func(cfg *config.Config, value bool) { cfg.Features.DelegatedApprovals = value },
+	},
+	{
+		definition: RuntimeFlagDefinition{
 			Key:         "features.auth",
 			EnvVar:      "KANDEV_FEATURES_AUTH",
 			Kind:        KindFeature,

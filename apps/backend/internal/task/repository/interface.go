@@ -5,6 +5,7 @@ import (
 	"time"
 
 	agentdto "github.com/kandev/kandev/internal/agent/dto"
+	"github.com/kandev/kandev/internal/delegation"
 	"github.com/kandev/kandev/internal/task/models"
 	"github.com/kandev/kandev/internal/task/repository/managedconversation"
 	"github.com/kandev/kandev/internal/task/repository/repoerrors"
@@ -278,6 +279,23 @@ type TaskCompletionGateRepository interface {
 	VerifyTaskCompletionCriterion(ctx context.Context, change models.TaskCompletionEvidenceChange) (*models.TaskCompletionGateSnapshot, error)
 	GetTaskCompletionGate(ctx context.Context, taskID string) (*models.TaskCompletionGateSnapshot, error)
 	ListTaskCompletionGateHistory(ctx context.Context, taskID string) ([]*models.TaskCompletionGateHistory, error)
+}
+
+// DelegationRepository owns immutable delegation grants and the append-only
+// delegated-decision ledger. It lives on the task repository because the
+// decision row must commit in the same transaction as the clarification claim
+// and the subject effect.
+type DelegationRepository interface {
+	CreateDelegationGrant(ctx context.Context, grant *delegation.Grant) error
+	RevokeDelegationGrant(ctx context.Context, grantID, revokedBy string, now time.Time) (*delegation.Grant, error)
+	GetDelegationGrant(ctx context.Context, id string) (*delegation.Grant, error)
+	ListDelegationGrants(ctx context.Context, workspaceID string) ([]*delegation.Grant, error)
+	ActiveDelegationGrant(ctx context.Context, workspaceID, profileID, taskID, subject string, now time.Time) (*delegation.Grant, error)
+	CountAppliedDelegationDecisions(ctx context.Context, grantID string, since time.Time) (int, error)
+	InsertDelegationDecision(ctx context.Context, decision *delegation.Decision) error
+	ListDelegationDecisions(ctx context.Context, filter delegation.DecisionFilter) ([]*delegation.ReversedDecision, error)
+	GetDelegationDecision(ctx context.Context, id string) (*delegation.ReversedDecision, error)
+	ReverseDelegationDecision(ctx context.Context, decisionID, reversedBy, reason string, now time.Time) (bool, error)
 }
 
 // ExactTaskCompletionGateRepository atomically applies plugin completion

@@ -278,6 +278,7 @@ func initCoreTaskServices(
 	)
 	wireSidebarWorkspaceAccess(userSvc, taskSvc)
 	taskSvc.SetPendingActionProjectionEpoch(pendingActionProjectionEpoch)
+	taskSvc.SetDelegatedApprovalsEnabled(cfg.Features.DelegatedApprovals)
 	// Workspace membership needs to resolve colleague names and reject
 	// disabled or unknown accounts before writing a row.
 	taskSvc.SetUserDirectory(newUserDirectoryAdapter(repos.UserAccounts))

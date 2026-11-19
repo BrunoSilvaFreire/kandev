@@ -328,6 +328,28 @@ func (h *Handlers) handleAnswerQuestion(ctx context.Context, msg *ws.Message) (*
 				"session resume approval requires an authenticated human", nil)
 		}
 	}
+	// Approval bundles carry task-owned effects (plan receipts, criteria
+	// changes, attestations). An agent principal must not produce one through
+	// the generic path: a human answers here, or a delegate uses the delegated
+	// answer tool, which records the decision atomically. Refuse before the
+	// claim so the bundle stays pending.
+	if principal, hasPrincipal := mcpscope.PrincipalFromContext(ctx); hasPrincipal && h.clarificationBundles != nil {
+		messages, bundleErr := h.clarificationBundles.FindMessagesByPendingID(ctx, req.PendingID)
+		if bundleErr != nil {
+			// Fail closed. Falling through on a failed read would let an agent
+			// principal reach the claim with the default human actor, which
+			// records an agent answer as a human receipt.
+			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError,
+				"clarification request could not be read", nil)
+		}
+		if clarification.IsApprovalBundle(messages) {
+			h.logger.Warn("refused agent answer to an approval bundle",
+				zap.String("session_id", principal.CallerSessionID),
+				zap.String("pending_id", req.PendingID))
+			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeForbidden,
+				"approval bundles require a human or a delegated decision", nil)
+		}
+	}
 	if principal, ok := mcpscope.PrincipalFromContext(ctx); ok && principal.IsAutomation() &&
 		!h.automationQuestionVisible(ctx, principal, req.PendingID) {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "clarification request not found", nil)

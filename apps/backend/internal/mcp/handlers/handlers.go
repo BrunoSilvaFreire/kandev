@@ -17,6 +17,7 @@ import (
 	"github.com/kandev/kandev/internal/agentctl/types/streams"
 	"github.com/kandev/kandev/internal/auth/authn"
 	"github.com/kandev/kandev/internal/clarification"
+	clarificationprotocol "github.com/kandev/kandev/internal/clarification/protocol"
 	"github.com/kandev/kandev/internal/common/constants"
 	"github.com/kandev/kandev/internal/common/logger"
 	"github.com/kandev/kandev/internal/events"
@@ -322,6 +323,8 @@ type Handlers struct {
 	// time (optional, set via SetApprovalVersionFiller).
 	approvalVersionFiller ApprovalVersionFiller
 
+	// Optional delegated-approval controls (set via SetDelegationService).
+	delegationSvc DelegationService
 	// Config-mode dependencies (optional, set via SetConfigDeps)
 	workflowSvc         *workflowsvc.Service
 	agentSettingsCtrl   *agentsettingscontroller.Controller
@@ -546,6 +549,7 @@ func (h *Handlers) registerTaskModeHandlers(d *guardedMCPDispatcher) {
 	h.registerCompletionGateHandlers(d)
 	h.registerTaskHealthHandlers(d)
 	h.registerInboxItemHandlers(d)
+	h.registerDelegationHandlers(d)
 }
 
 func (h *Handlers) registerTaskReadHandlers(d *guardedMCPDispatcher) {
@@ -4909,6 +4913,25 @@ func (h *Handlers) publishQueueStatusEvent(
 	))
 }
 
+// stampApprovalProposer records the bundle's own session and profile on a
+// completion-criteria change request. The values come from the stored session
+// row, never from the request payload, so an agent cannot claim a different
+// proposer. A lookup failure leaves them empty, which fails the delegated path
+// closed.
+func stampApprovalProposer(
+	ctx context.Context, repo SessionRepository, sessionID string, meta *clarificationprotocol.ApprovalMeta,
+) {
+	if repo == nil || sessionID == "" || meta == nil {
+		return
+	}
+	session, err := repo.GetTaskSession(ctx, sessionID)
+	if err != nil || session == nil {
+		return
+	}
+	meta.ProposedBySessionID = session.ID
+	meta.ProposedByProfileID = session.AgentProfileID
+}
+
 // handleAskUserQuestion creates a clarification request and blocks until the user responds.
 // The agent's MCP tool call stays open (same turn) while waiting. If the agent times out,
 // the event-based fallback in the orchestrator handles resuming with a new turn.
@@ -4954,6 +4977,9 @@ func (h *Handlers) handleAskUserQuestion(ctx context.Context, msg *ws.Message) (
 	// Create the clarification request
 	if req.Approval != nil && h.approvalVersionFiller != nil {
 		h.approvalVersionFiller.FillApprovalVersion(ctx, taskID, req.Approval)
+	}
+	if req.Approval != nil && req.Approval.Subject == clarificationprotocol.ApprovalSubjectTaskCompletionCriteriaChange {
+		stampApprovalProposer(ctx, h.sessionRepo, req.SessionID, req.Approval)
 	}
 	clarificationReq := &clarification.Request{
 		SessionID: req.SessionID,

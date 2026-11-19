@@ -10,6 +10,7 @@ import (
 	"github.com/kandev/kandev/internal/common/logger"
 	"github.com/kandev/kandev/internal/events"
 	"github.com/kandev/kandev/internal/events/bus"
+	mcpscope "github.com/kandev/kandev/internal/mcp/scope"
 	"github.com/kandev/kandev/internal/task/contract"
 	"github.com/kandev/kandev/internal/task/models"
 	"github.com/kandev/kandev/internal/task/repository"
@@ -180,6 +181,11 @@ type CreatePlanRequest struct {
 	CreatedBy  string // "agent" | "user"
 	AuthorKind string // optional explicit override
 	AuthorName string // optional; display snapshot
+	// AuthorSessionID and AuthorProfileID record the exact producing identity
+	// for delegated-approval self-approval checks. They are resolved
+	// server-side from the writing session; a request payload cannot set them.
+	AuthorSessionID string
+	AuthorProfileID string
 	// ForceNewRevision skips coalescing for this write even if it would
 	// otherwise qualify (same author within the coalesce window). Callers set
 	// this when the write looks like an accidental whole-document truncation:
@@ -293,6 +299,8 @@ type UpdatePlanRequest struct {
 	CreatedBy          string
 	AuthorKind         string
 	AuthorName         string
+	AuthorSessionID    string
+	AuthorProfileID    string
 	ForceNewRevision   bool
 	EvaluateTruncation bool
 	Mode               PlanWriteMode
@@ -455,6 +463,27 @@ func (s *PlanService) upsertPlan(ctx context.Context, req CreatePlanRequest, req
 // when the HEAD read failed we cannot tell whether the caller's empty title/created_by should fall
 // back to a real stored value or a literal default, so the safest behavior is to leave the stored
 // value alone (AC-001.9).
+// stampAgentProducer records the MCP caller's own session and agent profile on
+// an agent-authored revision. It is the provenance a delegated approval uses to
+// refuse self-approval. Browser writes and callers without a task-bound MCP
+// principal leave both empty, which is truthful and fails the delegated path
+// closed rather than guessing an author.
+func (s *PlanService) stampAgentProducer(ctx context.Context, rev *models.TaskPlanRevision) {
+	if rev == nil || rev.AuthorKind != createdByAgent || rev.AuthorSessionID != "" {
+		return
+	}
+	principal, ok := mcpscope.PrincipalFromContext(ctx)
+	if !ok || principal.CallerSessionID == "" {
+		return
+	}
+	session, err := s.repo.GetTaskSession(ctx, principal.CallerSessionID)
+	if err != nil || session == nil {
+		return
+	}
+	rev.AuthorSessionID = session.ID
+	rev.AuthorProfileID = session.AgentProfileID
+}
+
 func (s *PlanService) resolveHeadFallbacks(
 	ctx context.Context,
 	req CreatePlanRequest,
@@ -524,16 +553,21 @@ func (s *PlanService) buildRevision(
 	// append for a different reason - AC-001.5, so the destructive write can't overwrite the
 	// only surviving copy of the content it replaced.
 	forceAppend := req.ForceNewRevision || headState != planHeadFound || truncationDetected
-	now := time.Now().UTC()
-	coalesce := !forceAppend && s.canCoalesce(latest, authorKind, authorName, now)
-
 	rev := &models.TaskPlanRevision{
-		TaskID:     req.TaskID,
-		Title:      title,
-		Content:    req.Content,
-		AuthorKind: authorKind,
-		AuthorName: authorName,
+		TaskID:          req.TaskID,
+		Title:           title,
+		Content:         req.Content,
+		AuthorKind:      authorKind,
+		AuthorName:      authorName,
+		AuthorSessionID: req.AuthorSessionID,
+		AuthorProfileID: req.AuthorProfileID,
 	}
+	// Stamp before the coalesce decision: the producing identity is part of the
+	// coalesce key, so a second session cannot fold its edit into another
+	// producer's revision and later approve it as its own (self-approval guard).
+	s.stampAgentProducer(ctx, rev)
+	now := time.Now().UTC()
+	coalesce := !forceAppend && s.canCoalesce(latest, rev, now)
 	var coalesceID *string
 	if coalesce {
 		coalesceID = &latest.ID
@@ -544,6 +578,8 @@ func (s *PlanService) buildRevision(
 		rev.RevisionNumber = latest.RevisionNumber
 		rev.AuthorKind = latest.AuthorKind
 		rev.AuthorName = latest.AuthorName
+		rev.AuthorSessionID = latest.AuthorSessionID
+		rev.AuthorProfileID = latest.AuthorProfileID
 		rev.CreatedAt = latest.CreatedAt
 		rev.WorkflowStepID = latest.WorkflowStepID
 		rev.WorkflowStepName = latest.WorkflowStepName
@@ -641,14 +677,20 @@ func (s *PlanService) currentWorkflowStepStamp(ctx context.Context, taskID strin
 	return step.ID, step.Name, step.Color
 }
 
-func (s *PlanService) canCoalesce(latest *models.TaskPlanRevision, authorKind, authorName string, now time.Time) bool {
-	if latest == nil {
+func (s *PlanService) canCoalesce(latest, next *models.TaskPlanRevision, now time.Time) bool {
+	if latest == nil || next == nil {
 		return false
 	}
 	if latest.RevertOfRevisionID != nil {
 		return false // revert markers are permanent
 	}
-	if latest.AuthorKind != authorKind || latest.AuthorName != authorName {
+	// The writer identity is part of the coalesce key. Kind and display name
+	// alone would fold a sibling session's edit into another agent's revision,
+	// leaving the row claiming authorship the actual writer does not have; the
+	// delegated approval guard compares session and profile, so a delegate
+	// could then approve content it wrote.
+	if latest.AuthorKind != next.AuthorKind || latest.AuthorName != next.AuthorName ||
+		latest.AuthorSessionID != next.AuthorSessionID || latest.AuthorProfileID != next.AuthorProfileID {
 		return false
 	}
 	if s.coalesceWindow <= 0 {

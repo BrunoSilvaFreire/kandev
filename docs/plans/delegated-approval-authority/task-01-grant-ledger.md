@@ -1,7 +1,7 @@
 ---
 id: "01-grant-ledger"
 title: "Delegation grant ledger and lifecycle tools"
-status: pending
+status: done
 wave: 1
 depends_on: []
 plan: "plan.md"
@@ -115,4 +115,4 @@ cd apps/backend && KANDEV_TEST_POSTGRES_DSN="$KANDEV_TEST_POSTGRES_DSN" \
 
 ## Results
 
-Not started.
+Implemented. `internal/delegation` owns the grant model, closed subject allowlist (re-exported from `clarification/protocol`), policy normalization/caps, 30-day expiry window, and a SHA-256 policy version. The task SQLite repository owns `delegation_grants`, `delegation_decisions`, and `delegation_decision_reversals` plus the provenance columns, created idempotently from `runMigrations`. `internal/delegation/service` enforces the human-only caller boundary (no task-bound MCP principal, trusted external transport, real or synthetic owner) and validates workspace/profile/task references. Six external tools are wired behind `features.delegatedApprovals` (default false in prod/dev/e2e). Tests cover allowed/denied creation, reference validation, revocation idempotency, synthetic-owner attribution, and flag-off refusal. `sqlguard` and store conformance pass. PostgreSQL gated tests were added but not executed in this environment (no `KANDEV_TEST_POSTGRES_DSN`).

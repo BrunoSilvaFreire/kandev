@@ -200,7 +200,9 @@
         "update_repository_base_branch_kandev",
         "update_task_kandev",
         "update_task_state_kandev",
-        "verify_task_completion_criterion_kandev"
+        "verify_task_completion_criterion_kandev",
+        "list_task_transitions_kandev",
+        "bulk_task_operation_kandev"
       ]
     },
     {
@@ -228,7 +230,11 @@
         "apps/backend/internal/agentctl/server/adapter/transport/codexappserver/adapter.go",
         "apps/backend/internal/agentctl/server/adapter/transport/codexappserver/activity.go",
         "apps/backend/internal/orchestrator/conversation_fork.go",
-        "apps/web/components/task/chat/messages/message-actions.tsx"
+        "apps/web/components/task/chat/messages/message-actions.tsx",
+        "apps/backend/internal/delegation/service/answer.go",
+        "apps/backend/internal/delegation/service/service.go",
+        "apps/backend/internal/task/repository/sqlite/delegation_claim_tx.go",
+        "apps/backend/internal/mcp/server/delegation_tools.go"
       ],
       "tests": [
         "apps/backend/internal/mcp/handlers/spawn_session_test.go",
@@ -242,7 +248,13 @@
         "apps/backend/internal/agentctl/server/adapter/transport/codexappserver/adapter_test.go",
         "apps/backend/internal/agentctl/server/adapter/transport/codexappserver/fork_test.go",
         "apps/backend/internal/orchestrator/conversation_fork_test.go",
-        "apps/web/components/task/chat/messages/message-actions.test.tsx"
+        "apps/web/components/task/chat/messages/message-actions.test.tsx",
+        "apps/backend/internal/task/repository/sqlite/delegation_approval_test.go",
+        "apps/backend/internal/delegation/service/service_test.go",
+        "apps/backend/internal/delegation/policy_test.go",
+        "apps/backend/internal/mcp/handlers/delegation_handlers_test.go",
+        "apps/backend/internal/mcp/server/delegation_tools_test.go",
+        "apps/backend/internal/clarification/resolver_actor_test.go"
       ],
       "mcpTools": [
         "answer_question_kandev",
@@ -258,7 +270,22 @@
         "message_task_kandev",
         "resolve_agent_permission_kandev",
         "spawn_session_kandev",
-        "write_task_document_kandev"
+        "write_task_document_kandev",
+        "grant_delegation_kandev",
+        "revoke_delegation_kandev",
+        "list_delegations_kandev",
+        "get_delegation_kandev",
+        "list_delegated_decisions_kandev",
+        "reverse_delegated_decision_kandev",
+        "list_my_delegations_kandev",
+        "answer_approval_as_delegate_kandev",
+        "cancel_step_worker_kandev",
+        "manage_inbox_item_kandev",
+        "request_approval_kandev",
+        "resume_session_with_handoff_kandev",
+        "get_task_health_kandev",
+        "get_agent_profile_utilization_kandev",
+        "get_session_resume_approval_kandev"
       ]
     },
     {

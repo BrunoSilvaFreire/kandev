@@ -67,7 +67,7 @@ func TestCriteriaChangeApprovalAppliesAtomicallyWithoutVerifyingReplacement(t *t
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	if err := repo.persistCriteriaChangeApprovalTx(decisionCtx, tx, task.ID, json.RawMessage(approval), response, "approve"); err != nil {
+	if err := repo.persistCriteriaChangeApprovalTx(decisionCtx, tx, task.ID, json.RawMessage(approval), response, "approve", "human", "human-42", ""); err != nil {
 		_ = tx.Rollback()
 		t.Fatalf("apply approval: %v", err)
 	}

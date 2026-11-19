@@ -12,6 +12,7 @@ import (
 
 	"github.com/kandev/kandev/internal/agentctl/types/streams"
 	"github.com/kandev/kandev/internal/authz"
+	clarificationprotocol "github.com/kandev/kandev/internal/clarification/protocol"
 	"github.com/kandev/kandev/internal/events"
 	"github.com/kandev/kandev/internal/events/bus"
 	"github.com/kandev/kandev/internal/orchestrator/messagequeue"
@@ -1713,6 +1714,32 @@ func (s *Service) CompleteActiveClarificationBundle(
 	pendingID, status string,
 	responses map[string]interface{},
 ) ([]*models.Message, bool, error) {
+	return s.messages.CompleteActiveClarificationBundle(ctx, pendingID, status, responses)
+}
+
+// CompleteActiveClarificationBundleWithActor claims a bundle with an explicit
+// answer principal. The production message repository writes a delegated
+// decision in the same transaction as the claim; a store without that
+// capability refuses a delegate rather than claiming without an audit row.
+func (s *Service) CompleteActiveClarificationBundleWithActor(
+	ctx context.Context,
+	pendingID, status string,
+	responses map[string]interface{},
+	actor clarificationprotocol.AnswerActor,
+) ([]*models.Message, bool, error) {
+	if actor.IsDelegate() && !s.delegatedApprovals {
+		return nil, false, errors.New("delegated approvals are disabled")
+	}
+	if aware, ok := s.messages.(interface {
+		CompleteActiveClarificationBundleWithActor(
+			context.Context, string, string, map[string]interface{}, clarificationprotocol.AnswerActor,
+		) ([]*models.Message, bool, error)
+	}); ok {
+		return aware.CompleteActiveClarificationBundleWithActor(ctx, pendingID, status, responses, actor)
+	}
+	if actor.IsDelegate() {
+		return nil, false, errors.New("clarification store does not support delegated answers")
+	}
 	return s.messages.CompleteActiveClarificationBundle(ctx, pendingID, status, responses)
 }
 

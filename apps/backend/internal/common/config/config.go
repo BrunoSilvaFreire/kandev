@@ -576,6 +576,14 @@ type FeaturesConfig struct {
 	// AgentBackgroundWork enables normalized background work tracking,
 	// interactive controls, and subagent observation.
 	AgentBackgroundWork bool `mapstructure:"agent_background_work" json:"agentBackgroundWork"`
+
+	// DelegatedApprovals gates delegated approval authority: time-boxed,
+	// subject-allowlisted grants that let one agent profile answer plan and
+	// completion-criteria approvals on the owner's behalf, with an immutable
+	// audit ledger and no self-approval. Off in every shipped profile until
+	// shadow-mode review proves it; disabling it removes every delegation tool
+	// and refuses delegated authority on internal paths.
+	DelegatedApprovals bool `mapstructure:"delegated_approvals" json:"delegatedApprovals"`
 }
 
 // LoggingConfig holds logging configuration.

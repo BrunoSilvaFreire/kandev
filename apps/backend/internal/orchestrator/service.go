@@ -2058,6 +2058,15 @@ func (s *Service) SetCanvasesEnabled(enabled bool) {
 	}
 }
 
+// SetDelegatedApprovalsEnabled applies the release gate to task MCP profiles
+// before sessions launch. Disabling it keeps every delegation tool
+// unregistered and every delegated internal path refused.
+func (s *Service) SetDelegatedApprovalsEnabled(enabled bool) {
+	if s.executor != nil {
+		s.executor.SetDelegatedApprovalsEnabled(enabled)
+	}
+}
+
 // TaskSessionCanvasGuidanceEnabled reports whether the resolved MCP profile for
 // a session includes canvas authoring. It is the narrow read-only seam used by
 // message handlers before they persist the first prompt.

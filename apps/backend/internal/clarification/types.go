@@ -141,6 +141,15 @@ type ApprovalOutcome struct {
 	CommentIDs     []string `json:"comment_ids,omitempty"`
 	SubjectEdited  bool     `json:"subject_edited"`
 	CurrentVersion string   `json:"current_version,omitempty"`
+	// ActorKind, DecisionID, DecidedByProfileID, DelegationID, and
+	// DelegatorUserID are present only when a delegate decided. They let the
+	// producing agent and the delivered fallback text distinguish a delegated
+	// decision from the owner's personal answer.
+	ActorKind          string `json:"actor_kind,omitempty"`
+	DecisionID         string `json:"decision_id,omitempty"`
+	DecidedByProfileID string `json:"decided_by_profile_id,omitempty"`
+	DelegationID       string `json:"delegation_id,omitempty"`
+	DelegatorUserID    string `json:"delegator_user_id,omitempty"`
 }
 
 // Option represents a single choice option for a question.

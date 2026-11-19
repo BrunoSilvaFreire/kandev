@@ -31,12 +31,13 @@ const (
 type Capability string
 
 const (
-	CapabilityUserQuestion   Capability = "user-question"
-	CapabilityParentQuestion Capability = "parent-question"
-	CapabilityTaskTitle      Capability = "task-title"
-	CapabilityGitHubPR       Capability = "github-pr"
-	CapabilityGitLabMR       Capability = "gitlab-mr"
-	CapabilityCanvas         Capability = "canvas-authoring"
+	CapabilityUserQuestion        Capability = "user-question"
+	CapabilityParentQuestion      Capability = "parent-question"
+	CapabilityTaskTitle           Capability = "task-title"
+	CapabilityGitHubPR            Capability = "github-pr"
+	CapabilityGitLabMR            Capability = "gitlab-mr"
+	CapabilityCanvas              Capability = "canvas-authoring"
+	CapabilityDelegatedApprovals  Capability = "delegated-approvals"
 )
 
 // Context is the complete, backend-resolved MCP profile for one agent

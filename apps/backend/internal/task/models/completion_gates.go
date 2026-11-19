@@ -45,6 +45,10 @@ type TaskCompletionCriterion struct {
 	VerifierKind      string                        `json:"verifier_kind,omitempty"`
 	VerifierID        string                        `json:"verifier_id,omitempty"`
 	VerifiedAt        *time.Time                    `json:"verified_at,omitempty"`
+	// DelegationDecisionID is the delegated decision that produced the
+	// current evidence. It is internal bookkeeping (never serialized to the
+	// UI) and lets the gate treat a reversed decision's evidence as absent.
+	DelegationDecisionID string `json:"-"`
 }
 
 // TaskCompletionBlocker is a bounded reason that one required criterion
@@ -82,6 +86,9 @@ type TaskCompletionGateHistory struct {
 	ActorID     string    `json:"actor_id"`
 	Reason      string    `json:"reason,omitempty"`
 	Details     string    `json:"details,omitempty"`
+	// DelegationDecisionID links a history row written under delegated
+	// authority to the decision that authorized it.
+	DelegationDecisionID string `json:"delegation_decision_id,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
@@ -104,6 +111,10 @@ type TaskCompletionCriteriaChange struct {
 	ActorID                     string
 	HumanConfirmationRevision   int64
 	HumanConfirmationReason     string
+	// DelegationDecisionID names the delegated decision that authorized a
+	// weakening or removal of unmet criteria. It is verified in the same
+	// transaction; an empty value leaves the human-only guard in force.
+	DelegationDecisionID string
 }
 
 // TaskCompletionEvidenceChange verifies one criterion under both the set and

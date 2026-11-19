@@ -105,6 +105,23 @@ func (c *Controller) AgentProfileExists(ctx context.Context, id string) (bool, e
 	return profile != nil, nil
 }
 
+// GetAgentProfile exposes the stored profile so a caller that must validate a
+// profile reference (workspace scope, existence) can do so without reaching
+// into the settings store directly. A missing row is reported as (nil, nil).
+func (c *Controller) GetAgentProfile(ctx context.Context, id string) (*models.AgentProfile, error) {
+	if id == "" {
+		return nil, nil
+	}
+	profile, err := c.repo.GetAgentProfile(ctx, id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return profile, nil
+}
+
 func (c *Controller) CreateProfile(ctx context.Context, req CreateProfileRequest) (*dto.AgentProfileDTO, error) {
 	// Model is optional — the profile reconciler fills it from the host
 	// utility probe cache on boot, and session start applies it via

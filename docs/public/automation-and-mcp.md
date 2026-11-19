@@ -901,6 +901,80 @@ snooze, or restore one inbox item with `manage_inbox_item_kandev`:
 or `24h` (default `4h`). Restore is idempotent. The tool uses the same
 authorization, per-user sidecar, and durations as the web Inbox.
 
+### Delegated approvals (experimental)
+
+`features.delegatedApprovals` (`KANDEV_FEATURES_DELEGATED_APPROVALS`) is off in
+every shipped profile. When it is on, a human owner can grant one agent profile
+time-boxed, subject-allowlisted authority to answer approvals on their behalf.
+The closed subject set is `task_plan`, `task_completion_criteria_change`, and
+`task_completion_criterion`. Nothing else is delegable: documents, session
+resume, criterion verification, task moves, gate overrides, money, credentials,
+and release sign-off stay human-only.
+
+Create a grant on the external surface:
+
+```json
+{
+  "workspace_id": "…",
+  "delegate_profile_id": "…",
+  "delegate_task_id": "optional-coordinator-task",
+  "subjects": ["task_plan", "task_completion_criteria_change"],
+  "mode": "shadow",
+  "expires_at": "2026-12-16T00:00:00Z",
+  "policy": { "require_reason_min_chars": 20, "max_applied_decisions_per_day": 10 }
+}
+```
+
+The result names the grant, the delegator kind (`user`, or
+`single_user_owner` when authentication is disabled), the policy version, and
+the derived status. `mode: "shadow"` records the decision a delegate would take
+without claiming the bundle or changing anything; start there, review
+`list_delegated_decisions_kandev`, then revoke and create an `active` grant. A
+grant is immutable and expires within 30 days; revocation is append-only and
+immediate. Only the delegating owner may revoke or reverse.
+
+The delegate answers with `answer_approval_as_delegate_kandev`. It takes no
+grant, user, session, or profile argument:
+
+```json
+{ "pending_id": "…", "decision": "approve", "reason": "Plan is sound and covers every requirement." }
+```
+
+The result carries `claimed`, the decision, and an attribution naming the
+delegate profile, the delegation, the delegator, and the decision ID. `revise`
+and `reject` are equally available; `approve` and `reject` require a reason that
+meets the grant policy. A delegate can never decide an artifact it produced: the
+repository refuses when the answering session is the bundle's requesting
+session, its task is the subject task, or its profile authored the exact subject
+revision. Missing authorship on a legacy revision also fails closed.
+
+Audit and reversal:
+
+```json
+{ "workspace_id": "…", "grant_id": "…", "reversed": false, "limit": 100 }
+```
+
+`list_delegated_decisions_kandev` returns the immutable ledger.
+`reverse_delegated_decision_kandev` withdraws one decision with a required
+reason. A reversed plan receipt stops authorizing enrollment and minor-approval
+baselines, reversed criterion evidence counts as unverified, and a reversed
+criteria-set change becomes a visible completion-gate blocker. The owner then
+submits a compensating set through the human path; reversal never rewrites the
+decision or the criteria.
+
+Refusals carry a stable `code`, for example `delegation_missing`,
+`delegation_revoked`, `delegation_expired`, `delegation_subject_not_allowed`,
+`delegation_policy_refused`, `delegation_self_approval_refused`,
+`delegation_subject_authorship_unavailable`, `delegation_delegate_task_mismatch`,
+and `delegation_grant_requires_human`. Grant, revoke, and reverse exist only on
+the external surface; a task or automation agent cannot mint authority for
+itself.
+
+Delegation is a real separation of duties only when `features.auth` is enabled.
+With authentication disabled the external surface carries the synthetic
+single-user owner, so the grant records `delegator_kind: single_user_owner` and
+the tool reports it: that is attribution, not authentication.
+
 ### Human completion override stays in the UI
 
 No MCP tool lets an agent override a completion gate on its own authority. The
@@ -1235,6 +1309,10 @@ Exactly one caller wins a bundle: a losing call (including a REST submission rac
 returns `claimed: false` with the winner's own recorded answer, not an error, so a caller can
 always tell whether its answer landed. A `pending_id` that is no longer active with no winner
 returns an error naming that state.
+
+An approval bundle is refused on this path when the caller is an agent principal. A human
+answers it here; a delegate answers it with `answer_approval_as_delegate_kandev`, which records
+the decision atomically (see [Delegated approvals](#delegated-approvals-experimental)).
 
 ### Resolve a live agent permission request
 

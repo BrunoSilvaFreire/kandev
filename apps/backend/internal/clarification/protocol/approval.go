@@ -20,6 +20,28 @@ const (
 	ApprovalDecisionReject  = "reject"
 )
 
+// DelegableApprovalSubjects is the closed set of subjects a human owner may
+// delegate. It is deliberately narrower than the supported approval subjects:
+// document approval and session resume stay human-only, and the completion
+// gate's direct write path keeps its own human guard. The grant tool, the
+// repository guard, and the request side all read this one list so they cannot
+// drift.
+var DelegableApprovalSubjects = []string{
+	ApprovalSubjectTaskPlan,
+	ApprovalSubjectTaskCompletionCriteriaChange,
+	ApprovalSubjectTaskCompletionCriterion,
+}
+
+// IsDelegableApprovalSubject reports whether subject is in the closed set.
+func IsDelegableApprovalSubject(subject string) bool {
+	for _, allowed := range DelegableApprovalSubjects {
+		if allowed == subject {
+			return true
+		}
+	}
+	return false
+}
+
 // ApprovalQuestionID is the fixed question id of an approval bundle.
 const ApprovalQuestionID = "approval"
 
@@ -34,6 +56,11 @@ type ApprovalMeta struct {
 	PlanRevisionID   string                                `json:"plan_revision_id,omitempty"`
 	CriterionID      string                                `json:"criterion_id,omitempty"`
 	CriteriaChange   *TaskCompletionCriteriaChangeApproval `json:"criteria_change,omitempty"`
+	// ProposedBySessionID and ProposedByProfileID record who proposed a
+	// completion-criteria change. They are stamped server-side from the
+	// bundle's own session at request time; a caller cannot supply them.
+	ProposedBySessionID string `json:"proposed_by_session_id,omitempty"`
+	ProposedByProfileID string `json:"proposed_by_profile_id,omitempty"`
 }
 
 // TaskCompletionCriteriaChangeApproval binds a human decision to the exact

@@ -161,6 +161,7 @@ func (s *PlanService) RestoreAgentPlanRevision(
 	}
 	revision.WorkflowStepID, revision.WorkflowStepName, revision.WorkflowStepColor =
 		s.currentWorkflowStepStamp(readCtx, req.TaskID)
+	s.stampAgentProducer(ctx, revision)
 	if err := s.repo.WritePlanRevision(ctx, plan, revision, nil, false, false); err != nil {
 		s.logPlanWriteError(req.TaskID, err)
 		return RestorePlanResult{}, err

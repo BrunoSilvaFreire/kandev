@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/kandev/kandev/internal/common/logger"
 	"github.com/kandev/kandev/internal/events"
 	"github.com/kandev/kandev/internal/events/bus"
@@ -237,6 +238,30 @@ func (r *Resolver) resolveBundleTaskID(ctx context.Context, msgs []*taskmodels.M
 // SHALL NOT be submitted here (A9): cancel is authorized via
 // AuthorizeBundleAccess alone and never claims.
 func (r *Resolver) ResolveBundle(ctx context.Context, pendingID string, outcome Outcome) (*Resolution, bool, error) {
+	return r.resolveBundle(ctx, pendingID, outcome, AnswerActor{Kind: AnswerActorHuman})
+}
+
+// ResolveBundleWithActor is ResolveBundle with an explicit answer principal.
+// A delegate actor is accepted only for an approval bundle; the repository
+// enforces the grant, the subject allowlist, and the self-approval rule inside
+// the claim transaction. The decision and reason are filled from the validated
+// approval outcome, so a caller cannot assert a decision the bundle did not
+// carry.
+func (r *Resolver) ResolveBundleWithActor(
+	ctx context.Context, pendingID string, outcome Outcome, actor AnswerActor,
+) (*Resolution, bool, error) {
+	if actor.Kind == "" {
+		actor.Kind = AnswerActorHuman
+	}
+	return r.resolveBundle(ctx, pendingID, outcome, actor)
+}
+
+//nolint:cyclop,funlen // The pre-claim path is one ordered sequence: identity,
+// authorization, generic validation, approval validation, and the delegate
+// bundle gate. Splitting it would let a later step run without an earlier one.
+func (r *Resolver) resolveBundle(
+	ctx context.Context, pendingID string, outcome Outcome, actor AnswerActor,
+) (*Resolution, bool, error) {
 	preClaimCtx, cancelPreClaim := clarificationPreClaimContext(ctx)
 	defer cancelPreClaim()
 
@@ -328,9 +353,12 @@ func (r *Resolver) ResolveBundle(ctx context.Context, pendingID string, outcome 
 		r.logResponsePhase(pendingID, clarificationResponsePhaseValidation, validationStarted, responsePhaseOutcome(err))
 		return nil, false, err
 	}
+	if actor.IsDelegate() && approval == nil {
+		return nil, false, ErrDelegatedBundleNotApproval
+	}
 	r.logResponsePhase(pendingID, clarificationResponsePhaseValidation, validationStarted, "success")
 
-	return r.claimAndDeliver(preClaimCtx, pendingID, sessionID, taskID, questions, outcome, approval)
+	return r.claimAndDeliver(preClaimCtx, pendingID, sessionID, taskID, questions, outcome, approval, actor)
 }
 
 // validateApprovalPhase runs the approval-specific pre-claim validation for an
@@ -367,18 +395,28 @@ func (r *Resolver) claimAndDeliver(
 	questions []Question,
 	outcome Outcome,
 	approval *ApprovalOutcome,
+	actor AnswerActor,
 ) (*Resolution, bool, error) {
 	status, response := buildOutcomeResponse(pendingID, questions, outcome, r.now())
 	response.Approval = approval
+	if approval != nil {
+		actor.Decision = approval.Decision
+		actor.Reason = approval.Feedback
+	}
+	if actor.IsDelegate() && approval != nil {
+		actor = prepareDelegatedAttribution(actor)
+		approval.ActorKind = AnswerActorDelegate
+		approval.DecisionID = actor.DecisionID
+		approval.DecidedByProfileID = actor.DelegateProfileID
+		approval.DelegationID = actor.GrantID
+		approval.DelegatorUserID = actor.DelegatorUserID
+	}
 
 	claimCtx, cancel := clarificationClaimContext(ctx)
 	defer cancel()
 	claimStarted := time.Now()
-	completedMessages, claimed, claimErr := r.messages.CompleteActiveClarificationBundle(
-		claimCtx,
-		pendingID,
-		status,
-		responsesFromAnswers(response.Answers, approval),
+	completedMessages, claimed, claimErr := r.claimBundle(
+		claimCtx, pendingID, status, responsesFromAnswers(response.Answers, approval), actor,
 	)
 	if claimErr != nil {
 		if approval != nil && approval.Subject == ApprovalSubjectTaskCompletionCriteriaChange &&
@@ -450,6 +488,47 @@ func (r *Resolver) logResponsePhase(pendingID, phase string, started time.Time, 
 		zap.Int64("duration_ms", time.Since(started).Milliseconds()),
 		zap.String("outcome", outcome),
 	)
+}
+
+// prepareDelegatedAttribution reserves the decision ID that the audit row and
+// the delivered outcome share. The repository inserts the row with this exact
+// ID inside the claim transaction, so a rolled-back answer leaves no row.
+func prepareDelegatedAttribution(actor AnswerActor) AnswerActor {
+	if actor.DecisionID == "" {
+		actor.DecisionID = uuid.NewString()
+	}
+	return actor
+}
+
+// actorAwareClarificationCompleter is implemented by the production message
+// store. It persists the delegated decision in the same transaction as the
+// bundle claim and the subject effect.
+type actorAwareClarificationCompleter interface {
+	CompleteActiveClarificationBundleWithActor(
+		ctx context.Context,
+		pendingID, status string,
+		responses map[string]interface{},
+		actor AnswerActor,
+	) ([]*taskmodels.Message, bool, error)
+}
+
+// claimBundle prefers the actor-aware store so a human receipt can record its
+// actor kind and a delegate answer can write its decision atomically. A store
+// that cannot do that must refuse a delegated answer rather than claim without
+// an audit row.
+func (r *Resolver) claimBundle(
+	ctx context.Context,
+	pendingID, status string,
+	responses map[string]interface{},
+	actor AnswerActor,
+) ([]*taskmodels.Message, bool, error) {
+	if aware, ok := r.messages.(actorAwareClarificationCompleter); ok {
+		return aware.CompleteActiveClarificationBundleWithActor(ctx, pendingID, status, responses, actor)
+	}
+	if actor.IsDelegate() {
+		return nil, false, ErrDelegatedAnswersUnsupported
+	}
+	return r.messages.CompleteActiveClarificationBundle(ctx, pendingID, status, responses)
 }
 
 // storedApprovalResponse is the durable per-question response value for an

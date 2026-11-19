@@ -18,11 +18,23 @@ import (
 )
 
 const (
-	maxCompletionCriteria          = 64
-	completionGateActorHuman       = "human"
-	completionGateActorPlugin      = "plugin"
-	completionGateActorAgent       = "agent"
+	maxCompletionCriteria     = 64
+	completionGateActorHuman  = "human"
+	completionGateActorPlugin = "plugin"
+	completionGateActorAgent  = "agent"
+	// completionGateActorDelegate attributes a delegated criteria change or
+	// attestation to the delegate principal. It is never authority to weaken
+	// unmet criteria: the human-only guard rejects it exactly like agent.
+	completionGateActorDelegate    = "delegate"
 	completionGateTaskVersionQuery = `SELECT workspace_id, updated_at FROM tasks WHERE id = ?`
+	// planReceiptAuthorityPredicate excludes a plan approval receipt whose
+	// delegated decision was reversed. A human receipt has an empty decision id
+	// and never matches a reversal. Every receipt lookup that grants authority
+	// must include this predicate.
+	planReceiptAuthorityPredicate = `NOT EXISTS (
+		SELECT 1 FROM delegation_decision_reversals rv
+		WHERE rv.decision_id = task_plan_approval_receipts.delegation_decision_id
+	)`
 )
 
 func (r *Repository) SetTaskCompletionCriteria(ctx context.Context, change models.TaskCompletionCriteriaChange) (*models.TaskCompletionGateSnapshot, error) {
@@ -129,6 +141,7 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 		err := tx.QueryRowContext(ctx, r.db.Rebind(`
 			SELECT write_version FROM task_plan_approval_receipts
 			WHERE task_id = ? AND plan_revision_id = ? AND decision = 'approve' AND subject_edited = 0
+			  AND `+planReceiptAuthorityPredicate+`
 			ORDER BY created_at DESC LIMIT 1
 		`), change.TaskID, planRevisionID).Scan(&receiptWriteVersion)
 		if err != nil {
@@ -169,6 +182,7 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 			err := tx.QueryRowContext(ctx, r.db.Rebind(`
 				SELECT write_version FROM task_plan_approval_receipts
 				WHERE task_id = ? AND plan_revision_id = ? AND decision = 'approve' AND subject_edited = 0
+				  AND `+planReceiptAuthorityPredicate+`
 				ORDER BY created_at DESC LIMIT 1
 			`), change.TaskID, planRevisionID).Scan(&receiptWriteVersion)
 			expectedVersion := change.PlanWriteVersion
@@ -188,11 +202,12 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 		}
 	}
 	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
-		INSERT INTO task_completion_sets (task_id, workspace_id, revision, plan_revision_id, plan_write_version, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO task_completion_sets (task_id, workspace_id, revision, plan_revision_id, plan_write_version, delegation_decision_id, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(task_id) DO UPDATE SET workspace_id = excluded.workspace_id, revision = excluded.revision,
-			plan_revision_id = excluded.plan_revision_id, plan_write_version = excluded.plan_write_version, updated_at = excluded.updated_at
-	`), change.TaskID, change.WorkspaceID, nextRevision, planRevisionID, planWriteVersion, now); err != nil {
+			plan_revision_id = excluded.plan_revision_id, plan_write_version = excluded.plan_write_version,
+			delegation_decision_id = excluded.delegation_decision_id, updated_at = excluded.updated_at
+	`), change.TaskID, change.WorkspaceID, nextRevision, planRevisionID, planWriteVersion, change.DelegationDecisionID, now); err != nil {
 		return nil, false, err
 	}
 	if _, err := tx.ExecContext(ctx, r.db.Rebind(`DELETE FROM task_completion_criteria WHERE task_id = ?`), change.TaskID); err != nil {
@@ -212,6 +227,7 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 				criterion.Evidence = nil
 				criterion.VerifierKind = ""
 				criterion.VerifierID = ""
+				criterion.DelegationDecisionID = ""
 				criterion.VerifiedAt = nil
 			} else {
 				// Re-enrolling an unchanged criterion preserves proof even when
@@ -224,8 +240,8 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 			INSERT INTO task_completion_criteria (
 				task_id, criterion_id, description, criterion_revision, subject_kind, subject_id,
 				verified_revision, evidence_kind, evidence_id, evidence_revision, evidence_summary,
-				evidence_reference, verifier_kind, verifier_id, verified_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				evidence_reference, verifier_kind, verifier_id, verified_at, delegation_decision_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`), change.TaskID, criterion.ID, criterion.Description, criterionRevision,
 			criterion.EvidenceSubject.Kind, criterion.EvidenceSubject.ID, criterion.VerifiedRevision,
 			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.Subject.Kind }),
@@ -233,7 +249,7 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.Subject.Revision }),
 			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.Summary }),
 			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.Reference }),
-			criterion.VerifierKind, criterion.VerifierID, criterion.VerifiedAt); err != nil {
+			criterion.VerifierKind, criterion.VerifierID, criterion.VerifiedAt, criterion.DelegationDecisionID); err != nil {
 			return nil, false, err
 		}
 	}
@@ -248,7 +264,8 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 	if err := insertCompletionHistoryTx(ctx, tx, r.db.Rebind, models.TaskCompletionGateHistory{
 		ID: uuid.NewString(), TaskID: change.TaskID, WorkspaceID: change.WorkspaceID,
 		Revision: nextRevision, Action: "criteria_set", ActorKind: change.ActorKind,
-		ActorID: change.ActorID, Reason: reason, Details: string(details), CreatedAt: now,
+		ActorID: change.ActorID, Reason: reason, Details: string(details),
+		DelegationDecisionID: change.DelegationDecisionID, CreatedAt: now,
 	}); err != nil {
 		return nil, false, err
 	}
@@ -380,7 +397,22 @@ func (r *Repository) verifyTaskCompletionCriterion(ctx context.Context, change m
 // an already-open transaction. It is used by the clarification resolver to
 // auto-apply an approved task_completion_criterion request; the human actor is
 // supplied by the caller.
+// applyHumanAttestationTx marks one criterion met as a human attestation
+// inside its caller's transaction. It is the human-only wrapper around
+// applyAttestationTx.
 func (r *Repository) applyHumanAttestationTx(ctx context.Context, tx *sql.Tx, taskID, criterionID, actorID, reason string) error {
+	return r.applyAttestationTx(ctx, tx, taskID, criterionID, completionGateActorHuman, actorID, reason, "")
+}
+
+// applyAttestationTx records one criterion attestation by the given principal.
+// A delegated attestation cites its decision id on both the evidence row and
+// the history row so a reversal withdraws it on read.
+func (r *Repository) applyAttestationTx(
+	ctx context.Context, tx *sql.Tx, taskID, criterionID, actorKind, actorID, reason, decisionID string,
+) error {
+	if actorKind == "" {
+		actorKind = completionGateActorHuman
+	}
 	snapshot, err := r.readTaskCompletionGateTx(ctx, tx, taskID, false)
 	if err != nil {
 		return err
@@ -399,16 +431,21 @@ func (r *Repository) applyHumanAttestationTx(ctx context.Context, tx *sql.Tx, ta
 	}
 	summary := strings.TrimSpace(reason)
 	if summary == "" {
-		summary = "Human approved criterion " + criterionID
+		if actorKind == completionGateActorDelegate {
+			summary = "Delegated decision approved criterion " + criterionID
+		} else {
+			summary = "Human approved criterion " + criterionID
+		}
 	}
 	verifiedAt := r.nowUTC()
 	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
 		UPDATE task_completion_criteria SET verified_revision = ?, evidence_kind = ?, evidence_id = ?,
-			evidence_revision = ?, evidence_summary = ?, evidence_reference = ?, verifier_kind = ?, verifier_id = ?, verified_at = ?
+			evidence_revision = ?, evidence_summary = ?, evidence_reference = ?, verifier_kind = ?, verifier_id = ?, verified_at = ?,
+			delegation_decision_id = ?
 		WHERE task_id = ? AND criterion_id = ? AND criterion_revision = ?
 	`), criterionRevision, models.TaskCompletionEvidenceHumanAttestation, criterionID,
-		"", summary, "", completionGateActorHuman, actorID,
-		verifiedAt, taskID, criterionID, criterionRevision); err != nil {
+		"", summary, "", actorKind, actorID,
+		verifiedAt, decisionID, taskID, criterionID, criterionRevision); err != nil {
 		return err
 	}
 	evidence := models.TaskCompletionEvidence{
@@ -418,8 +455,8 @@ func (r *Repository) applyHumanAttestationTx(ctx context.Context, tx *sql.Tx, ta
 	details, _ := json.Marshal(evidence)
 	if err := insertCompletionHistoryTx(ctx, tx, r.db.Rebind, models.TaskCompletionGateHistory{
 		ID: uuid.NewString(), TaskID: taskID, WorkspaceID: snapshot.WorkspaceID,
-		Revision: snapshot.Revision, Action: "criterion_verified", ActorKind: completionGateActorHuman,
-		ActorID: actorID, Details: string(details), CreatedAt: verifiedAt,
+		Revision: snapshot.Revision, Action: "criterion_verified", ActorKind: actorKind,
+		ActorID: actorID, Details: string(details), DelegationDecisionID: decisionID, CreatedAt: verifiedAt,
 	}); err != nil {
 		return err
 	}
@@ -449,6 +486,7 @@ func (r *Repository) HasApprovedTaskPlanRevision(ctx context.Context, taskID, re
 	err := r.db.QueryRowContext(ctx, r.db.Rebind(`
 		SELECT write_version FROM task_plan_approval_receipts
 		WHERE task_id = ? AND plan_revision_id = ? AND decision = 'approve' AND subject_edited = 0
+		  AND `+planReceiptAuthorityPredicate+`
 		ORDER BY created_at DESC LIMIT 1
 	`), taskID, revisionID).Scan(&receiptVersion)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -478,6 +516,7 @@ func (r *Repository) hasApprovedTaskPlanRevisionTx(ctx context.Context, tx *sql.
 	err := tx.QueryRowContext(ctx, r.db.Rebind(`
 		SELECT write_version FROM task_plan_approval_receipts
 		WHERE task_id = ? AND plan_revision_id = ? AND decision = 'approve' AND subject_edited = 0
+		  AND `+planReceiptAuthorityPredicate+`
 		ORDER BY created_at DESC LIMIT 1
 	`), taskID, revisionID).Scan(&receiptVersion)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -616,7 +655,9 @@ func (r *Repository) isScopedWorkflowTx(ctx context.Context, tx *sql.Tx, taskID 
 	err := tx.QueryRowContext(ctx, r.db.Rebind(`
 		SELECT w.name,
 		       (SELECT COUNT(*) FROM task_plans WHERE task_id = t.id),
-		       (SELECT COUNT(*) FROM task_plan_approval_receipts WHERE task_id = t.id AND decision = 'approve' AND subject_edited = 0),
+		       (SELECT COUNT(*) FROM task_plan_approval_receipts
+		         WHERE task_id = t.id AND decision = 'approve' AND subject_edited = 0
+		           AND `+planReceiptAuthorityPredicate+`),
 		       (SELECT COUNT(*) FROM workflow_steps ws WHERE ws.workflow_id = t.workflow_id AND LOWER(ws.name) IN ('architect', 'implement', 'review'))
 		FROM tasks t
 		LEFT JOIN workflows w ON t.workflow_id = w.id
@@ -652,9 +693,22 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 		}
 		return nil, err
 	}
-	var planRevisionID, planWriteVersion sql.NullString
-	if err := tx.QueryRowContext(ctx, r.db.Rebind(`SELECT revision, plan_revision_id, plan_write_version FROM task_completion_sets WHERE task_id = ?`), taskID).Scan(&snapshot.Revision, &planRevisionID, &planWriteVersion); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var planRevisionID, planWriteVersion, setDecisionID sql.NullString
+	var setDecisionReversed int
+	if err := tx.QueryRowContext(ctx, r.db.Rebind(`
+		SELECT s.revision, s.plan_revision_id, s.plan_write_version, s.delegation_decision_id,
+		       CASE WHEN s.delegation_decision_id <> '' AND EXISTS (
+		         SELECT 1 FROM delegation_decision_reversals rv WHERE rv.decision_id = s.delegation_decision_id
+		       ) THEN 1 ELSE 0 END
+		  FROM task_completion_sets s WHERE s.task_id = ?
+	`), taskID).Scan(&snapshot.Revision, &planRevisionID, &planWriteVersion, &setDecisionID, &setDecisionReversed); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	}
+	if setDecisionReversed != 0 {
+		snapshot.Blockers = append(snapshot.Blockers, models.TaskCompletionBlocker{
+			CriterionID: "plan",
+			Reason:      "completion_gate.delegation_decision_reversed: the criteria set was written under a reversed delegated decision; the owner must submit a compensating set",
+		})
 	}
 	if planRevisionID.Valid {
 		snapshot.PlanRevisionID = planRevisionID.String
@@ -663,10 +717,13 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 		snapshot.PlanWriteVersion = planWriteVersion.String
 	}
 	rows, err := tx.QueryContext(ctx, r.db.Rebind(`
-		SELECT criterion_id, description, criterion_revision, subject_kind, subject_id,
-			verified_revision, evidence_kind, evidence_id, evidence_revision, evidence_summary,
-			evidence_reference, verifier_kind, verifier_id, verified_at
-		FROM task_completion_criteria WHERE task_id = ? ORDER BY criterion_id
+		SELECT c.criterion_id, c.description, c.criterion_revision, c.subject_kind, c.subject_id,
+			c.verified_revision, c.evidence_kind, c.evidence_id, c.evidence_revision, c.evidence_summary,
+			c.evidence_reference, c.verifier_kind, c.verifier_id, c.verified_at, c.delegation_decision_id,
+			CASE WHEN c.delegation_decision_id <> '' AND EXISTS (
+				SELECT 1 FROM delegation_decision_reversals rv WHERE rv.decision_id = c.delegation_decision_id
+			) THEN 1 ELSE 0 END
+		FROM task_completion_criteria c WHERE c.task_id = ? ORDER BY c.criterion_id
 	`), taskID)
 	if err != nil {
 		return nil, err
@@ -675,12 +732,23 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 		var item models.TaskCompletionCriterion
 		var evidenceKind, evidenceID, evidenceRevision, evidenceSummary, evidenceReference string
 		var verifiedAt sql.NullTime
+		var reversed int
 		if err := rows.Scan(&item.ID, &item.Description, &item.CriterionRevision,
 			&item.EvidenceSubject.Kind, &item.EvidenceSubject.ID, &item.VerifiedRevision,
 			&evidenceKind, &evidenceID, &evidenceRevision, &evidenceSummary, &evidenceReference,
-			&item.VerifierKind, &item.VerifierID, &verifiedAt); err != nil {
+			&item.VerifierKind, &item.VerifierID, &verifiedAt, &item.DelegationDecisionID, &reversed); err != nil {
 			_ = rows.Close()
 			return nil, err
+		}
+		if reversed != 0 {
+			// A reversed delegated decision withdraws the evidence on read.
+			// Stored rows are never rewritten.
+			item.VerifiedRevision = 0
+			item.Evidence = nil
+			item.VerifierKind = ""
+			item.VerifierID = ""
+			item.VerifiedAt = nil
+			evidenceKind = ""
 		}
 		if evidenceKind != "" {
 			item.Evidence = &models.TaskCompletionEvidence{
@@ -735,6 +803,7 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 		err := tx.QueryRowContext(ctx, r.db.Rebind(`
 			SELECT COUNT(*) FROM task_plan_approval_receipts
 			WHERE task_id = ? AND decision = 'approve' AND subject_edited = 0
+			  AND `+planReceiptAuthorityPredicate+`
 		`), taskID).Scan(&approvedReceiptCount)
 		if err == nil && approvedReceiptCount > 0 {
 			snapshot.Blocked = true
@@ -753,7 +822,10 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 			}
 		}
 	}
-	if len(snapshot.Criteria) > 0 && len(snapshot.Blockers) > 0 {
+	// Keep the pre-existing "criteria AND blockers" rule, extended so the
+	// set-level reversed-decision blocker also blocks when zero criteria exist.
+	// Every other blocker site already marks the snapshot blocked itself.
+	if len(snapshot.Blockers) > 0 && (len(snapshot.Criteria) > 0 || setDecisionReversed != 0) {
 		snapshot.Blocked = true
 	}
 	return snapshot, nil
@@ -966,10 +1038,12 @@ func (r *Repository) recordCompletionGateOperationTx(
 func insertCompletionHistoryTx(ctx context.Context, tx *sql.Tx, rebind func(string) string, history models.TaskCompletionGateHistory) error {
 	_, err := tx.ExecContext(ctx, rebind(`
 		INSERT INTO task_completion_gate_history (
-			id, task_id, workspace_id, revision, action, actor_kind, actor_id, reason, details, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			id, task_id, workspace_id, revision, action, actor_kind, actor_id, reason, details,
+			delegation_decision_id, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`), history.ID, history.TaskID, history.WorkspaceID, history.Revision, history.Action,
-		history.ActorKind, history.ActorID, history.Reason, history.Details, history.CreatedAt)
+		history.ActorKind, history.ActorID, history.Reason, history.Details,
+		history.DelegationDecisionID, history.CreatedAt)
 	return err
 }
 

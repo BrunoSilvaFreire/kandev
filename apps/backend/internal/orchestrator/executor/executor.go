@@ -1039,6 +1039,7 @@ type Executor struct {
 	gitlabCredentials GitLabCredentialResolver
 	logger            *logger.Logger
 	canvasesEnabled   bool
+	delegatedApprovalsEnabled bool
 
 	gitCredentialIssuer            GitCredentialLeaseIssuer
 	gitCredentialBrokerURL         string
@@ -1411,6 +1412,12 @@ func (e *Executor) SetAttachmentReader(reader AttachmentReader) {
 // before any new agent session is launched.
 func (e *Executor) SetCanvasesEnabled(enabled bool) {
 	e.canvasesEnabled = enabled
+}
+
+// SetDelegatedApprovalsEnabled controls whether task MCP profiles receive the
+// gated delegated-approval capability. Applied before any session launch.
+func (e *Executor) SetDelegatedApprovalsEnabled(enabled bool) {
+	e.delegatedApprovalsEnabled = enabled
 }
 
 // SetOnTaskStateChange sets a callback for task state changes.

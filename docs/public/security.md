@@ -167,7 +167,44 @@ For a human-gated workflow:
 
 `step_complete_kandev` proves that an agent emitted the configured completion signal; it is not human approval. Kandev also does not bypass Git host permissions, required checks, review rules, or branch protection. Keep those controls authoritative for merges and deployments.
 
-For a coordinator pattern, split work into bounded sessions or subtasks, constrain each profile, and keep a human gate before merge or release. See [Tasks and workflows](tasks-and-workflows.md), [Coordinate work](coordination.md), and [Sessions and review](sessions-and-review.md).
+For a coordinator pattern, split work into bounded sessions or subtasks, constrain each profile, and keep a human gate before merge or release. See [Tasks and workflows](tasks-and-workflows.md), [Coordinate work](coordination.md), and [Sessions and reviews](sessions-and-review.md).
+
+### Delegated approvals
+
+The experimental `features.delegatedApprovals` flag lets an owner delegate one
+closed set of approval subjects to one agent profile for a bounded time. It is
+not a general agent approval authority, and it is off in every shipped profile.
+
+- A grant is created only on the external MCP surface, only for a human caller,
+  and only for `task_plan`, `task_completion_criteria_change`, or
+  `task_completion_criterion`. Anything else remains human-only.
+- The delegate cannot approve its own artifact. The repository refuses when the
+  answering session is the bundle's requesting session, its task is the subject
+  task, or its profile authored the exact subject revision. A legacy subject
+  without recorded authorship fails closed.
+- Enforcement sits in the bundle-claim transaction, so a direct websocket or
+  REST caller receives the same refusals as the MCP tool. The existing
+  `human_confirmation_required` completion-gate refusal is unchanged; a
+  delegated criteria change only happens by answering a validated
+  `task_completion_criteria_change` bundle.
+- Every decision is an immutable row naming the delegator, delegate profile and
+  session, subject revision, decision, reason, policy version, expiry snapshot,
+  and timestamp. The owner can reverse it. Reversal is read-side withdrawal: a
+  reversed receipt or attestation stops counting, and a reversed criteria-set
+  change surfaces as a gate blocker. Nothing is deleted or rewritten.
+- Grants are immutable, revocable, and expire within 30 days. Promotion from
+  shadow to active is revoke plus a new grant, so a decision always cites the
+  authority that produced it. Start with a shadow grant and review the recorded
+  would-be decisions.
+
+With authentication disabled, the external surface carries the synthetic
+single-user owner. Grants then record `delegator_kind=single_user_owner`, which
+is attribution rather than authentication. Enable `features.auth` when
+delegation must be a real separation of duties. A producer that can create tasks
+and message agents could still try to induce a granted profile to approve on its
+behalf; bind the grant to one coordinator task and choose a profile the producer
+cannot spawn when that matters. See
+[Automation and MCP](automation-and-mcp.md#delegated-approvals-experimental).
 
 ## Treat input and output as untrusted
 

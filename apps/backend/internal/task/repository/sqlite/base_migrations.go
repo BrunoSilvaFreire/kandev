@@ -662,6 +662,10 @@ func (r *Repository) runMigrations(ctx context.Context) error {
 		CREATE INDEX IF NOT EXISTS idx_task_completion_gate_operations_task
 			ON task_completion_gate_operations(workspace_id, task_id, created_at)`)
 
+	// Delegated approval authority is additive: three ledger tables plus the
+	// provenance columns its decisions cite. See ensureDelegationSchema.
+	r.ensureDelegationSchema()
+
 	// Checked last so a failure on any required migration above --
 	// including this file's own marker_positions column -- fails startup
 	// instead of leaving a schema that allocateStepEntryIfPending can't write to.

@@ -155,6 +155,7 @@ func provideOrchestrator(
 	orchestratorSvc := orchestrator.NewService(serviceCfg, eventBus, agentManagerClient, taskRepoAdapter, taskRepo, userSvc, secretStore, msgQueue, log)
 	orchestratorSvc.SetSessionUsageTotalsProvider(taskRepo.GetSessionUsageTotals)
 	orchestratorSvc.SetCanvasesEnabled(cfg != nil && cfg.Features.Canvases)
+	orchestratorSvc.SetDelegatedApprovalsEnabled(cfg != nil && cfg.Features.DelegatedApprovals)
 	orchestratorSvc.SetAgentProfileRecentUseRecorder(userSvc)
 	if gitCredentialBroker != nil {
 		orchestratorSvc.SetGitHubCredentialBroker(gitCredentialBroker, githubCredentialBrokerEndpoint(cfg))

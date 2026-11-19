@@ -517,6 +517,7 @@ type Service struct {
 	filesystemWarnings              *fsdiagnostics.WarningLimiter
 	worktreeCleanup                 WorktreeCleanup
 	canvasCleanup                   CanvasCleanup
+	delegatedApprovals              bool
 	executionStopper                TaskExecutionStopper
 	clarificationCanceller          TerminalClarificationCanceller
 	parkedProjectionCanceller       ParkedProjectionCanceller
@@ -846,6 +847,13 @@ func (s *Service) SetWorktreeCleanup(cleanup WorktreeCleanup) {
 // SetCanvasCleanup wires lifecycle cleanup for plugin-backed canvases.
 func (s *Service) SetCanvasCleanup(cleanup CanvasCleanup) {
 	s.canvasCleanup = cleanup
+}
+
+// SetDelegatedApprovalsEnabled gates the delegated-answer path at the task
+// service boundary. It is applied during startup; disabling it makes the
+// service refuse a delegate actor even if an internal caller constructs one.
+func (s *Service) SetDelegatedApprovalsEnabled(enabled bool) {
+	s.delegatedApprovals = enabled
 }
 
 func (s *Service) setCleanupDoneForTestHook(ch chan struct{}) {
