@@ -64,6 +64,8 @@ func TestCompletionGateEntryPoints(t *testing.T) {
 		Evidence: models.TaskCompletionEvidence{
 			Subject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidenceGitHubPRHead, ID: "pr-row-1", Revision: "head-1"},
 			Summary: "Checks passed for the pull request head.",
+			Command: "gh pr checks 42",
+			Outcome: models.EvidenceOutcomePass,
 		},
 	})
 	if err != nil {
@@ -85,6 +87,8 @@ func TestCompletionGateEntryPoints(t *testing.T) {
 		Evidence: models.TaskCompletionEvidence{
 			Subject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidenceGitHubPRHead, ID: "pr-row-1", Revision: "head-2"},
 			Summary: "Checks passed for the current pull request head.",
+			Command: "gh pr checks 42",
+			Outcome: models.EvidenceOutcomePass,
 		},
 	})
 	if err != nil {
@@ -111,6 +115,8 @@ func TestCompletionGateEntryPoints(t *testing.T) {
 		Evidence: models.TaskCompletionEvidence{
 			Subject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidenceGitHubPRHead, ID: "pr-row-1", Revision: "head-2"},
 			Summary: "CI passed for the updated criterion.",
+			Command: "gh pr checks 43",
+			Outcome: models.EvidenceOutcomePass,
 		},
 	})
 	if err != nil || verified.Blocked {
@@ -235,6 +241,7 @@ func TestCompletionGateExactCommandsUseTaskVersionClaimFenceAndReplay(t *testing
 		Evidence: models.TaskCompletionEvidence{
 			Subject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidenceArtifact, ID: "artifact-1", Revision: "artifact-v1"},
 			Summary: "The required test run passed.", Reference: "run-42",
+			Command: "go test ./...", Outcome: models.EvidenceOutcomePass,
 		},
 	}
 	verified, err := svc.VerifyTaskCompletionCriterionExact(ctx, task.ID, verify)
@@ -304,6 +311,8 @@ func TestPlanIncrementServiceIntegration(t *testing.T) {
 				Revision: "1",
 			},
 			Summary: "I1 approved by review",
+			Command: "go test ./internal/task/service -count=1",
+			Outcome: models.EvidenceOutcomePass,
 		},
 	})
 	if err != nil {
@@ -334,6 +343,8 @@ func TestPlanIncrementServiceIntegration(t *testing.T) {
 				Revision: "1",
 			},
 			Summary: "I2 approved by review",
+			Command: "go test ./internal/task/service -count=1",
+			Outcome: models.EvidenceOutcomePass,
 		},
 	})
 	if err != nil {

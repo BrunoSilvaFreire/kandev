@@ -310,6 +310,13 @@ type TaskCompletionGateSummaryReader interface {
 	) (models.TaskCompletionGateSummaryBatch, error)
 }
 
+// ConductRepository is the append-only conduct ledger. It has no update or
+// delete surface by design.
+type ConductRepository interface {
+	AppendConductEvent(ctx context.Context, event *models.ConductEvent) error
+	ListConductEvents(ctx context.Context, taskID string, limit int) ([]*models.ConductEvent, error)
+}
+
 // DelegationRepository owns immutable delegation grants and the append-only
 // delegated-decision ledger. It lives on the task repository because the
 // decision row must commit in the same transaction as the clarification claim

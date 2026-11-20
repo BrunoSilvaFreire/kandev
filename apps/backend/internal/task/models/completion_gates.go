@@ -2,6 +2,8 @@ package models
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"time"
 )
 
@@ -22,14 +24,41 @@ type TaskCompletionEvidenceSubject struct {
 	Revision string `json:"revision,omitempty"`
 }
 
+// EvidenceOutcome is the observed result of running the evidence command.
+type EvidenceOutcome string
+
+const (
+	EvidenceOutcomePass   EvidenceOutcome = "pass"
+	EvidenceOutcomeFail   EvidenceOutcome = "fail"
+	EvidenceOutcomeNotRun EvidenceOutcome = "not_run"
+)
+
 // TaskCompletionEvidence is the current attributed verification for a
 // criterion. The subject revision is immutable evidence identity; mutable
 // task and pull-request subjects are also checked against their live row at
 // the final completion commit.
 type TaskCompletionEvidence struct {
-	Subject   TaskCompletionEvidenceSubject `json:"subject"`
-	Summary   string                        `json:"summary,omitempty"`
-	Reference string                        `json:"reference,omitempty"`
+	Subject        TaskCompletionEvidenceSubject `json:"subject"`
+	Summary        string                        `json:"summary,omitempty"`
+	Reference      string                        `json:"reference,omitempty"`
+	Command        string                        `json:"command,omitempty"`
+	Artifact       string                        `json:"artifact,omitempty"`
+	ObservedResult string                        `json:"observed_result,omitempty"`
+	Outcome        EvidenceOutcome               `json:"outcome,omitempty"`
+}
+
+// ValidateTaskCompletionEvidence rejects evidence that cannot prove anything:
+// a "not run" outcome, or no command and no artifact. Human attestation is the
+// only subject allowed to omit both, and it still cannot claim "not run".
+func ValidateTaskCompletionEvidence(evidence TaskCompletionEvidence) error {
+	if evidence.Outcome == EvidenceOutcomeNotRun {
+		return errors.New("evidence outcome 'not_run' cannot satisfy a criterion")
+	}
+	if strings.TrimSpace(evidence.Command) == "" && strings.TrimSpace(evidence.Artifact) == "" &&
+		evidence.Subject.Kind != TaskCompletionEvidenceHumanAttestation {
+		return errors.New("evidence requires a command or an artifact")
+	}
+	return nil
 }
 
 // TaskCompletionCriterion is one required item in a revisioned task gate.

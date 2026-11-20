@@ -143,6 +143,7 @@ func TestCriteriaChangeApprovalRecoversArchitectHandoff(t *testing.T) {
 			Evidence: models.TaskCompletionEvidence{
 				Subject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidencePlanIncrement, ID: id},
 				Summary: "Verified before the criteria replacement.",
+				Command: "go test ./...", Outcome: models.EvidenceOutcomePass,
 			},
 		})
 		require.NoError(t, err)
@@ -404,7 +405,7 @@ func TestHandleVerifyTaskCompletionCriterion(t *testing.T) {
 		"criterion_id":      "inc-1",
 		"sender_session_id": "sess-verifier-1",
 		"evidence": models.TaskCompletionEvidence{
-			Summary: "Unit and integration tests pass",
+			Summary: "Unit and integration tests pass", Command: "go test ./...", Outcome: models.EvidenceOutcomePass,
 		},
 	})
 	resp, err = h.handleVerifyTaskCompletionCriterion(ctx, msg)
@@ -469,7 +470,7 @@ func TestHandleManageTaskCompletionCriteria(t *testing.T) {
 		"expected_revision": 1,
 		"criterion_id":      "inc-1",
 		"evidence": &models.TaskCompletionEvidence{
-			Summary: "Verified through manage",
+			Summary: "Verified through manage", Command: "go test ./...", Outcome: models.EvidenceOutcomePass,
 		},
 	})
 	resp, err = h.handleManageTaskCompletionCriteria(ctx, msg)
@@ -569,7 +570,7 @@ func TestHandleMoveTask_ImmediateTerminalBlockedByGate(t *testing.T) {
 		"task_id":           "task-term",
 		"expected_revision": 1,
 		"criterion_id":      "inc-1",
-		"evidence":          models.TaskCompletionEvidence{Summary: "All increment 1 tests pass"},
+		"evidence":          models.TaskCompletionEvidence{Summary: "All increment 1 tests pass", Command: "go test ./...", Outcome: models.EvidenceOutcomePass},
 	})
 	verifyResp, err := h.handleVerifyTaskCompletionCriterion(ctx, verifyMsg)
 	require.NoError(t, err)

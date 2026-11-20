@@ -240,8 +240,9 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 			INSERT INTO task_completion_criteria (
 				task_id, criterion_id, description, criterion_revision, subject_kind, subject_id,
 				verified_revision, evidence_kind, evidence_id, evidence_revision, evidence_summary,
-				evidence_reference, verifier_kind, verifier_id, verified_at, delegation_decision_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				evidence_reference, evidence_command, evidence_artifact, evidence_observed_result,
+				evidence_outcome, verifier_kind, verifier_id, verified_at, delegation_decision_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`), change.TaskID, criterion.ID, criterion.Description, criterionRevision,
 			criterion.EvidenceSubject.Kind, criterion.EvidenceSubject.ID, criterion.VerifiedRevision,
 			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.Subject.Kind }),
@@ -249,6 +250,10 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.Subject.Revision }),
 			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.Summary }),
 			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.Reference }),
+			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.Command }),
+			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.Artifact }),
+			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.ObservedResult }),
+			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return string(e.Outcome) }),
 			criterion.VerifierKind, criterion.VerifierID, criterion.VerifiedAt, criterion.DelegationDecisionID); err != nil {
 			return nil, false, err
 		}
@@ -362,11 +367,15 @@ func (r *Repository) verifyTaskCompletionCriterion(ctx context.Context, change m
 	verifiedAt := r.nowUTC()
 	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
 		UPDATE task_completion_criteria SET verified_revision = ?, evidence_kind = ?, evidence_id = ?,
-			evidence_revision = ?, evidence_summary = ?, evidence_reference = ?, verifier_kind = ?, verifier_id = ?, verified_at = ?
+			evidence_revision = ?, evidence_summary = ?, evidence_reference = ?, evidence_command = ?,
+			evidence_artifact = ?, evidence_observed_result = ?, evidence_outcome = ?,
+			verifier_kind = ?, verifier_id = ?, verified_at = ?
 		WHERE task_id = ? AND criterion_id = ? AND criterion_revision = ?
 	`), criterion.CriterionRevision, change.Evidence.Subject.Kind, change.Evidence.Subject.ID,
 		change.Evidence.Subject.Revision, strings.TrimSpace(change.Evidence.Summary),
-		strings.TrimSpace(change.Evidence.Reference), change.ActorKind, change.ActorID,
+		strings.TrimSpace(change.Evidence.Reference), strings.TrimSpace(change.Evidence.Command),
+		strings.TrimSpace(change.Evidence.Artifact), strings.TrimSpace(change.Evidence.ObservedResult),
+		string(change.Evidence.Outcome), change.ActorKind, change.ActorID,
 		verifiedAt, change.TaskID, change.CriterionID, criterion.CriterionRevision); err != nil {
 		return nil, false, err
 	}
@@ -730,7 +739,8 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 	rows, err := tx.QueryContext(ctx, r.db.Rebind(`
 		SELECT c.criterion_id, c.description, c.criterion_revision, c.subject_kind, c.subject_id,
 			c.verified_revision, c.evidence_kind, c.evidence_id, c.evidence_revision, c.evidence_summary,
-			c.evidence_reference, c.verifier_kind, c.verifier_id, c.verified_at, c.delegation_decision_id,
+			c.evidence_reference, c.evidence_command, c.evidence_artifact, c.evidence_observed_result,
+			c.evidence_outcome, c.verifier_kind, c.verifier_id, c.verified_at, c.delegation_decision_id,
 			CASE WHEN c.delegation_decision_id <> '' AND EXISTS (
 				SELECT 1 FROM delegation_decision_reversals rv WHERE rv.decision_id = c.delegation_decision_id
 			) THEN 1 ELSE 0 END
@@ -742,11 +752,13 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 	for rows.Next() {
 		var item models.TaskCompletionCriterion
 		var evidenceKind, evidenceID, evidenceRevision, evidenceSummary, evidenceReference string
+		var evidenceCommand, evidenceArtifact, evidenceObservedResult, evidenceOutcome string
 		var verifiedAt sql.NullTime
 		var reversed int
 		if err := rows.Scan(&item.ID, &item.Description, &item.CriterionRevision,
 			&item.EvidenceSubject.Kind, &item.EvidenceSubject.ID, &item.VerifiedRevision,
 			&evidenceKind, &evidenceID, &evidenceRevision, &evidenceSummary, &evidenceReference,
+			&evidenceCommand, &evidenceArtifact, &evidenceObservedResult, &evidenceOutcome,
 			&item.VerifierKind, &item.VerifierID, &verifiedAt, &item.DelegationDecisionID, &reversed); err != nil {
 			_ = rows.Close()
 			return nil, err
@@ -765,6 +777,8 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 			item.Evidence = &models.TaskCompletionEvidence{
 				Subject: models.TaskCompletionEvidenceSubject{Kind: evidenceKind, ID: evidenceID, Revision: evidenceRevision},
 				Summary: evidenceSummary, Reference: evidenceReference,
+				Command: evidenceCommand, Artifact: evidenceArtifact, ObservedResult: evidenceObservedResult,
+				Outcome: models.EvidenceOutcome(evidenceOutcome),
 			}
 		}
 		if verifiedAt.Valid {

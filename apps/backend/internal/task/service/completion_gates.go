@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -249,6 +250,10 @@ func sanitizeCompletionCriteria(criteria []models.TaskCompletionCriterion) []mod
 
 // VerifyTaskCompletionCriterion records verifier identity and checks the
 // subject revision before accepting evidence.
+// ErrTaskCompletionEvidenceInvalid reports structured evidence that cannot
+// prove a criterion. It is a caller error, never a storage failure.
+var ErrTaskCompletionEvidenceInvalid = errors.New("task completion evidence is invalid")
+
 func (s *Service) VerifyTaskCompletionCriterion(ctx context.Context, taskID string, request VerifyTaskCompletionCriterionRequest) (*models.TaskCompletionGateSnapshot, error) {
 	if err := s.authorizeTaskScope(ctx, taskID, authz.ScopeTaskWrite); err != nil {
 		return nil, err
@@ -278,6 +283,9 @@ func (s *Service) VerifyTaskCompletionCriterion(ctx context.Context, taskID stri
 				}
 			}
 		}
+	}
+	if err := models.ValidateTaskCompletionEvidence(request.Evidence); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrTaskCompletionEvidenceInvalid, err)
 	}
 	actorKind, actorID, _ := taskCompletionActor(ctx)
 	snapshot, err := repo.VerifyTaskCompletionCriterion(ctx, models.TaskCompletionEvidenceChange{

@@ -229,6 +229,14 @@ func (h *Handlers) handleVerifyTaskCompletionCriterion(ctx context.Context, msg 
 	if strings.TrimSpace(req.Evidence.Summary) == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "evidence.summary is required", nil)
 	}
+	if err := models.ValidateTaskCompletionEvidence(req.Evidence); err != nil {
+		kind := models.ConductKindEvidenceNotRun
+		if err.Error() != "evidence outcome 'not_run' cannot satisfy a criterion" {
+			kind = models.ConductKindEvidenceConflict
+		}
+		h.recordConduct(ctx, req.TaskID, req.SenderSessionID, models.ConductRuleEvidence, kind, err.Error())
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, err.Error(), nil)
+	}
 	attribution := steptelemetry.Attribution{
 		Trigger:   steptelemetry.TriggerMCPMove,
 		ActorKind: steptelemetry.ActorAgent,
@@ -244,7 +252,37 @@ func (h *Handlers) handleVerifyTaskCompletionCriterion(ctx context.Context, msg 
 	if err != nil {
 		return h.handleCompletionGateOpError(msg, err)
 	}
+	if !verifiedEvidenceMatches(snapshot, req.CriterionID, req.Evidence) {
+		h.recordConduct(ctx, req.TaskID, req.SenderSessionID, models.ConductRuleEvidence,
+			models.ConductKindEvidenceConflict, "persisted evidence did not match the submitted evidence")
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeConflict,
+			"completion evidence did not persist as submitted; re-read the gate before retrying", nil)
+	}
 	return ws.NewResponse(msg.ID, msg.Action, snapshot)
+}
+
+// verifiedEvidenceMatches compares the persisted criterion with what the
+// caller submitted, so a silent store-side drop is a conflict, not a success.
+func verifiedEvidenceMatches(snapshot *models.TaskCompletionGateSnapshot, criterionID string, want models.TaskCompletionEvidence) bool {
+	if snapshot == nil {
+		return false
+	}
+	for _, criterion := range snapshot.Criteria {
+		if criterion.ID != criterionID {
+			continue
+		}
+		if criterion.Evidence == nil {
+			return false
+		}
+		got := *criterion.Evidence
+		return got.Summary == want.Summary &&
+			got.Reference == want.Reference &&
+			got.Command == want.Command &&
+			got.Artifact == want.Artifact &&
+			got.ObservedResult == want.ObservedResult &&
+			got.Outcome == want.Outcome
+	}
+	return false
 }
 
 func (h *Handlers) handleManageTaskCompletionCriteria(ctx context.Context, msg *ws.Message) (*ws.Message, error) {
@@ -326,6 +364,8 @@ func (h *Handlers) handleCompletionGateOpError(msg *ws.Message, err error) (*ws.
 	switch {
 	case errors.Is(err, repoerrors.ErrTaskCompletionCriteriaConflict):
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeConflict, "task completion criteria conflict: expected_revision is stale", nil)
+	case errors.Is(err, service.ErrTaskCompletionEvidenceInvalid):
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, err.Error(), nil)
 	case errors.Is(err, repoerrors.ErrTaskCompletionEvidenceChanged):
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeConflict, "task completion evidence conflict: criterion changed or subject is stale", nil)
 	case errors.Is(err, repoerrors.ErrTaskCompletionHumanConfirmationRequired):

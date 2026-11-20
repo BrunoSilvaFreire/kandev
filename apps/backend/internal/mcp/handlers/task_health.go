@@ -338,6 +338,8 @@ type taskHealthResponse struct {
 	PendingQuestionCount      int                              `json:"pending_question_count"`
 	PendingQuestionsTruncated bool                             `json:"pending_questions_truncated"`
 	TransitionFailure         *service.TransitionFailureRecord `json:"transition_failure,omitempty"`
+	OpenItems                 []conductReviewOpenItem          `json:"open_items"`
+	ConductEvents             []*models.ConductEvent           `json:"conduct_events,omitempty"`
 }
 
 // handleGetTaskHealth reports one task's state, sessions, completion gate,
@@ -375,6 +377,11 @@ func (h *Handlers) handleGetTaskHealth(ctx context.Context, msg *ws.Message) (*w
 	response.Gate = h.taskHealthGate(ctx, task.ID)
 	response.PendingQuestions, response.PendingQuestionCount, response.PendingQuestionsTruncated = h.taskHealthPendingQuestions(ctx, task)
 	response.TransitionFailure, _ = h.taskSvc.GetTransitionFailure(ctx, task.ID)
+	response.OpenItems = h.openBlockingReviewItems(ctx, task.ID)
+	if response.OpenItems == nil {
+		response.OpenItems = []conductReviewOpenItem{}
+	}
+	response.ConductEvents = h.conductEvents(ctx, task.ID, 50)
 	return ws.NewResponse(msg.ID, msg.Action, response)
 }
 

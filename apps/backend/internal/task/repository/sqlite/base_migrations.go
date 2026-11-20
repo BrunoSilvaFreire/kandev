@@ -845,6 +845,17 @@ func (r *Repository) runMigrations(ctx context.Context) error {
 	// Delegated approval authority is additive: three ledger tables plus the
 	// provenance columns its decisions cite. See ensureDelegationSchema.
 	r.ensureDelegationSchema()
+	// The conduct ledger is append-only and additive; see ensureConductSchema.
+	if err := r.ensureConductSchema(); err != nil {
+		return err
+	}
+	// Structured completion evidence adds the observed command/artifact and
+	// outcome alongside the existing summary/reference columns. Additive and
+	// defaulted so legacy rows keep their prior, free-text evidence.
+	_ = r.migrate.Apply("task_completion_criteria.evidence_command", "ALTER TABLE task_completion_criteria ADD COLUMN evidence_command TEXT NOT NULL DEFAULT ''")
+	_ = r.migrate.Apply("task_completion_criteria.evidence_artifact", "ALTER TABLE task_completion_criteria ADD COLUMN evidence_artifact TEXT NOT NULL DEFAULT ''")
+	_ = r.migrate.Apply("task_completion_criteria.evidence_observed_result", "ALTER TABLE task_completion_criteria ADD COLUMN evidence_observed_result TEXT NOT NULL DEFAULT ''")
+	_ = r.migrate.Apply("task_completion_criteria.evidence_outcome", "ALTER TABLE task_completion_criteria ADD COLUMN evidence_outcome TEXT NOT NULL DEFAULT ''")
 
 	// Checked last so a failure on any required migration above --
 	// including this file's own marker_positions column -- fails startup

@@ -2787,6 +2787,18 @@ func (h *Handlers) handleStepComplete(ctx context.Context, msg *ws.Message) (*ws
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeForbidden, err.Error(),
 			coordinatorConflictFailure(err).Details())
 	}
+	// An open blocker or major review finding means the step is not finished,
+	// whatever the agent believes. Refuse before claiming the signal so a
+	// refusal cannot be mistaken for a recorded completion.
+	if openItems := h.openBlockingReviewItems(ctx, req.TaskID); len(openItems) > 0 {
+		detail := fmt.Sprintf("%d open review item(s); first: %s (%s)",
+			len(openItems), openItems[0].Title, openItems[0].Severity)
+		h.recordConduct(ctx, req.TaskID, req.SessionID, models.ConductRuleOpenItems, models.ConductKindOpenItemsBlock, detail)
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation,
+			fmt.Sprintf("cannot complete the step while %d review item(s) are open: %s (%s)",
+				len(openItems), openItems[0].Title, openItems[0].Severity),
+			map[string]interface{}{"open_items": openItems})
+	}
 
 	boundedHandoff, handoffTruncated := boundStepCompletionSignalField(strings.TrimSpace(req.Handoff))
 	boundedBlockers, blockersTruncated := boundStepCompletionSignalField(strings.TrimSpace(req.Blockers))

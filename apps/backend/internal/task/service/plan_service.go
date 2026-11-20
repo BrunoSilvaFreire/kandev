@@ -401,7 +401,7 @@ func (s *PlanService) upsertPlan(ctx context.Context, req CreatePlanRequest, req
 
 	latest, latestState, latestErr := s.readLatestRevisionDetailed(readCtx, req.TaskID)
 	var err error
-	req, err = s.guardAgentPlanWrite(req, headPlan, headState, headErr, latest, latestState, latestErr)
+	req, err = s.guardAgentPlanWrite(ctx, req, headPlan, headState, headErr, latest, latestState, latestErr)
 	if err != nil {
 		return planWriteOutcome{}, err
 	}

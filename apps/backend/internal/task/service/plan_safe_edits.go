@@ -23,6 +23,7 @@ const (
 	PlanErrorRevisionUnavailable     = "plan_revision_unavailable"
 	PlanErrorRevisionVersionRequired = "plan_revision_version_required"
 	PlanErrorAlreadyCurrent          = "plan_already_current"
+	PlanErrorApprovedImmutable       = "plan_approved_immutable"
 )
 
 var (
@@ -38,6 +39,7 @@ var (
 	ErrPlanRevisionChanged         = errors.New("plan revision changed")
 	ErrPlanRevisionUnavailable     = errors.New("plan revision could not be read")
 	ErrPlanRevisionVersionRequired = errors.New("plan revision version is required")
+	ErrPlanApprovedImmutable       = errors.New("approved plan is immutable to agent writes")
 )
 
 // PlanSafetyError is the structured, no-write failure returned by agent plan
@@ -83,6 +85,7 @@ func (s *PlanService) readLatestRevisionDetailed(
 // guardAgentPlanWrite validates a replacement against the HEAD snapshot that
 // upsertPlan already read while holding the task lock.
 func (s *PlanService) guardAgentPlanWrite(
+	ctx context.Context,
 	req CreatePlanRequest,
 	head *models.TaskPlan,
 	headState planHeadState,
@@ -102,6 +105,19 @@ func (s *PlanService) guardAgentPlanWrite(
 			return req, s.versionConflictError(req.TaskID, "")
 		}
 		return req, nil
+	}
+	// A human approval makes the head immutable to agent writes until the
+	// agent asks for an explicit new revision. The receipt is the only
+	// authority: no cached or inferred "approved" flag exists.
+	if !req.ForceNewRevision {
+		approved, approvalErr := s.approvedHead(ctx, req, head, latest, latestState)
+		if approvalErr != nil {
+			return req, s.headUnavailableError(req.TaskID, approvalErr)
+		}
+		if approved {
+			s.recordApprovedImmutable(ctx, req)
+			return req, s.approvedImmutableError(req.TaskID, head.WriteVersion)
+		}
 	}
 	if req.Mode == PlanWriteModeAppend {
 		return req, s.guardAgentAppend(req, head)
@@ -218,4 +234,65 @@ func (s *PlanService) verifyPlanHistory(
 		)
 	}
 	return nil
+}
+
+// planApprovalReceiptReader is the receipt authority the completion gate
+// already consults. Reusing it keeps "approved" single-sourced.
+type planApprovalReceiptReader interface {
+	HasApprovedTaskPlanRevision(ctx context.Context, taskID, revisionID, writeVersion string) (bool, error)
+}
+
+// approvedHead reports whether the current plan head has an unedited human
+// approval receipt. A read failure is returned so the caller fails closed.
+func (s *PlanService) approvedHead(
+	ctx context.Context,
+	req CreatePlanRequest,
+	head *models.TaskPlan,
+	latest *models.TaskPlanRevision,
+	latestState planRevisionState,
+) (bool, error) {
+	if head == nil || latestState != planRevisionFound || latest == nil || latest.ID == "" {
+		return false, nil
+	}
+	reader, ok := s.repo.(planApprovalReceiptReader)
+	if !ok {
+		return false, nil
+	}
+	return reader.HasApprovedTaskPlanRevision(ctx, req.TaskID, latest.ID, head.WriteVersion)
+}
+
+func (s *PlanService) approvedImmutableError(taskID, writeVersion string) error {
+	planErr := newPlanSafetyError(
+		PlanErrorApprovedImmutable, ErrPlanApprovedImmutable, taskID,
+		"Plan was not changed because this revision was approved. Write status or results to a task document, or request a new plan revision through approval.",
+		"Use write_task_document_kandev for notes/results; use update_task_plan_kandev(new_revision=true) for a genuine plan change.",
+	)
+	planErr.CurrentVersion = writeVersion
+	return planErr
+}
+
+// recordApprovedImmutable appends the refusal to the conduct ledger. The
+// refusal itself never depends on this write succeeding.
+func (s *PlanService) recordApprovedImmutable(ctx context.Context, req CreatePlanRequest) {
+	recorder, ok := s.repo.(interface {
+		AppendConductEvent(ctx context.Context, event *models.ConductEvent) error
+	})
+	if !ok {
+		return
+	}
+	actor := req.AuthorSessionID
+	if actor == "" {
+		actor = createdByAgent
+	}
+	if err := recorder.AppendConductEvent(ctx, &models.ConductEvent{
+		TaskID:    req.TaskID,
+		SessionID: req.AuthorSessionID,
+		Rule:      models.ConductRulePlanImmutability,
+		Kind:      models.ConductKindPlanImmutableViolation,
+		Actor:     actor,
+		Detail:    "agent attempted to change a human-approved plan head",
+	}); err != nil {
+		s.logger.Warn("failed to record plan immutability refusal",
+			zap.String("task_id", req.TaskID), zap.Error(err))
+	}
 }
