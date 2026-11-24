@@ -584,7 +584,6 @@ export type TaskPlanCommentSnapshot = {
 
 export type TaskPlanCommentRef = Pick<TaskPlanComment, "id" | "version">;
 
-
 /** A single anchored stop in a code walkthrough. */
 export type WalkthroughStep = {
   title?: string;
