@@ -250,8 +250,9 @@ type Adapter struct {
 
 	// Tool call tracking for result normalization
 	// Maps toolCallId -> NormalizedPayload so we can update with results
-	activeToolCalls    map[string]*streams.NormalizedPayload
-	contextCompactions map[string]*streams.NormalizedPayload
+	activeToolCalls                map[string]*streams.NormalizedPayload
+	antigravityPermissionToolNames map[permissionToolNameKey]permissionToolName
+	contextCompactions             map[string]*streams.NormalizedPayload
 	// cursorTaskMetaBySession stores Cursor's non-standard `cursor/task`
 	// metadata until the matching subagent tool_call appears, keyed by session
 	// then wire tool-call ID. An entry is drained either when its tool_call
@@ -576,35 +577,36 @@ func NewAdapter(cfg *shared.Config, log *logger.Logger) *Adapter {
 	l := log.WithFields(zap.String("adapter", "acp"), zap.String("agent_id", cfg.AgentID))
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &Adapter{
-		cfg:                        cfg,
-		logger:                     l,
-		agentID:                    cfg.AgentID,
-		copilotNativeSessionEvents: cfg.CopilotNativeSessionEvents && cfg.AgentID == copilotAgentID,
-		backgroundWorkEnabled:      cfg.AgentBackgroundWorkEnabled,
-		normalizer:                 NewNormalizerWithBackgroundWork(cfg.AgentID, cfg.AgentBackgroundWorkEnabled),
-		dialect:                    newACPDialect(cfg.AgentID),
-		updatesCh:                  make(chan AgentEvent, 100),
-		notifQueue:                 make(chan notifWork, notifQueueCapacity),
-		activeToolCalls:            make(map[string]*streams.NormalizedPayload),
-		contextCompactions:         make(map[string]*streams.NormalizedPayload),
-		openCodePluginClaims:       make(map[string]opencodeplugin.Claim),
-		cursorTaskMetaBySession:    make(map[string]map[string]cursorTaskMeta),
-		toolCallParents:            make(map[string]string),
-		handoffProtectedToolCalls:  make(map[string]struct{}),
-		activeMonitors:             make(map[string]map[string]string),
-		pendingWakeups:             make(map[string]*pendingWakeup),
-		usageBySession:             make(map[string]*usageTracker),
-		contextSamples:             make(map[string]contextWindowSample),
-		nativeGaugeMaxSize:         make(map[string]int64),
-		attachMgr:                  shared.NewAttachmentManager(cfg.WorkDir, l.Zap()),
-		promptGate:                 make(chan struct{}, 1),
-		asyncTurnFinalizers:        make(map[string]*asyncTurnFinalizer),
-		cancelJoinTimeout:          cfg.PromptCancelJoinTimeout,
-		asyncTurnEpochs:            make(map[string]uint64),
-		turnStartedAt:              make(map[string]time.Time),
-		lifetimeCtx:                ctx,
-		lifetimeCancel:             cancel,
-		closedCh:                   make(chan struct{}),
+		cfg:                            cfg,
+		logger:                         l,
+		agentID:                        cfg.AgentID,
+		copilotNativeSessionEvents:     cfg.CopilotNativeSessionEvents && cfg.AgentID == copilotAgentID,
+		backgroundWorkEnabled:          cfg.AgentBackgroundWorkEnabled,
+		normalizer:                     NewNormalizerWithBackgroundWork(cfg.AgentID, cfg.AgentBackgroundWorkEnabled),
+		dialect:                        newACPDialect(cfg.AgentID),
+		updatesCh:                      make(chan AgentEvent, 100),
+		notifQueue:                     make(chan notifWork, notifQueueCapacity),
+		activeToolCalls:                make(map[string]*streams.NormalizedPayload),
+		antigravityPermissionToolNames: make(map[permissionToolNameKey]permissionToolName),
+		contextCompactions:             make(map[string]*streams.NormalizedPayload),
+		openCodePluginClaims:           make(map[string]opencodeplugin.Claim),
+		cursorTaskMetaBySession:        make(map[string]map[string]cursorTaskMeta),
+		toolCallParents:                make(map[string]string),
+		handoffProtectedToolCalls:      make(map[string]struct{}),
+		activeMonitors:                 make(map[string]map[string]string),
+		pendingWakeups:                 make(map[string]*pendingWakeup),
+		usageBySession:                 make(map[string]*usageTracker),
+		contextSamples:                 make(map[string]contextWindowSample),
+		nativeGaugeMaxSize:             make(map[string]int64),
+		attachMgr:                      shared.NewAttachmentManager(cfg.WorkDir, l.Zap()),
+		promptGate:                     make(chan struct{}, 1),
+		asyncTurnFinalizers:            make(map[string]*asyncTurnFinalizer),
+		cancelJoinTimeout:              cfg.PromptCancelJoinTimeout,
+		asyncTurnEpochs:                make(map[string]uint64),
+		turnStartedAt:                  make(map[string]time.Time),
+		lifetimeCtx:                    ctx,
+		lifetimeCancel:                 cancel,
+		closedCh:                       make(chan struct{}),
 	}
 	a.shellSnapshotTimer = time.NewTimer(shellSnapshotInterval)
 	a.shellSnapshotTimer.Stop()

@@ -236,6 +236,7 @@ func (a *Adapter) trackToolCallPayload(
 		a.trackCodexSubagentControlLocked(sessionID, toolCallID, payload)
 		a.trackCopilotSubagentCallLocked(sessionID, toolCallID, payload)
 		a.applyPendingCursorTaskMetaLocked(sessionID, toolCallID, payload)
+		a.trackAntigravityPermissionToolNameLocked(sessionID, call)
 		if !isTerminalToolStatus(string(call.Status)) {
 			a.activeToolCalls[toolCallID] = payload
 		}
@@ -935,6 +936,9 @@ func (a *Adapter) convertToolCallResultUpdateForGeneration(
 	}
 
 	if isTerminal {
+		delete(a.antigravityPermissionToolNames, permissionToolNameKey{
+			sessionID: sessionID, toolCallID: toolCallID,
+		})
 		if payload == nil || !payload.IsActiveBackgroundWork() {
 			delete(a.activeToolCalls, emittedToolCallID)
 			a.forgetPromptHandoffToolLocked(emittedToolCallID)
