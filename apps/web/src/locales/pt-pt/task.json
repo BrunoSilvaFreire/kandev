@@ -1956,6 +1956,7 @@
   "resumeHandoffFailed": "Não foi possível retomar com handoff.",
   "resumeHandoffNotSent": "Não foi possível enviar o handoff, por isso foi colocado no compositor.",
   "resumeHandoffPanelDescription": "Extrair uma transferência e iniciar um contexto novo para esta sessão.",
+  "resumeHandoffTaskCompleted": "A tarefa está concluída. Mova a tarefa para um passo de trabalho antes de retomar a sessão.",
   "resumeSession": "Retomar a sessão",
   "resumeTree": "Retomar a árvore",
   "resuming": "A retomar...",

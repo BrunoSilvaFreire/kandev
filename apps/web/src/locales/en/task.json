@@ -1956,6 +1956,7 @@
   "resumeHandoffFailed": "Could not resume with handoff.",
   "resumeHandoffNotSent": "The handoff could not be sent, so it was placed in the composer.",
   "resumeHandoffPanelDescription": "Extract a handoff and start a fresh context for this session.",
+  "resumeHandoffTaskCompleted": "Task is completed. Move the task to a working step before resuming its session.",
   "resumeSession": "Resume session",
   "resumeTree": "Resume tree",
   "resuming": "Resuming...",

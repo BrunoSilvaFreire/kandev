@@ -4,6 +4,7 @@ import { ApiError } from "@/lib/api/client";
 import {
   CACHE_EXPIRY_MS,
   isResumeHandoffCandidate,
+  parsePromptDispatchFailure,
   useResumeWithHandoff,
 } from "./use-resume-with-handoff";
 
@@ -37,6 +38,7 @@ const RESUME_FAILED_ERROR = "task:resumeHandoffFailed";
 const EXTRACT_FAILED_ERROR = "task:resumeHandoffCouldNotExtract";
 const CONTEXT_RESET_FAILED_ERROR = "task:resumeHandoffContextResetFailed";
 const HANDOFF_NOT_SENT_ERROR = "task:resumeHandoffNotSent";
+const TASK_COMPLETED_ERROR = "task:resumeHandoffTaskCompleted";
 
 function candidateInput(overrides: Partial<Parameters<typeof isResumeHandoffCandidate>[0]> = {}) {
   return {
@@ -104,7 +106,7 @@ describe("useResumeWithHandoff", () => {
     expect(result.current.isRunning).toBe(false);
   });
 
-  it("hands off prompt to caller when sent is false", async () => {
+  it("hands off prompt and clears context window when sent is false", async () => {
     mocks.resumeWithHandoff.mockResolvedValue({
       handoff: HANDOFF_TEXT,
       prompt: COMPOSED_PROMPT,
@@ -121,7 +123,7 @@ describe("useResumeWithHandoff", () => {
     });
 
     expect(success).toBe(false);
-    expect(mocks.clearContextWindow).not.toHaveBeenCalled();
+    expect(mocks.clearContextWindow).toHaveBeenCalledWith(SESSION_ID);
     expect(onHandoffNotSent).toHaveBeenCalledWith(COMPOSED_PROMPT);
     expect(result.current.error).toBe(HANDOFF_NOT_SENT_ERROR);
   });
@@ -215,5 +217,160 @@ describe("useResumeWithHandoff context reset errors", () => {
     expect(success).toBe(false);
     expect(mocks.clearContextWindow).not.toHaveBeenCalled();
     expect(result.current.error).toBe(CONTEXT_RESET_FAILED_ERROR);
+  });
+});
+
+describe("useResumeWithHandoff 502 dispatch errors", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+
+  it("recovers prompt to composer and clears context window on 502 prompt_dispatch_failed", async () => {
+    mocks.resumeWithHandoff.mockRejectedValue(
+      new ApiError("prompt_dispatch_failed", 502, {
+        error: "prompt_dispatch_failed",
+        error_code: "prompt_dispatch_failed",
+        sent: false,
+        handoff: HANDOFF_TEXT,
+        prompt: COMPOSED_PROMPT,
+        attached: [{ session_id: "prior-1", label: "Prior session" }],
+      }),
+    );
+    const onHandoffNotSent = vi.fn();
+    const { result } = renderHook(() =>
+      useResumeWithHandoff(TASK_ID, SESSION_ID, { onHandoffNotSent }),
+    );
+
+    let success: boolean | undefined;
+    await act(async () => {
+      success = await result.current.run();
+    });
+
+    expect(success).toBe(false);
+    expect(mocks.clearContextWindow).toHaveBeenCalledWith(SESSION_ID);
+    expect(onHandoffNotSent).toHaveBeenCalledWith(COMPOSED_PROMPT);
+    expect(result.current.error).toBe(HANDOFF_NOT_SENT_ERROR);
+  });
+
+  it("falls back to handoff text on 502 prompt_dispatch_failed when prompt is absent", async () => {
+    mocks.resumeWithHandoff.mockRejectedValue(
+      new ApiError("prompt_dispatch_failed", 502, {
+        error_code: "prompt_dispatch_failed",
+        sent: false,
+        handoff: HANDOFF_TEXT,
+      }),
+    );
+    const onHandoffNotSent = vi.fn();
+    const { result } = renderHook(() =>
+      useResumeWithHandoff(TASK_ID, SESSION_ID, { onHandoffNotSent }),
+    );
+
+    let success: boolean | undefined;
+    await act(async () => {
+      success = await result.current.run();
+    });
+
+    expect(success).toBe(false);
+    expect(mocks.clearContextWindow).toHaveBeenCalledWith(SESSION_ID);
+    expect(onHandoffNotSent).toHaveBeenCalledWith(HANDOFF_TEXT);
+    expect(result.current.error).toBe(HANDOFF_NOT_SENT_ERROR);
+  });
+
+  it("clears context window and shows generic error on 502 prompt_dispatch_failed with no prompt body", async () => {
+    mocks.resumeWithHandoff.mockRejectedValue(
+      new ApiError("prompt_dispatch_failed", 502, {
+        error_code: "prompt_dispatch_failed",
+        sent: false,
+      }),
+    );
+    const onHandoffNotSent = vi.fn();
+    const { result } = renderHook(() =>
+      useResumeWithHandoff(TASK_ID, SESSION_ID, { onHandoffNotSent }),
+    );
+
+    let success: boolean | undefined;
+    await act(async () => {
+      success = await result.current.run();
+    });
+
+    expect(success).toBe(false);
+    expect(mocks.clearContextWindow).toHaveBeenCalledWith(SESSION_ID);
+    expect(onHandoffNotSent).not.toHaveBeenCalled();
+    expect(result.current.error).toBe(RESUME_FAILED_ERROR);
+  });
+
+  it("does not clear context window on a bare proxy 502 without dispatch payload", async () => {
+    mocks.resumeWithHandoff.mockRejectedValue(new ApiError("Bad Gateway", 502, null));
+    const onHandoffNotSent = vi.fn();
+    const { result } = renderHook(() =>
+      useResumeWithHandoff(TASK_ID, SESSION_ID, { onHandoffNotSent }),
+    );
+
+    let success: boolean | undefined;
+    await act(async () => {
+      success = await result.current.run();
+    });
+
+    expect(success).toBe(false);
+    expect(mocks.clearContextWindow).not.toHaveBeenCalled();
+    expect(onHandoffNotSent).not.toHaveBeenCalled();
+    expect(result.current.error).toBe(RESUME_FAILED_ERROR);
+  });
+});
+
+describe("useResumeWithHandoff completed task errors", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+
+  it("sets task completed error when ApiError has errorCode task_completed", async () => {
+    mocks.resumeWithHandoff.mockRejectedValue(
+      new ApiError("task_completed", 409, {
+        error: "task_completed",
+        error_code: "task_completed",
+        message: "Task is completed. Move the task to a working step before resuming its session.",
+      }),
+    );
+    const { result } = renderHook(() => useResumeWithHandoff(TASK_ID, SESSION_ID));
+
+    let success: boolean | undefined;
+    await act(async () => {
+      success = await result.current.run();
+    });
+
+    expect(success).toBe(false);
+    expect(mocks.clearContextWindow).not.toHaveBeenCalled();
+    expect(result.current.error).toBe(TASK_COMPLETED_ERROR);
+  });
+});
+
+describe("parsePromptDispatchFailure", () => {
+  it("reads handoff, prompt, and valid attached entries from a 502 ApiError", () => {
+    const err = new ApiError("prompt_dispatch_failed", 502, {
+      error_code: "prompt_dispatch_failed",
+      sent: false,
+      handoff: HANDOFF_TEXT,
+      prompt: COMPOSED_PROMPT,
+      attached: [
+        { session_id: "s-1", label: "Session 1" },
+        { session_id: 123, label: "Invalid" },
+      ],
+    });
+    expect(parsePromptDispatchFailure(err)).toEqual({
+      handoff: HANDOFF_TEXT,
+      prompt: COMPOSED_PROMPT,
+      attached: [{ session_id: "s-1", label: "Session 1" }],
+    });
+  });
+
+  it("returns null for non-dispatch errors", () => {
+    expect(parsePromptDispatchFailure(new Error("boom"))).toBeNull();
+    expect(
+      parsePromptDispatchFailure(
+        new ApiError("task_completed", 409, { error_code: "task_completed" }),
+      ),
+    ).toBeNull();
   });
 });

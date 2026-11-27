@@ -1956,6 +1956,7 @@
   "resumeHandoffFailed": "無法使用交接繼續。",
   "resumeHandoffNotSent": "無法傳送交接內容，已將其放入輸入框。",
   "resumeHandoffPanelDescription": "為此工作階段提取交接內容並啟動全新上下文。",
+  "resumeHandoffTaskCompleted": "任務已完成。在恢復工作階段之前，請將任務移至工作步驟。",
   "resumeSession": "恢復工作階段",
   "resumeTree": "恢復任務樹",
   "resuming": "正在恢復…",

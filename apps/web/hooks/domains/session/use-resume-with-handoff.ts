@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useAppStore } from "@/components/state-provider";
-import { resumeWithHandoff, type HandoffRequestOptions } from "@/lib/api/domains/session-api";
+import {
+  resumeWithHandoff,
+  type HandoffAttachment,
+  type HandoffRequestOptions,
+} from "@/lib/api/domains/session-api";
 import { ApiError } from "@/lib/api/client";
 import { CACHE_EXPIRY_MS } from "@/lib/usage/efficiency";
 import type { TaskSessionState } from "@/lib/types/http";
@@ -49,6 +53,83 @@ export type ResumeWithHandoffResult = {
   clearError: () => void;
 };
 
+export type PromptDispatchFailureBody = {
+  handoff?: string;
+  prompt?: string;
+  attached?: HandoffAttachment[];
+};
+
+function parseHandoffAttachments(raw: unknown): HandoffAttachment[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const items = raw.filter(
+    (entry): entry is HandoffAttachment =>
+      Boolean(entry) &&
+      typeof entry === "object" &&
+      typeof (entry as { session_id?: unknown }).session_id === "string" &&
+      typeof (entry as { label?: unknown }).label === "string",
+  );
+  return items.length > 0 ? items : undefined;
+}
+
+const DISPATCH_FAILURE_KEYS = ["prompt", "handoff", "attached", "sent"] as const;
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" ? (value as Record<string, unknown>) : null;
+}
+
+function hasDispatchFailureFields(body: Record<string, unknown>): boolean {
+  return DISPATCH_FAILURE_KEYS.some((key) => key in body);
+}
+
+/**
+ * Extracts the preserved handoff payload from a 502 `prompt_dispatch_failed`
+ * `ApiError` so the caller can recover the composed prompt into the composer.
+ */
+export function parsePromptDispatchFailure(err: unknown): PromptDispatchFailureBody | null {
+  if (!(err instanceof ApiError)) return null;
+  const body = asRecord(err.body);
+  const isDispatchError =
+    err.errorCode === "prompt_dispatch_failed" ||
+    (err.status === 502 && body !== null && hasDispatchFailureFields(body));
+  if (!isDispatchError) return null;
+  return {
+    handoff: typeof body?.handoff === "string" ? body.handoff : undefined,
+    prompt: typeof body?.prompt === "string" ? body.prompt : undefined,
+    attached: parseHandoffAttachments(body?.attached),
+  };
+}
+
+function mapResumeError(errorCode: string | undefined): string {
+  switch (errorCode) {
+    case "extraction_failed":
+      return t("task:resumeHandoffCouldNotExtract");
+    case "context_reset_failed":
+      return t("task:resumeHandoffContextResetFailed");
+    case "task_completed":
+      return t("task:resumeHandoffTaskCompleted");
+    default:
+      return t("task:resumeHandoffFailed");
+  }
+}
+
+function handleUnsentHandoff(
+  sessionId: string,
+  recoveredPrompt: string,
+  clearContextWindow: (sessionId: string) => void,
+  onHandoffNotSent: ((composedPrompt: string) => void) | undefined,
+  setError: (message: string) => void,
+) {
+  // The backend resets the live agent context before dispatching the handoff
+  // prompt, so a dispatch failure still leaves the context empty.
+  clearContextWindow(sessionId);
+  if (recoveredPrompt) {
+    onHandoffNotSent?.(recoveredPrompt);
+    setError(t("task:resumeHandoffNotSent"));
+    return;
+  }
+  setError(t("task:resumeHandoffFailed"));
+}
+
 /**
  * Delegates to the backend's ResumeWithHandoff endpoint, which extracts a
  * facts-only handoff from the transcript, resets the live agent's context, and
@@ -80,8 +161,13 @@ export function useResumeWithHandoff(
       try {
         const result = await resumeWithHandoff(sessionId, request);
         if (!result.sent) {
-          onHandoffNotSent?.(result.prompt);
-          setError(t("task:resumeHandoffNotSent"));
+          handleUnsentHandoff(
+            sessionId,
+            result.prompt || result.handoff || "",
+            clearContextWindow,
+            onHandoffNotSent,
+            setError,
+          );
           return false;
         }
         clearContextWindow(sessionId);
@@ -91,14 +177,19 @@ export function useResumeWithHandoff(
         // are logged rather than shown; the offer shows stable translated copy.
         // i18n-exempt: operator diagnostic; the user sees translated copy.
         console.error("Resume with handoff failed", err);
-        const errorCode = err instanceof ApiError ? err.errorCode : undefined;
-        if (errorCode === "extraction_failed") {
-          setError(t("task:resumeHandoffCouldNotExtract"));
-        } else if (errorCode === "context_reset_failed") {
-          setError(t("task:resumeHandoffContextResetFailed"));
-        } else {
-          setError(t("task:resumeHandoffFailed"));
+        const dispatchFailure = parsePromptDispatchFailure(err);
+        if (dispatchFailure) {
+          handleUnsentHandoff(
+            sessionId,
+            dispatchFailure.prompt || dispatchFailure.handoff || "",
+            clearContextWindow,
+            onHandoffNotSent,
+            setError,
+          );
+          return false;
         }
+        const errorCode = err instanceof ApiError ? err.errorCode : undefined;
+        setError(mapResumeError(errorCode));
         return false;
       } finally {
         setIsRunning(false);

@@ -1956,6 +1956,7 @@
   "resumeHandoffFailed": "无法使用交接继续。",
   "resumeHandoffNotSent": "无法发送交接内容，已将其放入输入框。",
   "resumeHandoffPanelDescription": "为此会话提取交接内容并启动全新上下文。",
+  "resumeHandoffTaskCompleted": "任务已完成。在恢复会话之前，请将任务移至工作步骤。",
   "resumeSession": "恢复会话",
   "resumeTree": "恢复任务树",
   "resuming": "正在恢复…",
