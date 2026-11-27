@@ -9,12 +9,20 @@ import (
 
 	"github.com/kandev/kandev/internal/task/models"
 	workflowmove "github.com/kandev/kandev/internal/workflow/move"
+	v1 "github.com/kandev/kandev/pkg/api/v1"
 	"go.uber.org/zap"
 )
 
 const (
 	// ResumeHandoffAgentID is the builtin utility agent for extracting factual resume handoffs.
 	ResumeHandoffAgentID = "builtin-extract-resume-handoff"
+
+	resumeHandoffInstructionsHeader = "## Current instructions (authoritative)\n\n" +
+		"Follow these instructions for this turn. If anything in the prior-session context below " +
+		"(including previous objectives, plans, or next steps) conflicts with or is superseded by " +
+		"these instructions, these instructions take precedence."
+
+	resumeHandoffContextHeader = "## Prior-session context (background only, subordinate to instructions above)"
 )
 
 var (
@@ -24,11 +32,17 @@ var (
 	// ErrSessionNotEligible is returned when a session is not in WAITING_FOR_INPUT state or has no live agent execution.
 	ErrSessionNotEligible = errors.New("session not eligible for resume with handoff")
 
+	// ErrTaskCompleted is returned when the session's task is completed or sits in a terminal workflow step.
+	ErrTaskCompleted = errors.New("task is completed; move it to a working step before resuming")
+
 	// ErrExtractionFailed is returned when the sessionless utility prompt execution fails.
 	ErrExtractionFailed = errors.New("failed to extract resume handoff")
 
 	// ErrContextResetFailed is returned when resetting the live agent context fails.
 	ErrContextResetFailed = errors.New("failed to reset agent context")
+
+	// ErrPromptDispatchFailed is returned when the context reset succeeded but dispatching the resumed prompt failed.
+	ErrPromptDispatchFailed = errors.New("failed to dispatch resume handoff prompt")
 
 	// ErrProviderUnavailable is returned when the session's provider quota is exhausted.
 	ErrProviderUnavailable = errors.New("provider quota exhausted")
@@ -76,13 +90,15 @@ func formatHandoffTranscript(messages []*models.Message) string {
 }
 
 // composeResumeHandoffPrompt formats the final prompt sent to the fresh session context.
-// When instructions is non-empty, it appends an "## Additional instructions" section per D3.
+// When instructions is non-empty, it places the caller's instructions first as authoritative
+// and clearly subordinates the extracted prior-session context below them.
 func composeResumeHandoffPrompt(handoff, instructions string) string {
 	trimmedInstructions := strings.TrimSpace(instructions)
 	if trimmedInstructions == "" {
 		return handoff
 	}
-	return fmt.Sprintf("%s\n\n## Additional instructions\n\n%s", handoff, trimmedInstructions)
+	return fmt.Sprintf("%s\n\n%s\n\n---\n\n%s\n\n%s",
+		resumeHandoffInstructionsHeader, trimmedInstructions, resumeHandoffContextHeader, handoff)
 }
 
 // extractResumeHandoff builds the bounded extraction input for a session and
@@ -121,6 +137,15 @@ func (s *Service) validateResumeHandoffEligibility(ctx context.Context, session 
 	if session.State != models.TaskSessionStateWaitingForInput || session.IsPassthrough {
 		return ErrSessionNotEligible
 	}
+	if s.repo != nil && session.TaskID != "" {
+		task, err := s.repo.GetTask(ctx, session.TaskID)
+		if err != nil {
+			return fmt.Errorf("failed to load task: %w", err)
+		}
+		if task != nil && (task.State == v1.TaskStateCompleted || s.workflowStepIsTerminal(ctx, task.WorkflowStepID)) {
+			return ErrTaskCompleted
+		}
+	}
 	hasRunning, hasErr := s.repo.HasExecutorRunningRow(ctx, session.ID)
 	if hasErr != nil || !hasRunning {
 		return ErrSessionNotEligible
@@ -150,6 +175,9 @@ func (s *Service) ResumeWithHandoff(ctx context.Context, sessionID string, req H
 	if err != nil {
 		return ResumeHandoffResult{}, fmt.Errorf("session not found: %w", err)
 	}
+	if session == nil {
+		return ResumeHandoffResult{}, fmt.Errorf("session not found")
+	}
 
 	if err := s.validateResumeHandoffEligibility(ctx, session); err != nil {
 		return ResumeHandoffResult{}, err
@@ -162,7 +190,10 @@ func (s *Service) ResumeWithHandoff(ctx context.Context, sessionID string, req H
 	handoff, inputChars, err := s.extractResumeHandoff(ctx, sessionID, req)
 	if err != nil {
 		s.logHandoffFailure("resume", sessionID, req, inputChars, err)
-		return ResumeHandoffResult{}, ErrExtractionFailed
+		if errors.Is(err, ErrExtractionFailed) {
+			return ResumeHandoffResult{}, err
+		}
+		return ResumeHandoffResult{}, fmt.Errorf("%w: %w", ErrExtractionFailed, err)
 	}
 	s.logHandoffSuccess("resume", sessionID, req, inputChars)
 
@@ -194,7 +225,7 @@ func (s *Service) ResumeWithHandoff(ctx context.Context, sessionID string, req H
 			Prompt:   composedPrompt,
 			Sent:     false,
 			Attached: attached,
-		}, nil
+		}, fmt.Errorf("%w: %w", ErrPromptDispatchFailed, promptErr)
 	}
 
 	return ResumeHandoffResult{
@@ -225,7 +256,10 @@ func (s *Service) DraftHandoff(ctx context.Context, sessionID string, req Handof
 	handoff, inputChars, err := s.extractResumeHandoff(ctx, sessionID, req)
 	if err != nil {
 		s.logHandoffFailure("draft", sessionID, req, inputChars, err)
-		return HandoffDraftResult{}, ErrExtractionFailed
+		if errors.Is(err, ErrExtractionFailed) {
+			return HandoffDraftResult{}, err
+		}
+		return HandoffDraftResult{}, fmt.Errorf("%w: %w", ErrExtractionFailed, err)
 	}
 	s.logHandoffSuccess("draft", sessionID, req, inputChars)
 	return HandoffDraftResult{

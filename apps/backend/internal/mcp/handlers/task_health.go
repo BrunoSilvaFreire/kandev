@@ -130,6 +130,9 @@ func (h *Handlers) handleResumeSessionWithHandoff(ctx context.Context, msg *ws.M
 	if err != nil {
 		return h.resumeHandoffErrorResponse(ctx, msg, req.SessionID, err)
 	}
+	if !result.Sent {
+		return h.resumeHandoffErrorResponse(ctx, msg, req.SessionID, orchestrator.ErrPromptDispatchFailed)
+	}
 	return ws.NewResponse(msg.ID, msg.Action, result)
 }
 
@@ -289,6 +292,9 @@ func (h *Handlers) resumeHandoffErrorResponse(ctx context.Context, msg *ws.Messa
 	case errors.Is(err, repoerrors.ErrTaskNotFound), errors.Is(err, sql.ErrNoRows),
 		strings.Contains(err.Error(), "session not found"):
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "not found", nil)
+	case errors.Is(err, orchestrator.ErrTaskCompleted):
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_completed",
+			map[string]interface{}{"error_code": "task_completed"})
 	case errors.Is(err, orchestrator.ErrSessionNotEligible):
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "not_eligible",
 			map[string]interface{}{"error_code": "not_eligible"})
@@ -304,6 +310,9 @@ func (h *Handlers) resumeHandoffErrorResponse(ctx context.Context, msg *ws.Messa
 	case errors.Is(err, orchestrator.ErrContextResetFailed):
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "context_reset_failed",
 			map[string]interface{}{"error_code": "context_reset_failed"})
+	case errors.Is(err, orchestrator.ErrPromptDispatchFailed):
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "prompt_dispatch_failed",
+			map[string]interface{}{"error_code": "prompt_dispatch_failed"})
 	default:
 		h.logger.Error("resume with handoff failed", zap.String("session_id", sessionID), zap.Error(err))
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "failed to resume with handoff", nil)

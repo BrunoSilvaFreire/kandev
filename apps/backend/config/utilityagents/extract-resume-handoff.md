@@ -13,12 +13,16 @@ can continue the work without reading the original conversation.
    conversation.
 4. Include the previous agent's planned next steps only if it explicitly stated
    them. If it did not, write "Previous agent did not document planned next
-   steps."
-5. The input has up to three headed parts: "## Source conversation",
-   "## Attached by user", and "## Discovery material". Facts taken from
-   "## Attached by user" belong only under "Attached context:"; facts taken
-   from "## Discovery material" belong only under "Discovered context:". Never
-   repeat those facts in the source sections.
+   steps." When "## User instructions for extraction" is present, note that
+   prior planned next steps are historical context only and superseded wherever
+   they conflict with the caller's new instructions.
+5. The input has up to four headed parts: "## Source conversation",
+   "## User instructions for extraction", "## Attached by user", and
+   "## Discovery material". Use "## User instructions for extraction" only to
+   prioritize relevant historical facts; do not override or rewrite the user's
+   instructions. Facts taken from "## Attached by user" belong only under
+   "Attached context:"; facts taken from "## Discovery material" belong only
+   under "Discovered context:". Never repeat those facts in the source sections.
 6. When a part is absent, or you use none of its facts, write "none".
 
 ## Output Format:

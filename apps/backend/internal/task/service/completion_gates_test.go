@@ -158,6 +158,74 @@ func TestCompletionGateEntryPoints(t *testing.T) {
 	}
 }
 
+func TestCompletionGateMoveOutOfDoneReopensVerifiedCriteria(t *testing.T) {
+	ctx := authn.WithIdentity(context.Background(), authn.Identity{UserID: "user-1", Role: authn.RoleAdmin, Synthetic: true})
+	svc, _, repo := createTestService(t)
+	seedMoveWorkflows(t, ctx, repo)
+	seedMoveSteps(svc)
+	getter := svc.workflowStepGetter.(*fakeWorkflowStepGetter)
+	getter.steps["step-done"] = &wfmodels.WorkflowStep{
+		ID: "step-done", WorkflowID: "wf-source", Name: "Done", Position: 2, CompleteTaskOnEnter: true,
+	}
+
+	createMoveTask(t, ctx, repo, "task-reentry", "wf-source", "step-source", nil)
+	criteria, err := svc.SetTaskCompletionCriteria(ctx, "task-reentry", SetTaskCompletionCriteriaRequest{
+		Criteria: []models.TaskCompletionCriterion{{
+			ID:              "c1",
+			Description:     "Implementation verified",
+			EvidenceSubject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidenceArtifact, ID: "art-1"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("set criteria: %v", err)
+	}
+	verified, err := svc.VerifyTaskCompletionCriterion(ctx, "task-reentry", VerifyTaskCompletionCriterionRequest{
+		ExpectedRevision: criteria.Revision,
+		CriterionID:      "c1",
+		Evidence: models.TaskCompletionEvidence{
+			Subject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidenceArtifact, ID: "art-1", Revision: "rev-1"},
+			Summary: "verified",
+		},
+	})
+	if err != nil || verified.Blocked {
+		t.Fatalf("verify criterion: snapshot=%+v err=%v", verified, err)
+	}
+
+	// Move to Done (succeeds because criterion is verified).
+	if _, err := svc.MoveTask(ctx, "task-reentry", "wf-source", "step-done", 0); err != nil {
+		t.Fatalf("move to done: %v", err)
+	}
+
+	// Move back from Done into working step: criteria must be unverified.
+	if _, err := svc.MoveTask(ctx, "task-reentry", "wf-source", "step-source", 0); err != nil {
+		t.Fatalf("move out of done: %v", err)
+	}
+
+	gate, err := svc.GetTaskCompletionGate(ctx, "task-reentry")
+	if err != nil {
+		t.Fatalf("get gate after reopen: %v", err)
+	}
+	if !gate.Blocked {
+		t.Fatalf("expected completion gate to be blocked after Done re-entry, got %+v", gate)
+	}
+	if len(gate.Criteria) != 1 || gate.Criteria[0].VerifiedRevision != 0 || gate.Criteria[0].Evidence != nil {
+		t.Fatalf("expected criterion to be unverified after Done re-entry, got %+v", gate.Criteria)
+	}
+
+	// Moving back to Done without re-verifying must be rejected by the completion gate.
+	if _, err := svc.MoveTask(ctx, "task-reentry", "wf-source", "step-done", 0); !errors.Is(err, repoerrors.ErrTaskCompletionGateBlocked) {
+		t.Fatalf("expected ErrTaskCompletionGateBlocked when re-completing unverified task, got %v", err)
+	}
+
+	history, err := svc.ListTaskCompletionGateHistory(ctx, "task-reentry")
+	if err != nil {
+		t.Fatalf("list history: %v", err)
+	}
+	if len(history) == 0 || history[len(history)-1].Action != "criteria_reopened" {
+		t.Fatalf("expected latest history action criteria_reopened, got %+v", history)
+	}
+}
+
 func TestCompletionGateExactCommandsUseTaskVersionClaimFenceAndReplay(t *testing.T) {
 	ctx := authn.WithIdentity(context.Background(), authn.Identity{UserID: "user-1", Role: authn.RoleAdmin, Synthetic: true})
 	svc, _, repo := createTestService(t)

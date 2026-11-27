@@ -476,12 +476,18 @@ func safeSessionResumeError(err error) string {
 	switch {
 	case errors.Is(err, ErrSessionResumeApprovalTargetStale), errors.Is(err, ErrSessionNotEligible):
 		return "target session is no longer eligible"
+	case errors.Is(err, ErrTaskCompleted):
+		return "target task is completed"
 	case errors.Is(err, ErrProviderUnavailable):
 		return "target provider is unavailable"
 	case errors.Is(err, ErrInvalidHandoffRequest):
 		return "handoff request is invalid"
 	case errors.Is(err, ErrExtractionFailed), errors.Is(err, ErrResumeHandoffEmpty):
 		return "handoff extraction failed"
+	case errors.Is(err, ErrContextResetFailed):
+		return "agent context reset failed"
+	case errors.Is(err, ErrPromptDispatchFailed):
+		return "resume prompt dispatch failed"
 	default:
 		return "resume failed"
 	}

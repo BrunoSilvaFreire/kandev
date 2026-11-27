@@ -189,7 +189,7 @@ func TestDraftHandoff_NoResetNoPrompt(t *testing.T) {
 	result, err := svc.DraftHandoff(ctx, "session-draft", HandoffRequest{Instructions: "proceed"})
 	require.NoError(t, err)
 	assert.Equal(t, "Extracted facts", result.Handoff)
-	assert.Equal(t, "Extracted facts\n\n## Additional instructions\n\nproceed", result.Prompt)
+	assert.Equal(t, composeResumeHandoffPrompt("Extracted facts", "proceed"), result.Prompt)
 	assert.Empty(t, agentMgr.restartProcessCalls, "a draft must not reset any context")
 }
 

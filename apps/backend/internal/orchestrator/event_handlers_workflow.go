@@ -5270,7 +5270,7 @@ func (s *Service) processOnEnter(ctx context.Context, taskID string, session *mo
 
 	dispatchResult := s.dispatchOnEnterActions(ctx, taskID, session, step, isPassthrough, hasPlanMode)
 
-	s.launchAfterOnEnterDispatch(ctx, taskID, session, step, taskDescription, hasPlanMode, dispatchResult.hasAutoStart, sessionSwitched, transitionID)
+	s.launchAfterOnEnterDispatchWithPrevSession(ctx, taskID, session, step, taskDescription, hasPlanMode, dispatchResult.hasAutoStart, sessionSwitched, prevSessionID, transitionID)
 }
 
 // launchAfterOnEnterDispatch runs the auto-start decision that follows
@@ -5278,11 +5278,19 @@ func (s *Service) processOnEnter(ctx context.Context, taskID string, session *mo
 // profile-switch fallback launch, and the plain wait-for-input path.
 // Extracted from processOnEnter to keep that function's complexity within
 // the repo's lint thresholds.
-//
-//nolint:cyclop,funlen,gocognit // profile-switch recovery has independent terminal and retry branches.
 func (s *Service) launchAfterOnEnterDispatch(
 	ctx context.Context, taskID string, session *models.TaskSession, step *wfmodels.WorkflowStep,
 	taskDescription string, hasPlanMode, hasAutoStart, sessionSwitched bool, entryIDs ...int64,
+) {
+	s.launchAfterOnEnterDispatchWithPrevSession(
+		ctx, taskID, session, step, taskDescription, hasPlanMode, hasAutoStart, sessionSwitched, "", entryIDs...,
+	)
+}
+
+//nolint:cyclop,funlen,gocognit // profile-switch recovery has independent terminal and retry branches.
+func (s *Service) launchAfterOnEnterDispatchWithPrevSession(
+	ctx context.Context, taskID string, session *models.TaskSession, step *wfmodels.WorkflowStep,
+	taskDescription string, hasPlanMode, hasAutoStart, sessionSwitched bool, prevSessionID string, entryIDs ...int64,
 ) {
 	if !s.workflowEntryDispatchIsCurrentForSession(ctx, taskID, session.ID, step, entryIDs...) {
 		return
@@ -5320,8 +5328,16 @@ func (s *Service) launchAfterOnEnterDispatch(
 			// prompt now would defeat the pause.
 			return
 		}
+	} else if effectivePrompt != "" && sessionSwitched && s.shouldCarryStepSwitchHandoff(session, step, prevSessionID, isPassthrough) {
+		outcome, handoff := s.applyStepSwitchHandoff(ctx, taskID, session, step, prevSessionID, effectivePrompt, entryIDs...)
+		switch outcome {
+		case autoResumeApplied:
+			effectivePrompt = composeResumeHandoffPrompt(handoff, effectivePrompt)
+		case autoResumePaused:
+			return
+		}
 	} else if effectivePrompt != "" && s.shouldAutoResumeWithHandoff(ctx, session, step, isPassthrough) {
-		outcome, handoff := s.applyAutoResumeHandoff(ctx, taskID, session, step, effectivePrompt, entryIDs...)
+		outcome, handoff := s.applyAutoResumeHandoffWithSource(ctx, taskID, session, step, prevSessionID, effectivePrompt, entryIDs...)
 		switch outcome {
 		case autoResumeApplied:
 			effectivePrompt = composeResumeHandoffPrompt(handoff, effectivePrompt)

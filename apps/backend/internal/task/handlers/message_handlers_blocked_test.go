@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"github.com/kandev/kandev/internal/task/repository"
 	"maps"
@@ -1282,6 +1283,14 @@ func TestErrorForBlockedMessageSession_UsesOrchestratorActivityPolicy(t *testing
 			got := h.errorForBlockedMessageSession(msg, "s1", tc.state)
 			if tc.wantBlock {
 				assert.NotNil(t, got, "expected the message to be blocked")
+				if tc.state == models.TaskSessionStateRunning {
+					var errPayload ws.ErrorPayload
+					require.NoError(t, json.Unmarshal(got.Payload, &errPayload))
+					require.NotNil(t, errPayload.Details, "running block must include structured steering/queue details")
+					assert.Equal(t, "session_busy", errPayload.Details["error_code"])
+					assert.Equal(t, ws.ActionMessageQueueAdd, errPayload.Details["queue_action"])
+					assert.Equal(t, ws.ActionMessageQueueSendNow, errPayload.Details["send_now_action"])
+				}
 			} else {
 				assert.Nil(t, got, "expected the message to be accepted")
 			}

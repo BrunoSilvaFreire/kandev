@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/kandev/kandev/internal/task/models"
@@ -99,6 +100,69 @@ func (s *Service) shouldAutoResumeWithHandoff(
 	return s.sessionCacheCold(ctx, session.ID)
 }
 
+// shouldCarryStepSwitchHandoff reports whether a step entry that switched to a
+// fresh CREATED session should carry an extracted handoff from the prior step's
+// session instead of launching cold with only the raw step/task prompt.
+func (s *Service) shouldCarryStepSwitchHandoff(
+	session *models.TaskSession,
+	step *wfmodels.WorkflowStep,
+	prevSessionID string,
+	isPassthrough bool,
+) bool {
+	if !s.config.ColdCacheAutoHandoff || s.sessionlessRunner == nil {
+		return false
+	}
+	if session == nil || step == nil || isPassthrough {
+		return false
+	}
+	if prevSessionID == "" || prevSessionID == session.ID {
+		return false
+	}
+	return session.State == models.TaskSessionStateCreated
+}
+
+// applyStepSwitchHandoff extracts a facts-only handoff from the prior step's
+// session so a newly created session on the destination step receives current
+// work context rather than rebuilding from scratch. No context reset is needed
+// because the destination session is freshly created.
+func (s *Service) applyStepSwitchHandoff(
+	ctx context.Context,
+	taskID string,
+	session *models.TaskSession,
+	step *wfmodels.WorkflowStep,
+	prevSessionID string,
+	entryPrompt string,
+	entryIDs ...int64,
+) (autoResumeOutcome, string) {
+	extractCtx, cancel := context.WithTimeout(ctx, resumeHandoffExtractionTimeout)
+	defer cancel()
+	handoff, _, err := s.extractResumeHandoff(extractCtx, prevSessionID, HandoffRequest{})
+	if err != nil {
+		if errors.Is(err, ErrResumeHandoffEmpty) {
+			return autoResumeNotApplied, ""
+		}
+		s.logger.Warn("continuation.auto: step-switch handoff extraction failed, pausing step entry",
+			zap.String("outcome", "paused_extraction_failed"),
+			zap.String("task_id", taskID),
+			zap.String("session_id", session.ID),
+			zap.String("source_session_id", prevSessionID),
+			zap.String("step_id", step.ID),
+			zap.Error(err))
+		if !s.enterContinuationRecovery(ctx, taskID, session, step, entryPrompt, entryIDs,
+			models.PendingContinuationCaseCold, models.PendingContinuationReasonExtractionFailed, "") {
+			return autoResumeNotApplied, ""
+		}
+		return autoResumePaused, ""
+	}
+	s.logger.Info("continuation.auto",
+		zap.String("outcome", "step_switch_handoff"),
+		zap.String("task_id", taskID),
+		zap.String("session_id", session.ID),
+		zap.String("source_session_id", prevSessionID),
+		zap.String("step_id", step.ID))
+	return autoResumeApplied, handoff
+}
+
 // applyAutoResumeHandoff extracts a facts-only handoff, resets the live ACP
 // context, and returns the handoff so the caller can compose it into the entry
 // prompt. A successful extraction that fails to reset, or a failed/empty
@@ -112,9 +176,27 @@ func (s *Service) applyAutoResumeHandoff(
 	entryPrompt string,
 	entryIDs ...int64,
 ) (autoResumeOutcome, string) {
+	return s.applyAutoResumeHandoffWithSource(ctx, taskID, session, step, "", entryPrompt, entryIDs...)
+}
+
+func (s *Service) applyAutoResumeHandoffWithSource(
+	ctx context.Context,
+	taskID string,
+	session *models.TaskSession,
+	step *wfmodels.WorkflowStep,
+	prevSessionID string,
+	entryPrompt string,
+	entryIDs ...int64,
+) (autoResumeOutcome, string) {
+	req := HandoffRequest{}
+	if prevSessionID != "" && prevSessionID != session.ID && s.repo != nil {
+		if prevSession, err := s.repo.GetTaskSession(ctx, prevSessionID); err == nil && prevSession != nil && prevSession.TaskID == session.TaskID {
+			req.AttachedSessionIDs = []string{prevSessionID}
+		}
+	}
 	extractCtx, cancel := context.WithTimeout(ctx, resumeHandoffExtractionTimeout)
 	defer cancel()
-	handoff, _, err := s.extractResumeHandoff(extractCtx, session.ID, HandoffRequest{})
+	handoff, _, err := s.extractResumeHandoff(extractCtx, session.ID, req)
 	if err != nil {
 		s.logger.Warn("continuation.auto: extraction failed, pausing step entry",
 			zap.String("outcome", "paused_extraction_failed"),

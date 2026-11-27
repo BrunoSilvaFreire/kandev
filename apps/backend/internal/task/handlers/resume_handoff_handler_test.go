@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -23,13 +24,21 @@ import (
 type mockResumeHandoffOrchestrator struct {
 	result       orchestrator.ResumeHandoffResult
 	err          error
+	delay        time.Duration
 	sessionID    string
 	instructions string
 }
 
-func (m *mockResumeHandoffOrchestrator) ResumeWithHandoff(_ context.Context, sessionID string, req orchestrator.HandoffRequest) (orchestrator.ResumeHandoffResult, error) {
+func (m *mockResumeHandoffOrchestrator) ResumeWithHandoff(ctx context.Context, sessionID string, req orchestrator.HandoffRequest) (orchestrator.ResumeHandoffResult, error) {
 	m.sessionID = sessionID
 	m.instructions = req.Instructions
+	if m.delay > 0 {
+		select {
+		case <-time.After(m.delay):
+		case <-ctx.Done():
+			return orchestrator.ResumeHandoffResult{}, ctx.Err()
+		}
+	}
 	return m.result, m.err
 }
 
@@ -191,6 +200,20 @@ func TestHttpResumeWithHandoff_ErrorCodes(t *testing.T) {
 			wantCode:   "context_reset_failed",
 		},
 		{
+			name:       "task completed",
+			err:        orchestrator.ErrTaskCompleted,
+			wantStatus: http.StatusConflict,
+			wantError:  "task_completed",
+			wantCode:   "task_completed",
+		},
+		{
+			name:       "prompt dispatch failed",
+			err:        fmt.Errorf("agentctl refused: %w", orchestrator.ErrPromptDispatchFailed),
+			wantStatus: http.StatusBadGateway,
+			wantError:  "prompt_dispatch_failed",
+			wantCode:   "prompt_dispatch_failed",
+		},
+		{
 			name:       "task not found",
 			err:        repoerrors.ErrTaskNotFound,
 			wantStatus: http.StatusNotFound,
@@ -221,6 +244,60 @@ func TestHttpResumeWithHandoff_ErrorCodes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestHttpResumeWithHandoff_SilentNoOpPreventedWhenSentFalse(t *testing.T) {
+	orch := &fullMockOrchestrator{
+		mockResumeHandoffOrchestrator: mockResumeHandoffOrchestrator{
+			result: orchestrator.ResumeHandoffResult{
+				Handoff: "extracted facts",
+				Prompt:  "composed prompt",
+				Sent:    false,
+			},
+			err: nil,
+		},
+	}
+	router := setupResumeHandoffTestRouter(t, orch)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/task-sessions/session-123/resume-with-handoff", nil)
+	w := httptest.NewRecorder()
+
+	router.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusBadGateway, w.Code, "unsent resume must never return HTTP 200")
+	var resp map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, "prompt_dispatch_failed", resp["error_code"])
+	assert.Equal(t, false, resp["sent"])
+	assert.Equal(t, "extracted facts", resp["handoff"])
+	assert.Equal(t, "composed prompt", resp["prompt"])
+}
+
+func TestHttpResumeWithHandoff_ExtendsWriteDeadlineBeyondServerWriteTimeout(t *testing.T) {
+	orch := &fullMockOrchestrator{
+		mockResumeHandoffOrchestrator: mockResumeHandoffOrchestrator{
+			delay: 150 * time.Millisecond,
+			result: orchestrator.ResumeHandoffResult{
+				Handoff: "facts",
+				Prompt:  "facts",
+				Sent:    true,
+			},
+		},
+	}
+	router := setupResumeHandoffTestRouter(t, orch)
+	srv := httptest.NewUnstartedServer(router)
+	srv.Config.WriteTimeout = 60 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+
+	resp, err := http.Post(srv.URL+"/api/v1/task-sessions/session-123/resume-with-handoff", "application/json", strings.NewReader(`{}`))
+	require.NoError(t, err, "handler must extend write deadline past short server WriteTimeout instead of dropping the connection")
+	defer resp.Body.Close()
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var body map[string]any
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	assert.Equal(t, true, body["sent"])
 }
 
 func TestHttpResumeWithHandoff_OrchestratorUnavailable(t *testing.T) {

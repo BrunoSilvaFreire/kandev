@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"github.com/gin-gonic/gin"
@@ -343,9 +344,22 @@ func (h *MessageHandlers) httpGetShellOutput(c *gin.Context) {
 	})
 }
 
-const maxResumeHandoffBodyBytes = 32 * 1024 // 32 KiB
+const (
+	maxResumeHandoffBodyBytes = 32 * 1024 // 32 KiB
+	// resumeHandoffHTTPWriteTimeout extends the per-request HTTP write deadline
+	// past the server's 30s default because handoff extraction plus context
+	// reset and agent startup routinely exceed 30 seconds.
+	resumeHandoffHTTPWriteTimeout = 5 * time.Minute
+)
+
+func extendHandoffWriteDeadline(w http.ResponseWriter) {
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(resumeHandoffHTTPWriteTimeout))
+}
 
 func (h *MessageHandlers) httpResumeWithHandoff(c *gin.Context) {
+	extendHandoffWriteDeadline(c.Writer)
+
 	sessionID := strings.TrimSpace(c.Param("id"))
 	if sessionID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid payload"})
@@ -366,7 +380,11 @@ func (h *MessageHandlers) httpResumeWithHandoff(c *gin.Context) {
 
 	result, err := runner.ResumeWithHandoff(c.Request.Context(), sessionID, req)
 	if err != nil {
-		h.writeResumeHandoffError(c, sessionID, err)
+		h.writeResumeHandoffError(c, sessionID, result, err)
+		return
+	}
+	if !result.Sent {
+		h.writeResumeHandoffError(c, sessionID, result, orchestrator.ErrPromptDispatchFailed)
 		return
 	}
 
@@ -374,6 +392,8 @@ func (h *MessageHandlers) httpResumeWithHandoff(c *gin.Context) {
 }
 
 func (h *MessageHandlers) httpHandoffDraft(c *gin.Context) {
+	extendHandoffWriteDeadline(c.Writer)
+
 	sessionID := strings.TrimSpace(c.Param("id"))
 	if sessionID == "" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid payload"})
@@ -423,7 +443,7 @@ func bindResumeHandoffBody(c *gin.Context) (orchestrator.HandoffRequest, bool) {
 	return req, true
 }
 
-func (h *MessageHandlers) writeResumeHandoffError(c *gin.Context, sessionID string, err error) {
+func (h *MessageHandlers) writeResumeHandoffError(c *gin.Context, sessionID string, result orchestrator.ResumeHandoffResult, err error) {
 	switch {
 	case service.IsForbidden(err):
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
@@ -431,6 +451,12 @@ func (h *MessageHandlers) writeResumeHandoffError(c *gin.Context, sessionID stri
 		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 	case errors.Is(err, orchestrator.ErrInvalidHandoffRequest):
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request", "error_code": "invalid_request"})
+	case errors.Is(err, orchestrator.ErrTaskCompleted):
+		c.JSON(http.StatusConflict, gin.H{
+			"error":      "task_completed",
+			"error_code": "task_completed",
+			"message":    "Task is completed. Move the task to a working step before resuming its session.",
+		})
 	case errors.Is(err, orchestrator.ErrSessionNotEligible):
 		c.JSON(http.StatusBadRequest, gin.H{"error": "not_eligible", "error_code": "not_eligible"})
 	case errors.Is(err, orchestrator.ErrProviderUnavailable):
@@ -439,6 +465,22 @@ func (h *MessageHandlers) writeResumeHandoffError(c *gin.Context, sessionID stri
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "extraction_failed", "error_code": "extraction_failed"})
 	case errors.Is(err, orchestrator.ErrContextResetFailed):
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "context_reset_failed", "error_code": "context_reset_failed"})
+	case errors.Is(err, orchestrator.ErrPromptDispatchFailed):
+		body := gin.H{
+			"error":      "prompt_dispatch_failed",
+			"error_code": "prompt_dispatch_failed",
+			"sent":       false,
+		}
+		if result.Handoff != "" {
+			body["handoff"] = result.Handoff
+		}
+		if result.Prompt != "" {
+			body["prompt"] = result.Prompt
+		}
+		if len(result.Attached) > 0 {
+			body["attached"] = result.Attached
+		}
+		c.JSON(http.StatusBadGateway, body)
 	default:
 		h.logger.Error("resume with handoff failed", zap.String("session_id", sessionID), zap.Error(err))
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to resume with handoff"})
@@ -1288,7 +1330,13 @@ func (h *MessageHandlers) errorForBlockedMessageSession(msg *ws.Message, session
 			h.orchestrator.ForegroundActivity(sessionID) == v1.ForegroundActivityBackground {
 			return nil
 		}
-		wsErr, _ := ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "Agent is currently processing. Please wait for the current operation to complete.", nil)
+		wsErr, _ := ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation,
+			"Agent is currently processing. Please wait for the current operation to complete.",
+			map[string]interface{}{
+				"error_code":      "session_busy",
+				"queue_action":    ws.ActionMessageQueueAdd,
+				"send_now_action": ws.ActionMessageQueueSendNow,
+			})
 		return wsErr
 	case models.TaskSessionStateFailed, models.TaskSessionStateCancelled, models.TaskSessionStateCompleted:
 		wsErr, _ := ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "Session has ended. Please create a new session to continue.", nil)

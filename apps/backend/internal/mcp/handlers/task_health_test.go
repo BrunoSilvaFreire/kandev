@@ -164,10 +164,12 @@ func TestHandleResumeSessionWithHandoff_ErrorMapping(t *testing.T) {
 		err      error
 		wantCode string
 	}{
+		{name: "task completed", err: orchestrator.ErrTaskCompleted, wantCode: ws.ErrorCodeValidation},
 		{name: "not eligible", err: orchestrator.ErrSessionNotEligible, wantCode: ws.ErrorCodeValidation},
 		{name: "provider unavailable", err: orchestrator.ErrProviderUnavailable, wantCode: ws.ErrorCodeValidation},
 		{name: "extraction failed", err: orchestrator.ErrExtractionFailed, wantCode: ws.ErrorCodeInternalError},
 		{name: "context reset failed", err: fmt.Errorf("provider reset: %w", orchestrator.ErrContextResetFailed), wantCode: ws.ErrorCodeInternalError},
+		{name: "prompt dispatch failed", err: fmt.Errorf("dispatch: %w", orchestrator.ErrPromptDispatchFailed), wantCode: ws.ErrorCodeInternalError},
 		{name: "empty handoff", err: orchestrator.ErrResumeHandoffEmpty, wantCode: ws.ErrorCodeInternalError},
 		{name: "forbidden", err: service.ErrForbidden, wantCode: ws.ErrorCodeForbidden},
 		{name: "session not found", err: errors.New("session not found: x"), wantCode: ws.ErrorCodeNotFound},
@@ -189,6 +191,20 @@ func TestHandleResumeSessionWithHandoff_ErrorMapping(t *testing.T) {
 			}
 		})
 	}
+	t.Run("unsent handoff without error is rejected", func(t *testing.T) {
+		handler := fixture.handler(t, nil)
+		handler.sessionHandoffResumer = &fakeHandoffResumer{
+			result: orchestrator.ResumeHandoffResult{Handoff: "h", Prompt: "p", Sent: false},
+		}
+		response, err := handler.handleResumeSessionWithHandoff(context.Background(), makeWSMessage(t, ws.ActionMCPResumeSessionWithHandoff, map[string]interface{}{
+			"session_id": "session-own", "caller_task_id": fixture.taskID,
+		}))
+		require.NoError(t, err)
+		assertWSError(t, response, ws.ErrorCodeInternalError)
+		var body map[string]any
+		require.NoError(t, json.Unmarshal(response.Payload, &body))
+		assert.Equal(t, "prompt_dispatch_failed", body["message"])
+	})
 }
 
 // @covers AC-TASKS-MCPOPS-004.1

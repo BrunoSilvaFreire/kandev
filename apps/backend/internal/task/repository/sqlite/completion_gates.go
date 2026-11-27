@@ -610,6 +610,83 @@ func (r *Repository) guardTaskCompletionTransitionTx(ctx context.Context, tx *sq
 	return nil
 }
 
+// reopenTaskCompletionCriteriaTx unverifies previously satisfied completion
+// criteria when a completed task re-enters an earlier non-terminal step, so the
+// re-opened task cannot immediately satisfy its completion gate with stale proof
+// from the prior completion.
+func (r *Repository) reopenTaskCompletionCriteriaTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	taskID, workspaceID string,
+	currentState, nextState v1.TaskState,
+	fromStepID, toStepID string,
+	now time.Time,
+) error {
+	if currentState != v1.TaskStateCompleted || nextState == v1.TaskStateCompleted {
+		return nil
+	}
+	if fromStepID == "" || toStepID == "" || fromStepID == toStepID {
+		return nil
+	}
+	var verifiedCount int
+	if err := tx.QueryRowContext(ctx, r.db.Rebind(`
+		SELECT COUNT(*) FROM task_completion_criteria
+		WHERE task_id = ? AND verified_revision > 0
+	`), taskID).Scan(&verifiedCount); err != nil {
+		return err
+	}
+	if verifiedCount == 0 {
+		return nil
+	}
+	var currentRevision int64
+	if err := tx.QueryRowContext(ctx, r.db.Rebind(`
+		SELECT revision FROM task_completion_sets WHERE task_id = ?
+	`), taskID).Scan(&currentRevision); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
+	nextRevision := currentRevision + 1
+	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
+		UPDATE task_completion_sets SET revision = ?, updated_at = ? WHERE task_id = ?
+	`), nextRevision, now, taskID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
+		UPDATE task_completion_criteria
+		SET verified_revision = 0,
+			evidence_kind = '',
+			evidence_id = '',
+			evidence_revision = '',
+			evidence_summary = '',
+			evidence_reference = '',
+			verifier_kind = '',
+			verifier_id = '',
+			verified_at = NULL
+		WHERE task_id = ?
+	`), taskID); err != nil {
+		return err
+	}
+	details, _ := json.Marshal(map[string]any{
+		"from_step_id":   fromStepID,
+		"to_step_id":     toStepID,
+		"reopened_count": verifiedCount,
+	})
+	return insertCompletionHistoryTx(ctx, tx, r.db.Rebind, models.TaskCompletionGateHistory{
+		ID:          uuid.NewString(),
+		TaskID:      taskID,
+		WorkspaceID: workspaceID,
+		Revision:    nextRevision,
+		Action:      "criteria_reopened",
+		ActorKind:   "system",
+		ActorID:     "",
+		Reason:      "task reopened from completed step",
+		Details:     string(details),
+		CreatedAt:   now,
+	})
+}
+
 func (r *Repository) isScopedWorkflowTx(ctx context.Context, tx *sql.Tx, taskID string) (bool, error) {
 	var wfName sql.NullString
 	var planCount, receiptCount, roleStepCount int

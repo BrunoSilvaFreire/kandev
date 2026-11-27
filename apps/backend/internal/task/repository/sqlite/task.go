@@ -1455,6 +1455,9 @@ func (r *Repository) updateTaskTx(
 	if err := r.applyTaskReviewEpisodeTx(ctx, tx, task.ID, currentState, task.State, "", r.nowUTC()); err != nil {
 		return "", 0, err
 	}
+	if err := r.reopenTaskCompletionCriteriaTx(ctx, tx, task.ID, task.WorkspaceID, currentState, task.State, fromStepID, task.WorkflowStepID, task.UpdatedAt); err != nil {
+		return "", 0, err
+	}
 
 	transitionID, err := r.recordStepTransition(ctx, tx, stepTransitionInput{
 		taskID:             task.ID,
@@ -3483,6 +3486,9 @@ func (r *Repository) PromoteQueuedTaskIfWorkflowStepHasCapacity(
 		return false, nil
 	}
 	if err := r.syncTaskReviewEpisodeTx(ctx, tx, task.ID, task.State, task.UpdatedAt); err != nil {
+		return false, err
+	}
+	if err := r.reopenTaskCompletionCriteriaTx(ctx, tx, task.ID, task.WorkspaceID, currentState, task.State, fromStepID, task.WorkflowStepID, task.UpdatedAt); err != nil {
 		return false, err
 	}
 	transitionID, err := r.recordStepTransition(ctx, tx, stepTransitionInput{

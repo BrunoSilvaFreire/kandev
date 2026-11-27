@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	agentusage "github.com/kandev/kandev/internal/agent/usage"
 	"github.com/kandev/kandev/internal/orchestrator/executor"
 	"github.com/kandev/kandev/internal/task/models"
+	wfmodels "github.com/kandev/kandev/internal/workflow/models"
 	v1 "github.com/kandev/kandev/pkg/api/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,11 +57,34 @@ func TestComposeResumeHandoffPrompt(t *testing.T) {
 	assert.Equal(t, handoff, composeResumeHandoffPrompt(handoff, ""))
 	assert.Equal(t, handoff, composeResumeHandoffPrompt(handoff, "   \n\t  "))
 
-	// With instructions
+	// With instructions: caller's instructions appear first and are authoritative,
+	// with extracted handoff explicitly subordinated below them.
 	instructions := "Now proceed with the unit tests."
-	expected := handoff + "\n\n## Additional instructions\n\n" + instructions
-	assert.Equal(t, expected, composeResumeHandoffPrompt(handoff, instructions))
+	expected := composeResumeHandoffPrompt(handoff, instructions)
 	assert.Equal(t, expected, composeResumeHandoffPrompt(handoff, "  "+instructions+"  \n"))
+	assert.Contains(t, expected, resumeHandoffInstructionsHeader)
+	assert.Contains(t, expected, resumeHandoffContextHeader)
+	assert.Less(t,
+		strings.Index(expected, instructions),
+		strings.Index(expected, handoff),
+		"caller instructions must appear before the extracted handoff",
+	)
+}
+
+func TestComposeResumeHandoffPrompt_CallerInstructionsSupersedeStaleHandoff(t *testing.T) {
+	staleHandoff := "Objective: Complete listing_doc backfill.\nNext steps: Run listing_doc backfill, with JSON writes retained."
+	newInstructions := "Do NOT run listing_doc backfill and drop JSON writes; switch to Parquet-only output."
+
+	composed := composeResumeHandoffPrompt(staleHandoff, newInstructions)
+
+	instrIdx := strings.Index(composed, newInstructions)
+	staleIdx := strings.Index(composed, staleHandoff)
+	require.Greater(t, instrIdx, -1)
+	require.Greater(t, staleIdx, -1)
+	assert.Less(t, instrIdx, staleIdx, "new caller instructions must precede stale extracted handoff")
+	assert.Contains(t, composed[:staleIdx], "authoritative")
+	assert.Contains(t, composed[:staleIdx], "take precedence")
+	assert.Contains(t, composed, "subordinate")
 }
 
 func TestExtractResumeHandoff(t *testing.T) {
@@ -316,7 +341,7 @@ func TestResumeWithHandoff_OrderExtractResetSend(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, result.Sent)
 	assert.Equal(t, "## Facts\n- Step 1 done", result.Handoff)
-	expectedPrompt := "## Facts\n- Step 1 done\n\n## Additional instructions\n\nKeep going with step 2"
+	expectedPrompt := composeResumeHandoffPrompt("## Facts\n- Step 1 done", "Keep going with step 2")
 	assert.Equal(t, expectedPrompt, result.Prompt)
 
 	// Verify order: extract was called first, then reset, then prompt
@@ -366,9 +391,67 @@ func TestResumeWithHandoff_SendFailureAfterReset(t *testing.T) {
 	agentMgr.promptErr = errors.New("agentctl connection refused")
 
 	result, err := svc.ResumeWithHandoff(ctx, "session-send-fail", HandoffRequest{Instructions: "Optional instruction"})
-	require.NoError(t, err, "send failure after reset must return nil error and Sent=false")
+	require.ErrorIs(t, err, ErrPromptDispatchFailed, "send failure after reset must surface as an error instead of looking like success")
 	assert.False(t, result.Sent)
 	assert.Equal(t, "Extracted handoff", result.Handoff)
-	assert.Equal(t, "Extracted handoff\n\n## Additional instructions\n\nOptional instruction", result.Prompt)
+	assert.Equal(t, composeResumeHandoffPrompt("Extracted handoff", "Optional instruction"), result.Prompt)
 	assert.Contains(t, agentMgr.restartProcessCalls, "exec-send-fail")
+}
+
+func TestResumeWithHandoff_CompletedTaskRefused(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("task state completed", func(t *testing.T) {
+		repo := setupTestRepo(t)
+		agentMgr := &mockAgentManager{isAgentRunning: true, repoForExecutionLookup: repo}
+		svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
+
+		seedTaskAndSession(t, repo, "task-done", "session-done", models.TaskSessionStateWaitingForInput)
+		task, err := repo.GetTask(ctx, "task-done")
+		require.NoError(t, err)
+		task.State = v1.TaskStateCompleted
+		require.NoError(t, repo.UpdateTask(ctx, task))
+
+		sess, err := repo.GetTaskSession(ctx, "session-done")
+		require.NoError(t, err)
+		sess.AgentExecutionID = "exec-done"
+		require.NoError(t, repo.UpdateTaskSession(ctx, sess))
+		seedExecutorRunning(t, repo, sess.ID, sess.TaskID, "exec-done")
+
+		runnerCalled := false
+		svc.SetSessionlessUtilityRunner(func(_ context.Context, _, _ string) (string, error) {
+			runnerCalled = true
+			return "handoff", nil
+		})
+
+		_, err = svc.ResumeWithHandoff(ctx, "session-done", HandoffRequest{Instructions: "do more"})
+		require.ErrorIs(t, err, ErrTaskCompleted)
+		assert.False(t, runnerCalled, "extractor must not run for a completed task")
+		assert.Empty(t, agentMgr.restartProcessCalls, "context reset must not run for a completed task")
+	})
+
+	t.Run("task in terminal workflow step", func(t *testing.T) {
+		repo := setupTestRepo(t)
+		stepGetter := newMockStepGetter()
+		stepGetter.steps["step-done"] = &wfmodels.WorkflowStep{
+			ID: "step-done", WorkflowID: "wf-1", Name: "Done", Position: 3, CompleteTaskOnEnter: true,
+		}
+		agentMgr := &mockAgentManager{isAgentRunning: true, repoForExecutionLookup: repo}
+		svc := createTestServiceWithAgent(repo, stepGetter, newMockTaskRepo(), agentMgr)
+
+		seedTaskAndSession(t, repo, "task-term", "session-term", models.TaskSessionStateWaitingForInput)
+		task, err := repo.GetTask(ctx, "task-term")
+		require.NoError(t, err)
+		task.WorkflowStepID = "step-done"
+		require.NoError(t, repo.UpdateTask(ctx, task))
+
+		sess, err := repo.GetTaskSession(ctx, "session-term")
+		require.NoError(t, err)
+		sess.AgentExecutionID = "exec-term"
+		require.NoError(t, repo.UpdateTaskSession(ctx, sess))
+		seedExecutorRunning(t, repo, sess.ID, sess.TaskID, "exec-term")
+
+		_, err = svc.ResumeWithHandoff(ctx, "session-term", HandoffRequest{})
+		require.ErrorIs(t, err, ErrTaskCompleted)
+	})
 }

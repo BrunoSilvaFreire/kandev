@@ -102,3 +102,71 @@ func TestColdCacheAutoHandoff_FlagOffStepEntryUnchanged(t *testing.T) {
 	svc.config.ColdCacheAutoHandoff = true
 	assert.True(t, svc.shouldAutoResumeWithHandoff(ctx, waiting, step, false))
 }
+
+func TestStepSwitchHandoff_CarriesPriorSessionContextToNewSession(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	agentMgr := &mockAgentManager{isAgentRunning: true, repoForExecutionLookup: repo}
+	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
+	svc.config.ColdCacheAutoHandoff = true
+
+	seedTaskAndSession(t, repo, "task1", "session-impl", models.TaskSessionStateWaitingForInput)
+	seedHandoffMessage(t, repo, "task1", "session-impl", "turn1", "Implemented feature X", models.MessageAuthorAgent)
+	seedSecondarySession(t, repo, "task1", "session-review", models.TaskSessionStateCreated)
+	reviewSession, err := repo.GetTaskSession(ctx, "session-review")
+	require.NoError(t, err)
+	reviewStep := &wfmodels.WorkflowStep{ID: "step-review", Name: "Review"}
+
+	var extractedInput string
+	svc.SetSessionlessUtilityRunner(func(_ context.Context, _, input string) (string, error) {
+		extractedInput = input
+		return "Summary: Implement completed feature X.", nil
+	})
+
+	require.True(t, svc.shouldCarryStepSwitchHandoff(reviewSession, reviewStep, "session-impl", false))
+	assert.False(t, svc.shouldCarryStepSwitchHandoff(reviewSession, reviewStep, "session-review", false), "same session does not use step-switch path")
+	assert.False(t, svc.shouldCarryStepSwitchHandoff(reviewSession, reviewStep, "", false), "empty prev session does not use step-switch path")
+
+	outcome, handoff := svc.applyStepSwitchHandoff(ctx, "task1", reviewSession, reviewStep, "session-impl", "ROLE: Reviewer.")
+	assert.Equal(t, autoResumeApplied, outcome)
+	assert.Equal(t, "Summary: Implement completed feature X.", handoff)
+	assert.Contains(t, extractedInput, "Implemented feature X")
+	assert.Empty(t, agentMgr.restartProcessCalls, "a brand-new CREATED session must not be reset")
+
+	composed := composeResumeHandoffPrompt(handoff, "ROLE: Reviewer.")
+	assert.Contains(t, composed, "ROLE: Reviewer.")
+	assert.Contains(t, composed, "Summary: Implement completed feature X.")
+}
+
+func TestAutoResumeHandoffWithSource_AttachesPrevSessionToReusedSession(t *testing.T) {
+	ctx := context.Background()
+	repo := setupTestRepo(t)
+	agentMgr := &mockAgentManager{isAgentRunning: true, repoForExecutionLookup: repo}
+	svc := createTestServiceWithAgent(repo, newMockStepGetter(), newMockTaskRepo(), agentMgr)
+	svc.config.ColdCacheAutoHandoff = true
+	svc.messageCreator = &mockMessageCreator{}
+
+	seedTaskAndSession(t, repo, "task1", "session-impl", models.TaskSessionStateWaitingForInput)
+	seedHandoffMessage(t, repo, "task1", "session-impl", "turn-impl", "Latest implement diff details", models.MessageAuthorAgent)
+	seedSecondarySession(t, repo, "task1", "session-review", models.TaskSessionStateWaitingForInput)
+	seedHandoffMessage(t, repo, "task1", "session-review", "turn-rev", "Older review notes", models.MessageAuthorAgent)
+	reviewSession, err := repo.GetTaskSession(ctx, "session-review")
+	require.NoError(t, err)
+	reviewSession.AgentExecutionID = "exec-review"
+	require.NoError(t, repo.UpdateTaskSession(ctx, reviewSession))
+	seedExecutorRunning(t, repo, reviewSession.ID, reviewSession.TaskID, "exec-review")
+
+	var extractedInput string
+	svc.SetSessionlessUtilityRunner(func(_ context.Context, _, input string) (string, error) {
+		extractedInput = input
+		return "Combined handoff", nil
+	})
+
+	reviewStep := &wfmodels.WorkflowStep{ID: "step-review", Name: "Review"}
+	outcome, handoff := svc.applyAutoResumeHandoffWithSource(ctx, "task1", reviewSession, reviewStep, "session-impl", "ROLE: Reviewer.")
+	assert.Equal(t, autoResumeApplied, outcome)
+	assert.Equal(t, "Combined handoff", handoff)
+	assert.Contains(t, extractedInput, "Older review notes")
+	assert.Contains(t, extractedInput, "## Attached by user")
+	assert.Contains(t, extractedInput, "Latest implement diff details")
+}
