@@ -121,6 +121,11 @@ func (h *Handlers) handleMoveTask(ctx context.Context, msg *ws.Message) (*ws.Mes
 		return h.moveTaskFailure(ctx, msg, req.TaskID, ws.ErrorCodeValidation,
 			err.Error(), nil)
 	}
+	// callerSuppliedOptions records whether the caller attached its own one-shot
+	// options (a prompt or entry_options). A transition's own options are the
+	// workflow's definition and are dropped for a manual target below instead of
+	// rejecting the move.
+	callerSuppliedOptions := entryOptions != nil
 	if transition != nil {
 		entryOptions = mergeTransitionEntryOptions(transition, entryOptions)
 	}
@@ -134,9 +139,17 @@ func (h *Handlers) handleMoveTask(ctx context.Context, msg *ws.Message) (*ws.Mes
 	}
 	// Agent entry options require work on entry, independently of existing
 	// sessions. HTTP and WebSocket moves retain their service validation.
+	// A caller's one-shot options are rejected for a manual target; a named
+	// transition's own options (instructions/skip flags) are the workflow's
+	// definition and simply do not apply to a manual step, so they are dropped
+	// rather than rejecting an otherwise-valid move.
 	if req.EntryOptions != nil {
 		if err := h.validateEntryTargetStep(ctx, req.WorkflowStepID); err != nil {
-			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, err.Error(), nil)
+			if transition != nil && !callerSuppliedOptions {
+				req.EntryOptions = nil
+			} else {
+				return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, err.Error(), nil)
+			}
 		}
 	}
 
@@ -376,6 +389,11 @@ func (h *Handlers) deferMoveTask(
 			if h.taskSvc != nil {
 				gate, gateErr := h.taskSvc.GetTaskCompletionGate(ctx, req.TaskID)
 				if gateErr == nil && gate != nil && gate.Blocked {
+					if len(gate.OpenItems) > 0 {
+						h.recordConduct(ctx, req.TaskID, req.SenderSessionID,
+							models.ConductRuleOpenItems, models.ConductKindOpenItemsBlock,
+							models.FormatOpenItemsConductDetail(gate.OpenItems))
+					}
 					return h.taskCompletionGateBlockedMoveResponse(ctx, msg, req)
 				}
 			}
@@ -641,6 +659,8 @@ func (h *Handlers) applyMoveTaskImmediate(
 		attribution.SessionID = req.SenderSessionID
 	}
 	moveCtx := steptelemetry.WithAttribution(ctx, attribution)
+	resolvedSessionID, conductActor := resolvedConductActor(ctx, req.SenderSessionID)
+	moveCtx = models.WithConductActor(moveCtx, resolvedSessionID, conductActor)
 	// One-shot options are validated (normalization, step-change requirement,
 	// profile preflight, recipient availability) inside MoveTaskWithOptions and
 	// applied when the task enters the target step. No hand-off message is
@@ -1070,7 +1090,9 @@ func (h *Handlers) handleUpdateTaskState(ctx context.Context, msg *ws.Message) (
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "invalid task state: "+req.State, nil)
 	}
 
-	task, err := h.taskSvc.UpdateTaskState(ctx, req.TaskID, state)
+	resolvedSessionID, conductActor := resolvedConductActor(ctx, "")
+	updateCtx := models.WithConductActor(ctx, resolvedSessionID, conductActor)
+	task, err := h.taskSvc.UpdateTaskState(updateCtx, req.TaskID, state)
 	if err != nil {
 		h.logger.Error("failed to update task state", zap.Error(err))
 		if errors.Is(err, repoerrors.ErrTaskCompletionGateBlocked) {

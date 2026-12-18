@@ -17,6 +17,7 @@ import (
 	"github.com/kandev/kandev/internal/task/service"
 	v1 "github.com/kandev/kandev/pkg/api/v1"
 	ws "github.com/kandev/kandev/pkg/websocket"
+	mcpsdk "github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/require"
 )
 
@@ -461,4 +462,99 @@ func TestCompletionGateA8RejectsStalePlanApproval(t *testing.T) {
 	require.Equal(t, gateFixtureSupersededRevisionID, gate.PlanRevisionID)
 	require.Equal(t, "edited-after-approval", gate.CurrentPlanWriteVersion)
 	require.True(t, gate.PlanStale)
+}
+
+func TestCompletionGateEvidenceSchemasAdvertiseStructuredFields(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raw  json.RawMessage
+	}{
+		{name: "verify_task_completion_criterion_kandev", raw: taskCompletionEvidenceToolSchema()},
+		{name: "manage_task_completion_criteria_kandev", raw: manageTaskCompletionCriteriaToolSchema()},
+	} {
+		var schema map[string]interface{}
+		require.NoError(t, json.Unmarshal(tc.raw, &schema), tc.name)
+		props := schema["properties"].(map[string]interface{})
+		evidence := props["evidence"].(map[string]interface{})
+		evProps := evidence["properties"].(map[string]interface{})
+		for _, field := range []string{"summary", "reference", "command", "artifact", "observed_result", "outcome", "subject"} {
+			require.Contains(t, evProps, field, "%s schema missing evidence.%s", tc.name, field)
+		}
+	}
+}
+
+func TestCompletionGateMissingRevisionAuditedAndSurfacedInBoardResource(t *testing.T) {
+	journey := newCompletionGateJourney(t, completionGateJourneyOptions{})
+
+	// Calling verify_task_completion_criterion_kandev without expected_revision must
+	// still reach the backend handler and append gate_write_missing_revision.
+	res := callTool(t, journey.server, "verify_task_completion_criterion_kandev", map[string]interface{}{
+		"criterion_id": gateFixtureCriterionID,
+		"evidence": map[string]interface{}{
+			"summary": "No revision",
+			"command": "go test ./...",
+			"outcome": "pass",
+		},
+	})
+	require.True(t, res.IsError)
+	require.Contains(t, firstText(t, res), "expected_revision is required")
+
+	events, err := journey.repo.ListConductEvents(context.Background(), gateFixtureTaskID, 10)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, models.ConductKindGateWriteMissingRevision, events[0].Kind)
+
+	// Producer board digest (tasks://board) projects the same conduct event.
+	contents, err := journey.server.readBoardResource(context.Background(), "tasks://board")
+	require.NoError(t, err)
+	require.Len(t, contents, 1)
+	var board taskBoardPayload
+	require.NoError(t, json.Unmarshal([]byte(contents[0].(mcpsdk.TextResourceContents).Text), &board))
+	require.Len(t, board.Tasks, 1)
+	require.Len(t, board.Tasks[0].ConductEvents, 1)
+	require.Equal(t, models.ConductKindGateWriteMissingRevision, board.Tasks[0].ConductEvents[0].Kind)
+}
+
+func TestOpenItemsAndDelegationRefusalSurfacedInTaskHealthAndBoardResource(t *testing.T) {
+	journey := newCompletionGateJourney(t, completionGateJourneyOptions{})
+	ctx := context.Background()
+
+	require.NoError(t, journey.repo.AppendConductEvent(ctx, &models.ConductEvent{
+		TaskID:    gateFixtureTaskID,
+		SessionID: gateFixtureSessionID,
+		Rule:      models.ConductRuleOpenItems,
+		Kind:      models.ConductKindOpenItemsBlock,
+		Actor:     gateFixtureSessionID,
+		Detail:    "1 open review item(s); first: blocker (blocker)",
+	}))
+	require.NoError(t, journey.repo.AppendConductEvent(ctx, &models.ConductEvent{
+		TaskID:    gateFixtureTaskID,
+		SessionID: "sess-sibling",
+		Rule:      models.ConductRuleDelegationScope,
+		Kind:      models.ConductKindDelegationScopeDenied,
+		Actor:     "sess-sibling",
+		Detail:    "delegation_missing: no active delegation grant (profile=prof-sibling)",
+	}))
+
+	healthRes := callTool(t, journey.server, "get_task_health_kandev", map[string]interface{}{"task_id": gateFixtureTaskID})
+	require.False(t, healthRes.IsError)
+	var health map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(firstText(t, healthRes)), &health))
+	healthEvents, ok := health["conduct_events"].([]interface{})
+	require.True(t, ok)
+	require.Len(t, healthEvents, 2)
+
+	contents, err := journey.server.readBoardResource(ctx, "tasks://board")
+	require.NoError(t, err)
+	require.Len(t, contents, 1)
+	var board taskBoardPayload
+	require.NoError(t, json.Unmarshal([]byte(contents[0].(mcpsdk.TextResourceContents).Text), &board))
+	require.Len(t, board.Tasks, 1)
+	require.Len(t, board.Tasks[0].ConductEvents, 2)
+	kinds := []models.ConductEventKind{
+		board.Tasks[0].ConductEvents[0].Kind,
+		board.Tasks[0].ConductEvents[1].Kind,
+	}
+	require.Contains(t, kinds, models.ConductKindOpenItemsBlock)
+	require.Contains(t, kinds, models.ConductKindDelegationScopeDenied)
 }

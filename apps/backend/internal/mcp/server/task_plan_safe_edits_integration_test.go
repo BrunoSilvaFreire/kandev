@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/kandev/kandev/internal/clarification"
 	"github.com/kandev/kandev/internal/db"
 	"github.com/kandev/kandev/internal/events/bus"
 	backendmcp "github.com/kandev/kandev/internal/mcp/handlers"
@@ -253,6 +254,177 @@ func TestPlanRecoveryMCPEnforcesTaskScopeAndAuthorization(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, reflect.DeepEqual(afterForeignHistory, beforeForeignHistory), "unauthorized requests changed foreign history")
 	require.Equal(t, eventsBeforeRejections, len(eventBus.events), "rejected recovery calls published events")
+}
+
+type ac1MessageUpdater struct{ *service.Service }
+
+func (s *ac1MessageUpdater) UpdateClarificationMessage(ctx context.Context, sessionID, pendingID, questionID, status string, answer *clarification.Answer) error {
+	if answer == nil {
+		return s.UpdateClarificationMessageForQuestion(ctx, sessionID, pendingID, questionID, status, nil)
+	}
+	return s.UpdateClarificationMessageForQuestion(ctx, sessionID, pendingID, questionID, status, answer)
+}
+
+func (s *ac1MessageUpdater) CreateClarificationRequestMessages(context.Context, string, string, string, []clarification.Question, string, *clarification.ApprovalMeta) ([]string, error) {
+	return nil, errors.New("not implemented")
+}
+
+type ac1DetachedResumer struct{}
+
+func (ac1DetachedResumer) Publish(context.Context, string, *bus.Event) error { return nil }
+func (ac1DetachedResumer) ResumeDetachedClarification(context.Context, clarification.DetachedClarificationResume) error {
+	return nil
+}
+
+func TestAC1_ApprovedPlanImmutableThroughRegisteredMCP(t *testing.T) {
+	log := newTestLogger(t)
+	conn, err := db.OpenSQLite(filepath.Join(t.TempDir(), "ac1-approved-plan.db"))
+	require.NoError(t, err)
+	database := sqlx.NewDb(conn, "sqlite3")
+	t.Cleanup(func() { require.NoError(t, database.Close()) })
+	repo, err := sqlite.NewWithDB(database, database, log)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	now := time.Now().UTC()
+	const (
+		wsID      = "ws-ac1-approved"
+		wfID      = "wf-ac1-approved"
+		taskID    = "task-ac1-approved"
+		sessionID = "sess-ac1-approved"
+		turnID    = "turn-ac1-approved"
+		pendingID = "pending-ac1-plan-approval"
+	)
+	require.NoError(t, repo.CreateWorkspace(ctx, &models.Workspace{ID: wsID, Name: "AC1 workspace"}))
+	require.NoError(t, repo.CreateWorkflow(ctx, &models.Workflow{ID: wfID, WorkspaceID: wsID, Name: "AC1 workflow"}))
+	require.NoError(t, repo.CreateTask(ctx, &models.Task{
+		ID: taskID, WorkspaceID: wsID, WorkflowID: wfID, Title: "AC1 task",
+		State: v1.TaskStateInProgress, Priority: "medium", CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, repo.CreateTaskSession(ctx, &models.TaskSession{
+		ID: sessionID, TaskID: taskID, IsPrimary: true, State: models.TaskSessionStateWaitingForInput,
+	}))
+	require.NoError(t, repo.CreateTurn(ctx, &models.Turn{
+		ID: turnID, TaskSessionID: sessionID, TaskID: taskID,
+	}))
+
+	eventBus := bus.NewMemoryEventBus(log)
+	t.Cleanup(eventBus.Close)
+	taskSvc := service.NewService(service.Repos{
+		Workspaces: repo, Tasks: repo, TaskRepos: repo, WorkspaceFolders: repo,
+		Workflows: repo, Messages: repo, Turns: repo, Sessions: repo,
+		GitSnapshots: repo, RepoEntities: repo, Executors: repo,
+		Environments: repo, TaskEnvironments: repo, Reviews: repo,
+	}, eventBus, log, service.RepositoryDiscoveryConfig{})
+	planService := service.NewPlanService(repo, nil, log, 0)
+	docSvc := service.NewDocumentService(repo, log)
+	approvalSupport := service.NewApprovalSupport(planService, docSvc, log)
+	store := clarification.NewStore(time.Minute)
+	resolver := clarification.NewResolver(store, repo, &ac1MessageUpdater{Service: taskSvc}, taskSvc, ac1DetachedResumer{}, ac1DetachedResumer{}, nil, log)
+	resolver.SetApprovalSupport(approvalSupport, approvalSupport)
+
+	backendHandlers := backendmcp.NewHandlers(
+		taskSvc, nil, nil, nil, nil, repo, repo, eventBus, planService, nil, nil, nil, log,
+	)
+	dispatcher := ws.NewDispatcher()
+	backendHandlers.RegisterHandlers(dispatcher)
+	backend := NewDispatcherBackendClient(dispatcher, log)
+	server := New(backend, sessionID, taskID, 10005, log, "", false, ModeTask)
+
+	const originalPlan = "# Approved Plan\n\n1. Step one\n"
+	created := callTool(t, server, "create_task_plan_kandev", map[string]interface{}{
+		"content": originalPlan,
+		"title":   "Approved Plan",
+	})
+	require.False(t, created.IsError)
+	initialVersion := planVersionFromRead(t, callTool(t, server, "get_task_plan_kandev", nil))
+	require.NotEmpty(t, initialVersion)
+
+	revs, err := repo.ListTaskPlanRevisions(ctx, taskID, 0)
+	require.NoError(t, err)
+	require.Len(t, revs, 1)
+
+	// Gate must report approved_head=false before approval.
+	gateBefore := callTool(t, server, "get_task_completion_gate_kandev", nil)
+	require.False(t, gateBefore.IsError)
+	var gateBeforeMap map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(firstText(t, gateBefore)), &gateBeforeMap))
+	approvedBefore, _ := gateBeforeMap["approved_head"].(bool)
+	require.False(t, approvedBefore)
+
+	// Seed a real task_plan approval clarification bundle and resolve it via clarification.Resolver.
+	require.NoError(t, repo.CreateMessage(ctx, &models.Message{
+		TaskSessionID: sessionID,
+		TaskID:        taskID,
+		TurnID:        turnID,
+		AuthorType:    "agent",
+		Type:          "clarification_request",
+		Content:       "Approve plan",
+		Metadata: map[string]interface{}{
+			"pending_id":     pendingID,
+			"question_id":    clarification.ApprovalQuestionID,
+			"question_index": 0,
+			"status":         "pending",
+			"context":        "Review plan",
+			"question": map[string]interface{}{
+				"id": clarification.ApprovalQuestionID, "title": "Approve plan", "prompt": "Approve?",
+				"options": []interface{}{
+					map[string]interface{}{"option_id": clarification.ApprovalDecisionApprove, "label": "Approve", "description": "Approve"},
+					map[string]interface{}{"option_id": clarification.ApprovalDecisionRevise, "label": "Revise", "description": "Revise"},
+					map[string]interface{}{"option_id": clarification.ApprovalDecisionReject, "label": "Reject", "description": "Reject"},
+				},
+			},
+			"approval": map[string]interface{}{
+				"subject":            clarification.ApprovalSubjectTaskPlan,
+				"title":              "Approved Plan",
+				"version_at_request": initialVersion,
+				"plan_revision_id":   revs[0].ID,
+			},
+		},
+	}))
+
+	_, _, err = resolver.ResolveBundle(ctx, pendingID, clarification.Outcome{
+		Answers: []clarification.Answer{{
+			QuestionID:      clarification.ApprovalQuestionID,
+			SelectedOptions: []string{clarification.ApprovalDecisionApprove},
+		}},
+	})
+	require.NoError(t, err)
+
+	// Gate must report approved_head=true immediately after approval, before any criteria enrollment.
+	gateAfter := callTool(t, server, "get_task_completion_gate_kandev", nil)
+	require.False(t, gateAfter.IsError)
+	var gateAfterMap map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(firstText(t, gateAfter)), &gateAfterMap))
+	require.Equal(t, true, gateAfterMap["approved_head"])
+
+	// Registered update_task_plan_kandev must refuse without modifying the approved plan.
+	refusedUpdate := callTool(t, server, "update_task_plan_kandev", map[string]interface{}{
+		"mode":    "append",
+		"content": "## Implementation result\n\nDone",
+	})
+	require.True(t, refusedUpdate.IsError)
+	refusedText := firstText(t, refusedUpdate)
+	require.Contains(t, refusedText, service.PlanErrorApprovedImmutable)
+	require.Contains(t, refusedText, "Plan was not changed because this revision was approved. Write status or results to a task document, or request a new plan revision through approval.")
+
+	// Registered edit_task_plan_kandev must also refuse without modifying the plan.
+	refusedEdit := callTool(t, server, "edit_task_plan_kandev", map[string]interface{}{
+		"expected_version": initialVersion,
+		"old_text":         "1. Step one",
+		"new_text":         "1. Step one (edited)",
+	})
+	require.True(t, refusedEdit.IsError)
+	require.Contains(t, firstText(t, refusedEdit), service.PlanErrorApprovedImmutable)
+
+	readAfter := callTool(t, server, "get_task_plan_kandev", nil)
+	require.Equal(t, initialVersion, planVersionFromRead(t, readAfter))
+	require.Equal(t, originalPlan, planContentFromRead(t, readAfter))
+
+	conductEvents, err := repo.ListConductEvents(ctx, taskID, 0)
+	require.NoError(t, err)
+	require.NotEmpty(t, conductEvents)
+	require.Equal(t, models.ConductKindPlanImmutableViolation, conductEvents[0].Kind)
 }
 
 func seedSafeEditsIntegrationTask(t *testing.T, repo *sqlite.Repository) {

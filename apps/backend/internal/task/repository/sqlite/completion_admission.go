@@ -32,12 +32,12 @@ func (r *Repository) CheckCompletionAdmission(
 	ctx context.Context,
 	current, candidate *models.Task,
 	admission *completion.Admission,
-) error {
+) (retErr error) {
 	tx, err := r.beginTaskCompletionGateRead(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 	if err := r.preflightTaskCompletionGateTx(ctx, tx, current, candidate); err != nil {
 		return err
 	}
@@ -108,6 +108,14 @@ func (r *Repository) checkTaskCompletionMoveOverrideTx(
 	snapshot, err := r.readTaskCompletionGateTx(ctx, tx, current.ID, false)
 	if err != nil {
 		return err
+	}
+	if len(snapshot.OpenItems) > 0 {
+		return &repoerrors.ErrTaskCompletionOpenItemsBlocked{
+			TaskID:        current.ID,
+			OpenItemCount: len(snapshot.OpenItems),
+			FirstTitle:    snapshot.OpenItems[0].Title,
+			FirstSeverity: snapshot.OpenItems[0].Severity,
+		}
 	}
 	if len(snapshot.Criteria) == 0 || len(snapshot.Blockers) == 0 {
 		return nil
@@ -325,12 +333,12 @@ func (r *Repository) updateHumanTaskState(
 	id string,
 	state v1.TaskState,
 	admission *completion.Admission,
-) (*models.Task, v1.TaskState, bool, error) {
+) (_ *models.Task, _ v1.TaskState, _ bool, retErr error) {
 	tx, err := r.db.BeginTx(ctx, r.hierarchyTxOptions())
 	if err != nil {
 		return nil, "", false, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 	task, err := r.lockTaskFieldUpdate(ctx, tx, id, models.TaskFieldUpdate{})
 	if err != nil {
 		return nil, "", false, err

@@ -297,6 +297,8 @@ func (r *Repository) VerifyTaskCompletionCriterionExact(ctx context.Context, cha
 
 //nolint:cyclop,funlen,gocognit // The transaction verifies one typed criterion and appends its evidence record.
 func (r *Repository) verifyTaskCompletionCriterion(ctx context.Context, change models.TaskCompletionEvidenceChange, exact bool) (*models.TaskCompletionGateSnapshot, bool, error) {
+	change.CriterionID = strings.TrimSpace(change.CriterionID)
+	change.Evidence = models.NormalizeTaskCompletionEvidence(change.Evidence)
 	if change.CriterionID == "" || !validEvidenceSubject(change.Evidence.Subject) {
 		return nil, false, repoerrors.ErrTaskCompletionEvidenceChanged
 	}
@@ -391,6 +393,9 @@ func (r *Repository) verifyTaskCompletionCriterion(ctx context.Context, change m
 	if err != nil {
 		return nil, false, err
 	}
+	if !persistedEvidenceMatchesChange(result, change.CriterionID, change.Evidence) {
+		return nil, false, repoerrors.ErrTaskCompletionEvidenceChanged
+	}
 	if exact {
 		if err := r.recordCompletionGateOperationTx(ctx, tx, change.OperationID, change.WorkspaceID, change.TaskID, "verify_evidence", change.PayloadDigest, result, verifiedAt); err != nil {
 			return nil, false, err
@@ -400,6 +405,19 @@ func (r *Repository) verifyTaskCompletionCriterion(ctx context.Context, change m
 		return nil, false, err
 	}
 	return result, false, nil
+}
+
+func persistedEvidenceMatchesChange(snapshot *models.TaskCompletionGateSnapshot, criterionID string, want models.TaskCompletionEvidence) bool {
+	if snapshot == nil {
+		return false
+	}
+	for _, criterion := range snapshot.Criteria {
+		if criterion.ID != criterionID {
+			continue
+		}
+		return criterion.Evidence != nil && models.TaskCompletionEvidenceEqual(*criterion.Evidence, want)
+	}
+	return false
 }
 
 // applyHumanAttestationTx marks one criterion met as a human attestation inside
@@ -643,6 +661,14 @@ func (r *Repository) guardTaskCompletionTransitionTx(ctx context.Context, tx *sq
 	}
 
 	if isTerminal {
+		if len(snapshot.OpenItems) > 0 {
+			return &repoerrors.ErrTaskCompletionOpenItemsBlocked{
+				TaskID:        taskID,
+				OpenItemCount: len(snapshot.OpenItems),
+				FirstTitle:    snapshot.OpenItems[0].Title,
+				FirstSeverity: snapshot.OpenItems[0].Severity,
+			}
+		}
 		if !snapshot.Blocked || len(snapshot.Blockers) == 0 {
 			return nil
 		}
@@ -808,13 +834,25 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 			snapshot.Blockers = append(snapshot.Blockers, models.TaskCompletionBlocker{CriterionID: criterion.ID, Reason: reason})
 		}
 	}
+	var currentHeadWriteVersion string
+	headErr := tx.QueryRowContext(ctx, r.db.Rebind(`SELECT write_version FROM task_plans WHERE task_id = ?`), taskID).Scan(&currentHeadWriteVersion)
+	if headErr == nil && currentHeadWriteVersion != "" {
+		var latestRevID, latestRevWriteVersion string
+		revErr := tx.QueryRowContext(ctx, r.db.Rebind(`
+			SELECT id, write_version FROM task_plan_revisions
+			WHERE task_id = ? ORDER BY revision_number DESC LIMIT 1
+		`), taskID).Scan(&latestRevID, &latestRevWriteVersion)
+		if revErr == nil && latestRevID != "" && latestRevWriteVersion == currentHeadWriteVersion {
+			if approved, appErr := r.hasApprovedTaskPlanRevisionTx(ctx, tx, taskID, latestRevID, currentHeadWriteVersion); appErr == nil && approved {
+				snapshot.ApprovedHead = true
+			}
+		}
+	}
 	if snapshot.PlanRevisionID != "" {
-		var currentHeadWriteVersion string
-		err := tx.QueryRowContext(ctx, r.db.Rebind(`SELECT write_version FROM task_plans WHERE task_id = ?`), taskID).Scan(&currentHeadWriteVersion)
-		if err == nil {
+		if headErr == nil {
 			snapshot.CurrentPlanWriteVersion = currentHeadWriteVersion
 		}
-		if err == nil && snapshot.PlanWriteVersion != "" && currentHeadWriteVersion != snapshot.PlanWriteVersion {
+		if headErr == nil && snapshot.PlanWriteVersion != "" && currentHeadWriteVersion != snapshot.PlanWriteVersion {
 			snapshot.PlanStale = true
 			snapshot.Blocked = true
 			snapshot.Blockers = append(snapshot.Blockers, models.TaskCompletionBlocker{
@@ -860,8 +898,48 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 	if required > assigned {
 		snapshot.Blockers = append(snapshot.Blockers, models.TaskCompletionBlocker{CriterionID: "required-subtask-assignments", Reason: "required_assignments_incomplete"})
 	}
-	snapshot.Blocked = len(snapshot.Blockers) > 0
+	openItems, err := r.readOpenBlockingReviewItemsTx(ctx, tx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	snapshot.OpenItems = openItems
+	snapshot.Blocked = len(snapshot.Blockers) > 0 || len(snapshot.OpenItems) > 0
 	return snapshot, nil
+}
+
+func (r *Repository) readOpenBlockingReviewItemsTx(ctx context.Context, tx *sql.Tx, taskID string) ([]models.TaskReviewOpenItem, error) {
+	rows, err := tx.QueryContext(ctx, r.db.Rebind(`
+		SELECT id, run_id, severity, category, title, file_path, status
+		FROM task_review_findings
+		WHERE task_id = ? AND status = ?
+		ORDER BY repository_name, file_path, start_line, id
+	`), taskID, string(models.ReviewFindingOpen))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	items := make([]models.TaskReviewOpenItem, 0)
+	for rows.Next() {
+		var finding models.TaskReviewFinding
+		if scanErr := rows.Scan(
+			&finding.ID, &finding.RunID, &finding.Severity, &finding.Category,
+			&finding.Title, &finding.FilePath, &finding.Status,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		if !models.BlockingReviewItem(&finding) {
+			continue
+		}
+		items = append(items, models.TaskReviewOpenItem{
+			FindingID: finding.ID,
+			Severity:  string(finding.Severity),
+			Title:     finding.Title,
+			FilePath:  finding.FilePath,
+			Category:  finding.Category,
+			RunID:     finding.RunID,
+		})
+	}
+	return items, rows.Err()
 }
 
 func (r *Repository) completionCriterionBlockedTx(ctx context.Context, tx *sql.Tx, taskID string, criterion models.TaskCompletionCriterion, lockEvidence ...bool) (bool, error) {

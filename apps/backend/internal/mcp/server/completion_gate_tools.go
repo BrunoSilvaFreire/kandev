@@ -101,7 +101,7 @@ func taskCompletionCriteriaToolSchema() json.RawMessage {
       }
     }
   },
-  "required": ["expected_revision", "criteria"]
+  "required": ["criteria"]
 }`)
 }
 
@@ -144,7 +144,7 @@ func enrollTaskPlanIncrementsToolSchema() json.RawMessage {
       }
     }
   },
-  "required": ["expected_revision", "plan_revision_id", "increments"]
+  "required": ["plan_revision_id", "increments"]
 }`)
 }
 
@@ -185,7 +185,7 @@ func recordPlanMinorApprovalToolSchema() json.RawMessage {
       }
     }
   },
-  "required": ["expected_revision", "summary", "attestation", "increments"]
+  "required": ["summary", "attestation", "increments"]
 }`)
 }
 
@@ -217,6 +217,23 @@ func taskCompletionEvidenceToolSchema() json.RawMessage {
           "type": "string",
           "description": "Optional reference (e.g. test run command, artifact key, or commit hash)."
         },
+        "command": {
+          "type": "string",
+          "description": "Command executed to verify this criterion (required unless artifact or human_attestation is provided)."
+        },
+        "artifact": {
+          "type": "string",
+          "description": "Artifact path or identifier produced by verification (required unless command or human_attestation is provided)."
+        },
+        "observed_result": {
+          "type": "string",
+          "description": "Observed exit code, counts, or output from running the verification."
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["pass", "fail", "not_run"],
+          "description": "Verification outcome ('pass', 'fail', or 'not_run'; 'not_run' never satisfies a criterion)."
+        },
         "subject": {
           "type": "object",
           "description": "Optional subject identity; defaults to {kind: 'plan_increment', id: <criterion_id>}.",
@@ -230,7 +247,7 @@ func taskCompletionEvidenceToolSchema() json.RawMessage {
       "required": ["summary"]
     }
   },
-  "required": ["expected_revision", "criterion_id", "evidence"]
+  "required": ["criterion_id", "evidence"]
 }`)
 }
 
@@ -307,6 +324,10 @@ func manageTaskCompletionCriteriaToolSchema() json.RawMessage {
       "properties": {
         "summary": { "type": "string" },
         "reference": { "type": "string" },
+        "command": { "type": "string" },
+        "artifact": { "type": "string" },
+        "observed_result": { "type": "string" },
+        "outcome": { "type": "string", "enum": ["pass", "fail", "not_run"] },
         "subject": { "type": "object" }
       },
       "required": ["summary"]
@@ -335,19 +356,17 @@ func (s *Server) setTaskCompletionCriteriaHandler() server.ToolHandlerFunc {
 			return mcp.NewToolResultError("task_id is required"), nil
 		}
 		args := req.GetArguments()
-		expectedRevision, ok := args["expected_revision"]
-		if !ok || expectedRevision == nil {
-			return mcp.NewToolResultError("expected_revision is required"), nil
-		}
 		criteria, ok := args["criteria"]
 		if !ok || criteria == nil {
 			return mcp.NewToolResultError("criteria is required"), nil
 		}
 		payload := map[string]interface{}{
 			"task_id":           taskID,
-			"expected_revision": expectedRevision,
 			"criteria":          criteria,
 			"sender_session_id": s.sessionID,
+		}
+		if expectedRevision, ok := args["expected_revision"]; ok && expectedRevision != nil {
+			payload["expected_revision"] = expectedRevision
 		}
 		if planRevID := req.GetString("plan_revision_id", ""); planRevID != "" {
 			payload["plan_revision_id"] = planRevID
@@ -364,10 +383,6 @@ func (s *Server) enrollTaskPlanIncrementsHandler() server.ToolHandlerFunc {
 			return mcp.NewToolResultError("task_id is required"), nil
 		}
 		args := req.GetArguments()
-		expectedRevision, ok := args["expected_revision"]
-		if !ok || expectedRevision == nil {
-			return mcp.NewToolResultError("expected_revision is required"), nil
-		}
 		planRevID, err := req.RequireString("plan_revision_id")
 		if err != nil || planRevID == "" {
 			return mcp.NewToolResultError("plan_revision_id is required"), nil
@@ -378,10 +393,12 @@ func (s *Server) enrollTaskPlanIncrementsHandler() server.ToolHandlerFunc {
 		}
 		payload := map[string]interface{}{
 			"task_id":           taskID,
-			"expected_revision": expectedRevision,
 			"plan_revision_id":  planRevID,
 			"increments":        increments,
 			"sender_session_id": s.sessionID,
+		}
+		if expectedRevision, ok := args["expected_revision"]; ok && expectedRevision != nil {
+			payload["expected_revision"] = expectedRevision
 		}
 		forwardReplacementIntent(req, payload)
 		return s.forwardToBackend(ctx, ws.ActionMCPEnrollTaskPlanIncrements, payload)
@@ -407,10 +424,6 @@ func (s *Server) recordPlanMinorApprovalHandler() server.ToolHandlerFunc {
 			return mcp.NewToolResultError("task_id is required"), nil
 		}
 		args := req.GetArguments()
-		expectedRevision, ok := args["expected_revision"]
-		if !ok || expectedRevision == nil {
-			return mcp.NewToolResultError("expected_revision is required"), nil
-		}
 		summary, err := req.RequireString("summary")
 		if err != nil || summary == "" {
 			return mcp.NewToolResultError("summary is required"), nil
@@ -425,11 +438,13 @@ func (s *Server) recordPlanMinorApprovalHandler() server.ToolHandlerFunc {
 		}
 		payload := map[string]interface{}{
 			"task_id":           taskID,
-			"expected_revision": expectedRevision,
 			"summary":           summary,
 			"attestation":       attestation,
 			"increments":        increments,
 			"sender_session_id": s.sessionID,
+		}
+		if expectedRevision, ok := args["expected_revision"]; ok && expectedRevision != nil {
+			payload["expected_revision"] = expectedRevision
 		}
 		if planRevID := req.GetString("plan_revision_id", ""); planRevID != "" {
 			payload["plan_revision_id"] = planRevID
@@ -449,20 +464,18 @@ func (s *Server) verifyTaskCompletionCriterionHandler() server.ToolHandlerFunc {
 			return mcp.NewToolResultError("criterion_id is required"), nil
 		}
 		args := req.GetArguments()
-		expectedRevision, ok := args["expected_revision"]
-		if !ok || expectedRevision == nil {
-			return mcp.NewToolResultError("expected_revision is required"), nil
-		}
 		evidence, ok := args["evidence"]
 		if !ok || evidence == nil {
 			return mcp.NewToolResultError("evidence is required"), nil
 		}
 		payload := map[string]interface{}{
 			"task_id":           taskID,
-			"expected_revision": expectedRevision,
 			"criterion_id":      criterionID,
 			"evidence":          evidence,
 			"sender_session_id": s.sessionID,
+		}
+		if expectedRevision, ok := args["expected_revision"]; ok && expectedRevision != nil {
+			payload["expected_revision"] = expectedRevision
 		}
 		return s.forwardToBackend(ctx, ws.ActionMCPVerifyTaskCompletionCriterion, payload)
 	}

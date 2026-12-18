@@ -327,6 +327,9 @@ type TaskDTO struct {
 	// ChangeRequests lists the provider-neutral GitHub PR and GitLab MR
 	// associations for this task. Omitted when no associations exist.
 	ChangeRequests []v1.TaskChangeRequestSummary `json:"change_requests,omitempty"`
+	// ConductEvents lists the task's append-only guardrail conduct events
+	// projected for the producer board digest when present.
+	ConductEvents []*models.ConductEvent `json:"conduct_events,omitempty"`
 
 	// StatusSummary is the bounded task-level projection consumed by task rows.
 	// It is loaded in batches and is absent when no projection exists yet; the

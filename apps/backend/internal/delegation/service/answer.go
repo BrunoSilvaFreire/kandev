@@ -74,12 +74,16 @@ func (s *Service) AnswerApproval(ctx context.Context, request AnswerApprovalRequ
 		return nil, delegation.NewRefusal(delegation.CodeNotFound, "clarification request not found")
 	}
 	meta := clarification.ApprovalMetaOf(messages)
+	subjectTaskID := approvalBundleTaskID(messages, session.TaskID)
 	if meta == nil {
-		return nil, delegation.NewRefusal(delegation.CodeSubjectNotAllowed,
+		refErr := delegation.NewRefusal(delegation.CodeSubjectNotAllowed,
 			"the subject is not delegated by this grant")
+		s.recordAnswerAuthorizationRefusal(ctx, session, subjectTaskID, refErr)
+		return nil, refErr
 	}
 	grant, reason, err := s.answerAuthority(ctx, session, workspaceID, meta, request)
 	if err != nil {
+		s.recordAnswerAuthorizationRefusal(ctx, session, subjectTaskID, err)
 		return nil, err
 	}
 	actor := protocol.AnswerActor{
@@ -93,12 +97,37 @@ func (s *Service) AnswerApproval(ctx context.Context, request AnswerApprovalRequ
 		DecisionID:        "dec_" + uuid.NewString(),
 	}
 	if grant.Mode == delegation.ModeShadow {
-		return s.shadowAnswer(ctx, messages, actor, request.Decision, reason)
+		res, shadowErr := s.shadowAnswer(ctx, messages, actor, request.Decision, reason)
+		if shadowErr != nil {
+			s.recordAnswerAuthorizationRefusal(ctx, session, subjectTaskID, shadowErr)
+			return nil, shadowErr
+		}
+		return res, nil
+	}
+	scopeResult, err := s.CheckDelegationScope(ctx, CheckDelegationScopeRequest{
+		ActorKind:   "agent_profile",
+		ActorID:     session.AgentProfileID,
+		Subject:     meta.Subject,
+		Action:      "approve",
+		TaskID:      session.TaskID,
+		WorkspaceID: workspaceID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !scopeResult.Allowed {
+		refErr := delegation.NewRefusal(delegation.CodeMissing, "no active delegation grant")
+		if subjectTaskID != session.TaskID {
+			s.recordAnswerAuthorizationRefusal(ctx, session, subjectTaskID, refErr)
+		}
+		return nil, refErr
 	}
 	outcome := delegatedOutcome(request, reason)
 	resolution, claimed, err := s.approvals.ResolveBundleWithActor(ctx, request.PendingID, outcome, actor)
 	if err != nil {
-		return nil, mapApprovalError(err)
+		mappedErr := mapApprovalError(err)
+		s.recordAnswerAuthorizationRefusal(ctx, session, subjectTaskID, mappedErr)
+		return nil, mappedErr
 	}
 	result := &AnswerApprovalResult{Claimed: claimed, Decision: request.Decision}
 	if claimed {
@@ -278,4 +307,78 @@ func (s *Service) ReverseDecision(ctx context.Context, decisionID, reason string
 			zap.String("decision_id", decisionID), zap.String("reversed_by", userID))
 	}
 	return reversed, nil
+}
+
+func approvalBundleTaskID(messages []*taskmodels.Message, fallback string) string {
+	for _, msg := range messages {
+		if msg != nil && strings.TrimSpace(msg.TaskID) != "" {
+			return strings.TrimSpace(msg.TaskID)
+		}
+	}
+	return strings.TrimSpace(fallback)
+}
+
+func isAuthorizationRefusal(err error) (*delegation.Refusal, bool) {
+	ref, ok := delegation.AsRefusal(err)
+	if !ok {
+		return nil, false
+	}
+	switch ref.Code {
+	case delegation.CodeMissing,
+		delegation.CodeRevoked,
+		delegation.CodeExpired,
+		delegation.CodeSubjectNotAllowed,
+		delegation.CodePolicyRefused,
+		delegation.CodeSelfApprovalRefused,
+		delegation.CodeSubjectAuthorshipUnavailable,
+		delegation.CodeDelegateTaskMismatch,
+		delegation.CodeBundleNotApproval,
+		delegation.CodeGrantRequiresHuman:
+		return ref, true
+	default:
+		return nil, false
+	}
+}
+
+func (s *Service) recordAnswerAuthorizationRefusal(
+	ctx context.Context,
+	session *taskmodels.TaskSession,
+	taskID string,
+	err error,
+) {
+	ref, ok := isAuthorizationRefusal(err)
+	if !ok || taskID == "" {
+		return
+	}
+	recorder, ok := s.repo.(interface {
+		AppendConductEvent(ctx context.Context, event *taskmodels.ConductEvent) error
+	})
+	if !ok {
+		return
+	}
+	sessionID := ""
+	profileID := ""
+	if session != nil {
+		sessionID = strings.TrimSpace(session.ID)
+		profileID = strings.TrimSpace(session.AgentProfileID)
+	}
+	actor := sessionID
+	if actor == "" {
+		actor = profileID
+	}
+	detail := ref.Error()
+	if profileID != "" {
+		detail = detail + " (profile=" + profileID + ")"
+	}
+	if appendErr := recorder.AppendConductEvent(ctx, &taskmodels.ConductEvent{
+		TaskID:    taskID,
+		SessionID: sessionID,
+		Rule:      taskmodels.ConductRuleDelegationScope,
+		Kind:      taskmodels.ConductKindDelegationScopeDenied,
+		Actor:     actor,
+		Detail:    detail,
+	}); appendErr != nil && s.log != nil {
+		s.log.Warn("failed to record delegated answer authorization refusal",
+			zap.String("task_id", taskID), zap.String("code", ref.Code), zap.Error(appendErr))
+	}
 }

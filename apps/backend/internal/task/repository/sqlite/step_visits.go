@@ -213,6 +213,9 @@ func (r *Repository) backfillTaskStepVisits() error {
 		return fmt.Errorf("begin task step visit migration: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	// The destinations are drained before any write: PostgreSQL's stdlib
+	// adapter refuses a second statement on a connection whose rows are still
+	// open, so writing inside this loop fails on that dialect only.
 	rows, err := tx.QueryxContext(r.migrationContext(), `
 		SELECT id, task_id, COALESCE(to_workflow_id, ''), to_workflow_step_id, occurred_at
 		FROM task_step_transitions
@@ -222,24 +225,21 @@ func (r *Repository) backfillTaskStepVisits() error {
 	if err != nil {
 		return fmt.Errorf("read recorded step destinations: %w", err)
 	}
+	type stepDestination struct {
+		transitionID int64
+		taskID       string
+		workflowID   string
+		stepID       string
+		enteredAt    time.Time
+	}
+	var destinations []stepDestination
 	for rows.Next() {
-		var transitionID int64
-		var taskID, workflowID, stepID string
-		var enteredAt time.Time
-		if err := rows.Scan(&transitionID, &taskID, &workflowID, &stepID, &enteredAt); err != nil {
+		var destination stepDestination
+		if err := rows.Scan(&destination.transitionID, &destination.taskID, &destination.workflowID, &destination.stepID, &destination.enteredAt); err != nil {
 			_ = rows.Close()
 			return fmt.Errorf("scan recorded step destination: %w", err)
 		}
-		visitID := fmt.Sprintf("transition:%d", transitionID)
-		if _, err := tx.ExecContext(r.migrationContext(), r.db.Rebind(`
-			INSERT INTO task_step_visits (visit_id, task_id, workflow_id, step_id, entry_ordinal, entered_at, source_transition_id, provenance)
-			SELECT ?, ?, ?, ?, COALESCE(MAX(entry_ordinal), 0) + 1, ?, ?, 'transition'
-			FROM task_step_visits WHERE task_id = ?
-			ON CONFLICT DO NOTHING
-		`), visitID, taskID, workflowID, stepID, enteredAt, transitionID, taskID); err != nil {
-			_ = rows.Close()
-			return fmt.Errorf("materialize recorded step visit: %w", err)
-		}
+		destinations = append(destinations, destination)
 	}
 	if err := rows.Err(); err != nil {
 		_ = rows.Close()
@@ -247,6 +247,17 @@ func (r *Repository) backfillTaskStepVisits() error {
 	}
 	if err := rows.Close(); err != nil {
 		return fmt.Errorf("close recorded step destinations: %w", err)
+	}
+	for _, destination := range destinations {
+		visitID := fmt.Sprintf("transition:%d", destination.transitionID)
+		if _, err := tx.ExecContext(r.migrationContext(), r.db.Rebind(`
+			INSERT INTO task_step_visits (visit_id, task_id, workflow_id, step_id, entry_ordinal, entered_at, source_transition_id, provenance)
+			SELECT ?, ?, ?, ?, COALESCE(MAX(entry_ordinal), 0) + 1, ?, ?, 'transition'
+			FROM task_step_visits WHERE task_id = ?
+			ON CONFLICT DO NOTHING
+		`), visitID, destination.taskID, destination.workflowID, destination.stepID, destination.enteredAt, destination.transitionID, destination.taskID); err != nil {
+			return fmt.Errorf("materialize recorded step visit: %w", err)
+		}
 	}
 	baselineID := uuid.NewString()
 	//nolint:dupword // adjacent NULL column values in the SQL literal.

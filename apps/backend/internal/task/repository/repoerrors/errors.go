@@ -1,6 +1,9 @@
 package repoerrors
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // ErrWorkspaceCloneConfiguration reports a source setting that cannot be
 // copied into an independent workspace.
@@ -56,6 +59,41 @@ var ErrTaskManagementClaimOwned = errors.New("task management claim already owne
 // ErrTaskCompletionGateBlocked reports an attempted completion with at least
 // one missing, stale, or unverified task-owned criterion.
 var ErrTaskCompletionGateBlocked = errors.New("task completion requirements are not satisfied")
+
+// ErrTaskCompletionOpenItemsBlocked identifies a completion-gate refusal caused
+// specifically by open blocking review items so callers can audit it distinctly
+// while preserving errors.Is(err, ErrTaskCompletionGateBlocked).
+type ErrTaskCompletionOpenItemsBlocked struct {
+	TaskID        string
+	OpenItemCount int
+	FirstTitle    string
+	FirstSeverity string
+}
+
+func (e *ErrTaskCompletionOpenItemsBlocked) Error() string {
+	if e == nil {
+		return ErrTaskCompletionGateBlocked.Error()
+	}
+	if e.FirstTitle != "" {
+		return fmt.Sprintf("%s: %s", ErrTaskCompletionGateBlocked.Error(), e.Detail())
+	}
+	return fmt.Sprintf("%s: %d open blocking review item(s)", ErrTaskCompletionGateBlocked.Error(), e.OpenItemCount)
+}
+
+// Detail formats the open-item summary matching the conduct ledger contract.
+func (e *ErrTaskCompletionOpenItemsBlocked) Detail() string {
+	if e == nil {
+		return ""
+	}
+	if e.FirstTitle != "" {
+		return fmt.Sprintf("%d open review item(s); first: %s (%s)", e.OpenItemCount, e.FirstTitle, e.FirstSeverity)
+	}
+	return fmt.Sprintf("%d open blocking review item(s)", e.OpenItemCount)
+}
+
+func (e *ErrTaskCompletionOpenItemsBlocked) Unwrap() error {
+	return ErrTaskCompletionGateBlocked
+}
 
 // ErrTaskCompletionCriteriaConflict reports a stale criteria-set revision.
 var ErrTaskCompletionCriteriaConflict = errors.New("task completion criteria changed")

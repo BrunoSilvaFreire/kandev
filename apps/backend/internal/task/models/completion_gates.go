@@ -47,14 +47,45 @@ type TaskCompletionEvidence struct {
 	Outcome        EvidenceOutcome               `json:"outcome,omitempty"`
 }
 
+// NormalizeTaskCompletionEvidence trims leading and trailing whitespace from
+// every persisted evidence field so validation, storage, and read-back matching
+// operate on identical canonical values.
+func NormalizeTaskCompletionEvidence(evidence TaskCompletionEvidence) TaskCompletionEvidence {
+	evidence.Subject.Kind = strings.TrimSpace(evidence.Subject.Kind)
+	evidence.Subject.ID = strings.TrimSpace(evidence.Subject.ID)
+	evidence.Subject.Revision = strings.TrimSpace(evidence.Subject.Revision)
+	evidence.Summary = strings.TrimSpace(evidence.Summary)
+	evidence.Reference = strings.TrimSpace(evidence.Reference)
+	evidence.Command = strings.TrimSpace(evidence.Command)
+	evidence.Artifact = strings.TrimSpace(evidence.Artifact)
+	evidence.ObservedResult = strings.TrimSpace(evidence.ObservedResult)
+	evidence.Outcome = EvidenceOutcome(strings.TrimSpace(string(evidence.Outcome)))
+	return evidence
+}
+
+// TaskCompletionEvidenceEqual reports whether two normalized evidence values
+// agree across every persisted field.
+func TaskCompletionEvidenceEqual(a, b TaskCompletionEvidence) bool {
+	na := NormalizeTaskCompletionEvidence(a)
+	nb := NormalizeTaskCompletionEvidence(b)
+	return na.Subject == nb.Subject &&
+		na.Summary == nb.Summary &&
+		na.Reference == nb.Reference &&
+		na.Command == nb.Command &&
+		na.Artifact == nb.Artifact &&
+		na.ObservedResult == nb.ObservedResult &&
+		na.Outcome == nb.Outcome
+}
+
 // ValidateTaskCompletionEvidence rejects evidence that cannot prove anything:
 // a "not run" outcome, or no command and no artifact. Human attestation is the
 // only subject allowed to omit both, and it still cannot claim "not run".
 func ValidateTaskCompletionEvidence(evidence TaskCompletionEvidence) error {
+	evidence = NormalizeTaskCompletionEvidence(evidence)
 	if evidence.Outcome == EvidenceOutcomeNotRun {
 		return errors.New("evidence outcome 'not_run' cannot satisfy a criterion")
 	}
-	if strings.TrimSpace(evidence.Command) == "" && strings.TrimSpace(evidence.Artifact) == "" &&
+	if evidence.Command == "" && evidence.Artifact == "" &&
 		evidence.Subject.Kind != TaskCompletionEvidenceHumanAttestation {
 		return errors.New("evidence requires a command or an artifact")
 	}
@@ -96,11 +127,15 @@ type TaskCompletionGateSnapshot struct {
 	PlanWriteVersion string `json:"plan_write_version,omitempty"`
 	// CurrentPlanWriteVersion is the task plan's head at snapshot time; it
 	// differs from PlanWriteVersion exactly when PlanStale is set.
-	CurrentPlanWriteVersion string                    `json:"current_plan_write_version,omitempty"`
-	PlanStale               bool                      `json:"plan_stale,omitempty"`
-	Criteria                []TaskCompletionCriterion `json:"criteria"`
-	Blockers                []TaskCompletionBlocker   `json:"blockers,omitempty"`
-	Blocked                 bool                      `json:"blocked"`
+	CurrentPlanWriteVersion string `json:"current_plan_write_version,omitempty"`
+	PlanStale               bool   `json:"plan_stale,omitempty"`
+	// ApprovedHead reports whether the task plan's current head revision carries
+	// an unedited approval receipt, independent of criteria enrollment.
+	ApprovedHead bool                      `json:"approved_head,omitempty"`
+	Criteria     []TaskCompletionCriterion `json:"criteria"`
+	Blockers     []TaskCompletionBlocker   `json:"blockers,omitempty"`
+	OpenItems    []TaskReviewOpenItem      `json:"open_items"`
+	Blocked      bool                      `json:"blocked"`
 }
 
 // TaskCompletionGateSummaryObservation is the compact, keyed status view of

@@ -1228,3 +1228,54 @@ func TestHandleAgentBootReady_DoesNotDrainWhileCancelInFlight(t *testing.T) {
 		t.Fatalf("expected no queued prompt dispatch during cancel, got %d prompts", len(agentMgr.capturedPrompts))
 	}
 }
+
+func TestPendingMove_TerminalMoveBlockedByOpenReviewItemRecordsConductEvent(t *testing.T) {
+	sc := buildPendingMoveScenario(t)
+	sc.stepGetter.steps[stepReviewedID].Name = "Done"
+	sc.stepGetter.steps[stepReviewedID].CompleteTaskOnEnter = true
+	if err := sc.repo.CreateTaskReviewRun(sc.ctx, &models.TaskReviewRun{
+		ID: "run-deferred-open", TaskID: "task-1",
+	}); err != nil {
+		t.Fatalf("create review run: %v", err)
+	}
+	if err := sc.repo.CreateTaskReviewFindings(sc.ctx, []*models.TaskReviewFinding{{
+		ID: "finding-deferred-open", TaskID: "task-1", RunID: "run-deferred-open",
+		Severity: models.ReviewSeverityBlocker, Status: models.ReviewFindingOpen,
+		Title: "Deferred blocker still open", FilePath: "internal/deferred.go",
+	}}); err != nil {
+		t.Fatalf("create review finding: %v", err)
+	}
+
+	session, err := sc.repo.GetTaskSession(sc.ctx, sc.reviewSessionID)
+	if err != nil {
+		t.Fatalf("load review session: %v", err)
+	}
+	sc.svc.applyPendingMove(sc.ctx, "task-1", sc.reviewSessionID, session, &messagequeue.PendingMove{
+		MoveID:          "move-deferred-open-block",
+		TaskID:          "task-1",
+		WorkflowID:      "wf1",
+		WorkflowStepID:  stepReviewedID,
+		SenderSessionID: "sess-deferred-caller",
+	})
+
+	after, err := sc.repo.GetTask(sc.ctx, "task-1")
+	if err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if after.State == v1.TaskStateCompleted || after.WorkflowStepID != stepInReviewID {
+		t.Fatalf("task must remain open in Review when blocked by open finding, got step=%s state=%s", after.WorkflowStepID, after.State)
+	}
+	events, err := sc.repo.ListConductEvents(sc.ctx, "task-1", 10)
+	if err != nil {
+		t.Fatalf("list conduct events: %v", err)
+	}
+	if len(events) != 1 || events[0].Kind != models.ConductKindOpenItemsBlock {
+		t.Fatalf("conduct events = %+v, want one open_items_block", events)
+	}
+	if events[0].Actor != "sess-deferred-caller" || events[0].SessionID != "sess-deferred-caller" {
+		t.Fatalf("actor/session = %q/%q, want sess-deferred-caller", events[0].Actor, events[0].SessionID)
+	}
+	if !strings.Contains(events[0].Detail, "Deferred blocker still open") {
+		t.Fatalf("detail = %q, want finding title", events[0].Detail)
+	}
+}

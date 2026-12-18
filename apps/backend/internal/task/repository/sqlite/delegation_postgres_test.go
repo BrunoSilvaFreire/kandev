@@ -371,7 +371,7 @@ func insertApprovalBundleFor(t *testing.T, f *delegationFixture, pendingID strin
 	if _, err := f.repo.db.ExecContext(f.ctx, f.repo.db.Rebind(`
 		INSERT INTO task_session_messages
 			(id, task_session_id, task_id, turn_id, author_type, author_id, content, requests_input, type, metadata, created_at)
-		VALUES (?, ?, ?, ?, 'agent', '', 'approve?', 1, 'clarification_request', ?, ?)
+		VALUES (?, ?, ?, ?, 'agent', '', 'approve', 1, 'clarification_request', ?, ?)
 	`), "message-"+pendingID, f.producerSessionID, f.producerTaskID, f.turnID, string(encoded), time.Now().UTC()); err != nil {
 		t.Fatalf("insert second approval message: %v", err)
 	}

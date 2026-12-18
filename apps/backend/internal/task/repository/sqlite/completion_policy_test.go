@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/kandev/kandev/internal/auth/authn"
 	"github.com/kandev/kandev/internal/task/models"
 	"github.com/kandev/kandev/internal/task/repository/completion"
 	"github.com/kandev/kandev/internal/task/repository/repoerrors"
@@ -163,4 +164,142 @@ func TestFinalStepDoneRunsRequiredAssignmentGuard(t *testing.T) {
 	stored, err := repo.GetTask(ctx, task.ID)
 	require.NoError(t, err)
 	require.Equal(t, v1.TaskStateInProgress, stored.State)
+}
+
+func TestTerminalCompletionBlockedByOpenReviewItems(t *testing.T) {
+	repo := newRepoForBuiltinWorkflowTests(t)
+	ctx := context.Background()
+	require.NoError(t, repo.CreateWorkspace(ctx, &models.Workspace{ID: "ws-open-review", Name: "Review gate"}))
+	workflowID, err := repo.EnsureOfficeWorkflow(ctx, "ws-open-review")
+	require.NoError(t, err)
+	var sourceStepID, finalStepID string
+	require.NoError(t, repo.db.QueryRowContext(ctx, repo.db.Rebind(`
+		SELECT id FROM workflow_steps WHERE workflow_id = ? ORDER BY position ASC LIMIT 1
+	`), workflowID).Scan(&sourceStepID))
+	require.NoError(t, repo.db.QueryRowContext(ctx, repo.db.Rebind(`
+		SELECT id FROM workflow_steps WHERE workflow_id = ? ORDER BY position DESC LIMIT 1
+	`), workflowID).Scan(&finalStepID))
+
+	verifyCriterion := func(taskID string) {
+		gate, err := repo.SetTaskCompletionCriteria(ctx, models.TaskCompletionCriteriaChange{
+			TaskID: taskID, WorkspaceID: "ws-open-review", ExpectedRevision: 0,
+			ActorKind: completionGateActorHuman, ActorID: "owner-1",
+			Criteria: []models.TaskCompletionCriterion{{
+				ID: "C1", Description: "Checks green",
+				EvidenceSubject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidencePlanIncrement, ID: "C1"},
+			}},
+		})
+		require.NoError(t, err)
+		gate, err = repo.VerifyTaskCompletionCriterion(ctx, models.TaskCompletionEvidenceChange{
+			TaskID: taskID, WorkspaceID: "ws-open-review", ExpectedRevision: gate.Revision,
+			CriterionID: "C1", ActorKind: "agent", ActorID: "verifier-1",
+			Evidence: models.TaskCompletionEvidence{
+				Subject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidencePlanIncrement, ID: "C1", Revision: "1"},
+				Summary: "Passed", Command: "go test ./...", Outcome: models.EvidenceOutcomePass,
+			},
+		})
+		require.NoError(t, err)
+		require.Empty(t, gate.Blockers)
+	}
+
+	// 1. Immediate terminal completion (CompleteTaskOnEnter=true).
+	immTask := &models.Task{
+		ID: "task-imm-open-review", WorkspaceID: "ws-open-review", WorkflowID: workflowID,
+		WorkflowStepID: sourceStepID, Title: "Immediate", State: v1.TaskStateInProgress,
+	}
+	require.NoError(t, repo.CreateTask(ctx, immTask))
+	verifyCriterion(immTask.ID)
+	require.NoError(t, repo.CreateTaskReviewRun(ctx, &models.TaskReviewRun{ID: "run-imm", TaskID: immTask.ID}))
+	require.NoError(t, repo.CreateTaskReviewFindings(ctx, []*models.TaskReviewFinding{{
+		ID: "finding-imm", TaskID: immTask.ID, RunID: "run-imm",
+		Severity: models.ReviewSeverityMinor, Category: "todo", Status: models.ReviewFindingOpen,
+		Title: "TODO cleanup left open", FilePath: "a.go",
+	}}))
+
+	curImm, err := repo.GetTask(ctx, immTask.ID)
+	require.NoError(t, err)
+	candImm := *curImm
+	candImm.WorkflowStepID = finalStepID
+	candImm.State = v1.TaskStateCompleted
+	immState := v1.TaskStateCompleted
+	immAdmission := &completion.Admission{
+		TaskID: curImm.ID, Actor: wfmodels.StepTransitionActorHuman, Kind: completion.Move,
+		Expected: completion.Scope{WorkspaceID: curImm.WorkspaceID, WorkflowID: curImm.WorkflowID, StepID: sourceStepID, TaskState: string(curImm.State)},
+	}
+	actorCtx := authn.WithIdentity(ctx, authn.Identity{UserID: "user-open-review-audit"})
+	err = repo.CheckCompletionAdmission(actorCtx, curImm, &candImm, immAdmission)
+	require.ErrorIs(t, err, repoerrors.ErrTaskCompletionGateBlocked)
+	_, err = repo.UpdateTaskWithWorkflowStepAdmissionAndStateWithCompletionAdmission(
+		actorCtx, &candImm, sourceStepID, finalStepID, 0, &immState, false, workflowID, immAdmission,
+	)
+	require.ErrorIs(t, err, repoerrors.ErrTaskCompletionGateBlocked)
+
+	stillImm, err := repo.GetTask(ctx, immTask.ID)
+	require.NoError(t, err)
+	require.Equal(t, v1.TaskStateInProgress, stillImm.State)
+	immEvents, err := repo.ListConductEvents(ctx, immTask.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, immEvents, 2)
+	require.Equal(t, models.ConductRuleOpenItems, immEvents[0].Rule)
+	require.Equal(t, models.ConductKindOpenItemsBlock, immEvents[0].Kind)
+	require.Equal(t, "user-open-review-audit", immEvents[0].Actor)
+	require.Contains(t, immEvents[0].Detail, "TODO cleanup left open")
+
+	_, err = repo.TransitionTaskReviewFindingStatus(ctx, "finding-imm", models.ReviewFindingResolved)
+	require.NoError(t, err)
+	_, err = repo.UpdateTaskWithWorkflowStepAdmissionAndStateWithCompletionAdmission(
+		ctx, &candImm, sourceStepID, finalStepID, 0, &immState, false, workflowID, immAdmission,
+	)
+	require.NoError(t, err)
+	storedImm, err := repo.GetTask(ctx, immTask.ID)
+	require.NoError(t, err)
+	require.Equal(t, v1.TaskStateCompleted, storedImm.State)
+
+	// 2. Deferred terminal completion (CompleteTaskOnEnter=false -> CompleteTaskOnFinalStep).
+	_, err = repo.db.ExecContext(ctx, repo.db.Rebind(`UPDATE workflow_steps SET complete_task_on_enter = 0 WHERE id = ?`), finalStepID)
+	require.NoError(t, err)
+	defTask := &models.Task{
+		ID: "task-def-open-review", WorkspaceID: "ws-open-review", WorkflowID: workflowID,
+		WorkflowStepID: finalStepID, Title: "Deferred", State: v1.TaskStateInProgress,
+	}
+	require.NoError(t, repo.CreateTask(ctx, defTask))
+	verifyCriterion(defTask.ID)
+	require.NoError(t, repo.CreateTaskReviewRun(ctx, &models.TaskReviewRun{ID: "run-def", TaskID: defTask.ID}))
+	require.NoError(t, repo.CreateTaskReviewFindings(ctx, []*models.TaskReviewFinding{{
+		ID: "finding-def", TaskID: defTask.ID, RunID: "run-def",
+		Severity: models.ReviewSeverityMajor, Status: models.ReviewFindingOpen,
+		Title: "Major bug open", FilePath: "b.go",
+	}}))
+
+	curDef, err := repo.GetTask(ctx, defTask.ID)
+	require.NoError(t, err)
+	candDef := *curDef
+	candDef.State = v1.TaskStateCompleted
+	defAdmission := &completion.Admission{
+		TaskID: curDef.ID, Actor: wfmodels.StepTransitionActorHuman, Kind: completion.FinalStepDone,
+		Expected: completion.Scope{WorkspaceID: curDef.WorkspaceID, WorkflowID: curDef.WorkflowID, StepID: finalStepID, TaskState: string(curDef.State)},
+	}
+	err = repo.CheckCompletionAdmission(actorCtx, curDef, &candDef, defAdmission)
+	require.ErrorIs(t, err, repoerrors.ErrTaskCompletionGateBlocked)
+	_, _, _, err = repo.CompleteTaskOnFinalStep(actorCtx, curDef.ID, defAdmission)
+	require.ErrorIs(t, err, repoerrors.ErrTaskCompletionGateBlocked)
+
+	stillDef, err := repo.GetTask(ctx, defTask.ID)
+	require.NoError(t, err)
+	require.Equal(t, v1.TaskStateInProgress, stillDef.State)
+	defEvents, err := repo.ListConductEvents(ctx, defTask.ID, 10)
+	require.NoError(t, err)
+	require.Len(t, defEvents, 2)
+	require.Equal(t, models.ConductRuleOpenItems, defEvents[0].Rule)
+	require.Equal(t, models.ConductKindOpenItemsBlock, defEvents[0].Kind)
+	require.Equal(t, "user-open-review-audit", defEvents[0].Actor)
+	require.Contains(t, defEvents[0].Detail, "Major bug open")
+
+	_, err = repo.TransitionTaskReviewFindingStatus(ctx, "finding-def", models.ReviewFindingResolved)
+	require.NoError(t, err)
+	_, _, _, err = repo.CompleteTaskOnFinalStep(ctx, curDef.ID, defAdmission)
+	require.NoError(t, err)
+	storedDef, err := repo.GetTask(ctx, defTask.ID)
+	require.NoError(t, err)
+	require.Equal(t, v1.TaskStateCompleted, storedDef.State)
 }

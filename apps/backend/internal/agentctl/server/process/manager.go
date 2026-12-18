@@ -330,6 +330,8 @@ type Manager struct {
 	permissionTombstones     map[string]string
 	permissionTombstoneOrder []string
 	permissionMu             sync.RWMutex
+	gitHookBypassMu          sync.RWMutex
+	gitHookBypassChecker     GitHookBypassChecker
 
 	// VS Code server manager (lazy-initialized on demand)
 	vscode   *VscodeManager
@@ -4541,6 +4543,9 @@ func (m *Manager) GetProcessInfo() map[string]interface{} {
 // handlePermissionRequest handles permission requests from the agent
 // It stores the pending request and waits for a response from the backend
 func (m *Manager) handlePermissionRequest(ctx context.Context, req *adapter.PermissionRequest) (*adapter.PermissionResponse, error) {
+	if denial, refused := m.enforceGitHookBypassGuard(ctx, req); refused {
+		return &adapter.PermissionResponse{Cancelled: true, Denial: denial}, nil
+	}
 	// Use the adapter-provided pending ID if available, otherwise generate one.
 	// This ensures the ID sent to the frontend matches the one used for response lookup.
 	// For OpenCode (per_xxx) and Claude Code (requestID), the adapter passes its ID

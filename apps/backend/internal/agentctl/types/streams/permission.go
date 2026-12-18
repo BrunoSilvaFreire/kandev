@@ -14,7 +14,18 @@ const (
 	PermissionErrorInProgress       = "permission_resolution_in_progress"
 	PermissionErrorOptionNotOffered = "permission_option_not_offered"
 	PermissionErrorDeliveryFailed   = "permission_delivery_failed"
+
+	// PermissionDenialCodeGitHookBypassDenied is the stable denial code
+	// returned when the A5 hook-bypass guardrail blocks --no-verify or
+	// --no-gpg-sign without a task-recorded waiver.
+	PermissionDenialCodeGitHookBypassDenied = "git_hook_bypass_denied"
 )
+
+// PermissionDenial describes a guardrail refusal on a permission request.
+type PermissionDenial struct {
+	Code string `json:"code"`
+	Flag string `json:"flag"`
+}
 
 // PermissionActionType categorizes the kind of action requiring approval.
 // Values are stable wire-format strings shared across agentctl, the backend
@@ -199,6 +210,7 @@ type PermissionResolveResponse struct {
 	OptionID   string               `json:"option_id"`
 	OptionKind PermissionOptionKind `json:"option_kind"`
 	Status     string               `json:"status"`
+	Denial     *PermissionDenial    `json:"denial,omitempty"`
 }
 
 type PermissionCancelRequest struct {

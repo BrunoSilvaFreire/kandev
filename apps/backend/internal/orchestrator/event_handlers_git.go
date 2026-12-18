@@ -15,6 +15,7 @@ import (
 
 	"github.com/kandev/kandev/internal/agent/runtime/lifecycle"
 	"github.com/kandev/kandev/internal/agentctl/types/streams"
+	"github.com/kandev/kandev/internal/common/securityutil"
 	"github.com/kandev/kandev/internal/events"
 	"github.com/kandev/kandev/internal/events/bus"
 	"github.com/kandev/kandev/internal/github"
@@ -875,6 +876,7 @@ func (s *Service) handlePermissionRequest(ctx context.Context, data watcher.Perm
 			zap.String("pending_id", data.PendingID))
 		return
 	}
+	s.recordObservedGitHookBypass(ctx, data)
 
 	// New agentctl instances leave the request pending until the backend has
 	// claimed its durable decision. Older instances can still send a record of
@@ -924,6 +926,42 @@ func (s *Service) handlePermissionRequest(ctx context.Context, data watcher.Perm
 	// user to answer a permission prompt. Auto-reject and mark the run failed
 	// so the failure shows up in the automation's Recent Runs.
 	s.failAutomationRunOnPermission(ctx, data)
+}
+
+type conductBypassRecorder interface {
+	AppendConductEventIfAbsent(ctx context.Context, event *models.ConductEvent) (bool, error)
+}
+
+// recordObservedGitHookBypass is the defense-in-depth subscriber for A5: if a
+// transport bypasses agentctl's synchronous handlePermissionRequest guard, the
+// backend still records git_hook_bypass_denied idempotently by (session_id, tool_call_id).
+func (s *Service) recordObservedGitHookBypass(ctx context.Context, data watcher.PermissionRequestData) {
+	if s.repo == nil || data.TaskID == "" {
+		return
+	}
+	flag, command, matched := securityutil.DetectGitHookBypass(data.ActionType, data.Title, nil, data.ActionDetails)
+	if !matched {
+		return
+	}
+	recorder, ok := s.repo.(conductBypassRecorder)
+	if !ok {
+		return
+	}
+	eventID := models.HookBypassConductEventID(data.TaskSessionID, data.ToolCallID)
+	if _, err := recorder.AppendConductEventIfAbsent(ctx, &models.ConductEvent{
+		ID:        eventID,
+		TaskID:    data.TaskID,
+		SessionID: data.TaskSessionID,
+		Rule:      models.ConductRuleHookBypass,
+		Kind:      models.ConductKindGitHookBypassDenied,
+		Actor:     data.TaskSessionID,
+		Detail:    flag + ": " + command,
+	}); err != nil && s.logger != nil {
+		s.logger.Warn("failed to record observed git hook bypass denial",
+			zap.String("task_id", data.TaskID),
+			zap.String("session_id", data.TaskSessionID),
+			zap.Error(err))
+	}
 }
 
 // persistPermissionRequestMessage writes the initial transcript row with its

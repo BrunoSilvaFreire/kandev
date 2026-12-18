@@ -25,12 +25,12 @@ func (r *Repository) UpdateTaskFieldsWithParentAdmissionAndCompletionAdmission(c
 	return r.updateTaskFieldsWithParentAdmission(ctx, id, update, validate, admission)
 }
 
-func (r *Repository) updateTaskFieldsWithParentAdmission(ctx context.Context, id string, update models.TaskFieldUpdate, validate hierarchy.TaskParentValidator, admission *completion.Admission) (*models.TaskFieldUpdateResult, error) {
+func (r *Repository) updateTaskFieldsWithParentAdmission(ctx context.Context, id string, update models.TaskFieldUpdate, validate hierarchy.TaskParentValidator, admission *completion.Admission) (_ *models.TaskFieldUpdateResult, retErr error) {
 	tx, err := r.db.BeginTx(ctx, r.hierarchyTxOptions())
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 	task, err := r.lockTaskFieldUpdate(ctx, tx, id, update)
 	if err != nil {
 		return nil, err

@@ -130,7 +130,7 @@ func (f *delegationFixture) insertApprovalMessage(t *testing.T, meta protocol.Ap
 	if _, err := f.repo.db.ExecContext(f.ctx, f.repo.db.Rebind(`
 		INSERT INTO task_session_messages
 			(id, task_session_id, task_id, turn_id, author_type, author_id, content, requests_input, type, metadata, created_at)
-		VALUES (?, ?, ?, ?, 'agent', '', 'approve?', 1, 'clarification_request', ?, ?)
+		VALUES (?, ?, ?, ?, 'agent', '', 'approve', 1, 'clarification_request', ?, ?)
 	`), "message-"+f.pendingID, f.producerSessionID, f.producerTaskID, f.turnID, encoded, time.Now().UTC()); err != nil {
 		t.Fatalf("insert approval message: %v", err)
 	}

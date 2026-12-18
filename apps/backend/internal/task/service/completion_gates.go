@@ -266,14 +266,16 @@ func (s *Service) VerifyTaskCompletionCriterion(ctx context.Context, taskID stri
 	if !ok {
 		return nil, repoerrors.ErrTaskCompletionGateBlocked
 	}
-	if strings.TrimSpace(request.Evidence.Subject.Kind) == "" {
+	request.CriterionID = strings.TrimSpace(request.CriterionID)
+	request.Evidence = models.NormalizeTaskCompletionEvidence(request.Evidence)
+	if request.Evidence.Subject.Kind == "" {
 		request.Evidence.Subject.Kind = models.TaskCompletionEvidencePlanIncrement
 	}
-	if strings.TrimSpace(request.Evidence.Subject.ID) == "" {
-		request.Evidence.Subject.ID = strings.TrimSpace(request.CriterionID)
+	if request.Evidence.Subject.ID == "" {
+		request.Evidence.Subject.ID = request.CriterionID
 	}
 	if request.Evidence.Subject.Kind != models.TaskCompletionEvidenceHumanAttestation &&
-		strings.TrimSpace(request.Evidence.Subject.Revision) == "" {
+		request.Evidence.Subject.Revision == "" {
 		gate, readErr := repo.GetTaskCompletionGate(ctx, task.ID)
 		if readErr == nil && gate != nil {
 			for _, candidate := range gate.Criteria {
@@ -308,6 +310,11 @@ func (s *Service) VerifyTaskCompletionCriterionExact(ctx context.Context, taskID
 	repo, ok := s.tasks.(repository.ExactTaskCompletionGateRepository)
 	if !ok {
 		return nil, repoerrors.ErrTaskCompletionGateBlocked
+	}
+	request.CriterionID = strings.TrimSpace(request.CriterionID)
+	request.Evidence = models.NormalizeTaskCompletionEvidence(request.Evidence)
+	if err := models.ValidateTaskCompletionEvidence(request.Evidence); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrTaskCompletionEvidenceInvalid, err)
 	}
 	snapshot, alreadyApplied, err := repo.VerifyTaskCompletionCriterionExact(ctx, models.TaskCompletionEvidenceChange{
 		TaskID: taskID, WorkspaceID: request.WorkspaceID,

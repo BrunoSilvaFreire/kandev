@@ -2,6 +2,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	mcpprofile "github.com/kandev/kandev/internal/mcp/profile"
@@ -26,10 +27,12 @@ import (
 	"github.com/kandev/kandev/internal/common/logger"
 	"github.com/kandev/kandev/internal/common/mcpmode"
 	lspinstaller "github.com/kandev/kandev/internal/lsp/installer"
+	mcporigin "github.com/kandev/kandev/internal/mcp/origin"
 	"github.com/kandev/kandev/internal/mcp/plugintools"
 	mcpproviders "github.com/kandev/kandev/internal/mcp/providers"
 	"github.com/kandev/kandev/internal/mcp/server"
 	"github.com/kandev/kandev/internal/system/metrics"
+	ws "github.com/kandev/kandev/pkg/websocket"
 	"go.uber.org/zap"
 )
 
@@ -89,6 +92,13 @@ func NewServer(cfg *config.InstanceConfig, procMgr *process.Manager, mcpServer *
 	}
 	if mcpServer != nil {
 		procMgr.SetBuiltinToolCatalog(mcpServer.BuiltinCatalog)
+	}
+	if mcpBackendClient != nil {
+		procMgr.SetGitHookBypassChecker(func(ctx context.Context, req process.GitHookBypassCheckRequest) (process.GitHookBypassCheckResponse, error) {
+			var resp process.GitHookBypassCheckResponse
+			err := mcpBackendClient.RequestPayload(mcporigin.WithTrustedInternalCall(ctx), ws.ActionMCPCheckGitHookBypass, req, &resp)
+			return resp, err
+		})
 	}
 	if mcpBackendClient != nil && !cfg.DisableAskQuestion && cfg.SessionID != "" {
 		mcpBackendClient.SetSessionID(cfg.SessionID)

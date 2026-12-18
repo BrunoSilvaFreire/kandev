@@ -7,6 +7,7 @@ func BuiltinToolPackage(name string) PackageID {
 }
 
 var builtinToolPackages = map[string]PackageID{
+	"answer_approval_as_delegate_kandev":            PackageCore,
 	"answer_question_kandev":                        PackageCore,
 	"bulk_task_operation_kandev":                    PackageCore,
 	"cancel_step_worker_kandev":                     PackageCore,
@@ -15,6 +16,7 @@ var builtinToolPackages = map[string]PackageID{
 	"get_session_resume_approval_kandev":            PackageCore,
 	"get_task_completion_gate_kandev":               PackageCore,
 	"get_task_health_kandev":                        PackageCore,
+	"list_my_delegations_kandev":                    PackageCore,
 	"list_task_transitions_kandev":                  PackageCore,
 	"manage_task_completion_criteria_kandev":        PackageCore,
 	"record_plan_minor_approval_kandev":             PackageCore,

@@ -1083,13 +1083,13 @@ func (r *Repository) UpdateTaskPreservingDeferredLaunchWithCompletionAdmission(c
 	return r.updateTaskCommit(ctx, task, "", true, true, admission)
 }
 
-func (r *Repository) updateTaskCommit(ctx context.Context, task *models.Task, expectedWorkflowID string, preservePosition, protectDeferredLaunch bool, admission *completion.Admission) error {
+func (r *Repository) updateTaskCommit(ctx context.Context, task *models.Task, expectedWorkflowID string, preservePosition, protectDeferredLaunch bool, admission *completion.Admission) (retErr error) {
 
 	tx, err := r.db.BeginTx(ctx, r.hierarchyTxOptions())
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 	if err := r.lockTaskHierarchy(ctx, tx, nil, []string{task.ID}); err != nil {
 		return err
 	}
@@ -1120,7 +1120,7 @@ func (r *Repository) UpdateTaskExactOperation(
 	task *models.Task,
 	workspaceID, expectedResourceVersion, operationID, payloadDigest string,
 	claimFence ...models.TaskManagementClaimFence,
-) (bool, error) {
+) (_ bool, retErr error) {
 	if task == nil || task.ID == "" || workspaceID == "" || expectedResourceVersion == "" ||
 		operationID == "" || payloadDigest == "" {
 		return false, errors.New("exact task operation identity is incomplete")
@@ -1144,7 +1144,7 @@ func (r *Repository) UpdateTaskExactOperation(
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 	if err := r.lockTaskHierarchy(ctx, tx, nil, []string{task.ID}); err != nil {
 		return false, err
 	}
@@ -1802,12 +1802,12 @@ func (r *Repository) MarkDeferredMoveAppliedForSession(
 	ctx context.Context,
 	taskID, moveID string,
 	record messagequeue.PendingMoveRecord,
-) (bool, error) {
+) (_ bool, retErr error) {
 	tx, err := r.db.BeginTx(ctx, r.hierarchyTxOptions())
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 	if err := r.lockTaskHierarchy(ctx, tx, nil, []string{taskID}); err != nil {
 		return false, err
 	}
@@ -2177,7 +2177,7 @@ func (r *Repository) updateTaskWithWorkflowStepAdmissionAttempt(
 	if err != nil {
 		return false, false, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, err) }()
 	if err := r.lockTaskHierarchy(ctx, tx, nil, []string{task.ID}); err != nil {
 		return false, false, err
 	}
@@ -3616,7 +3616,7 @@ func (r *Repository) PromoteQueuedTaskIfWorkflowStepHasCapacity(
 	fromStepID,
 	destinationStepID string,
 	limit int,
-) (bool, error) {
+) (_ bool, retErr error) {
 	workflowAgentOverrides, err := encodeWorkflowAgentOverridesValue(task.WorkflowAgentOverrides)
 	if err != nil {
 		return false, err
@@ -3630,7 +3630,7 @@ func (r *Repository) PromoteQueuedTaskIfWorkflowStepHasCapacity(
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 	if err := r.lockTaskHierarchy(ctx, tx, nil, []string{task.ID}); err != nil {
 		return false, err
 	}
@@ -5962,7 +5962,7 @@ func (r *Repository) UpdateTaskStateWithCompletionAdmission(ctx context.Context,
 	return r.updateTaskState(ctx, id, state, admission)
 }
 
-func (r *Repository) updateTaskState(ctx context.Context, id string, state v1.TaskState, admission *completion.Admission) error {
+func (r *Repository) updateTaskState(ctx context.Context, id string, state v1.TaskState, admission *completion.Admission) (retErr error) {
 	if admission != nil {
 		_, _, _, err := r.updateHumanTaskState(ctx, id, state, admission)
 		return err
@@ -5971,7 +5971,7 @@ func (r *Repository) updateTaskState(ctx context.Context, id string, state v1.Ta
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 	var currentState v1.TaskState
 	var workflowID, stepID string
 	query := `SELECT state, workflow_id, workflow_step_id FROM tasks WHERE id = ?`
@@ -6016,12 +6016,12 @@ func (r *Repository) UpdateTaskStateIfWorkflowStepAndState(
 func (r *Repository) updateTaskStateIfWorkflowStep(
 	ctx context.Context, taskID, expectedStepID string,
 	expectedState *v1.TaskState, state v1.TaskState,
-) (bool, error) {
+) (_ bool, retErr error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 
 	query := `SELECT state, workflow_id, workflow_step_id FROM tasks WHERE id = ?`
 	if dialect.IsPostgres(r.db.DriverName()) {
@@ -6132,7 +6132,7 @@ func (r *Repository) tryUpdateTaskStateIfSessionState(
 	if err != nil {
 		return "", false, false, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, err) }()
 
 	var archivedAt sql.NullTime
 	var currentSessionState models.TaskSessionState
@@ -6302,7 +6302,7 @@ func (r *Repository) RestoreTaskMessageRollbackIfSessionState(
 // runtime write can never resurrect an archived task's state.
 func (r *Repository) UpdateTaskStateIfCurrentIn(
 	ctx context.Context, id string, state v1.TaskState, allowed []v1.TaskState,
-) (v1.TaskState, bool, error) {
+) (_ v1.TaskState, _ bool, retErr error) {
 	if len(allowed) == 0 {
 		return "", false, nil
 	}
@@ -6311,7 +6311,7 @@ func (r *Repository) UpdateTaskStateIfCurrentIn(
 	if err != nil {
 		return "", false, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 
 	var currentState v1.TaskState
 	var workflowID, stepID string
@@ -6418,7 +6418,7 @@ func (r *Repository) tryUpdateTaskStateIfNotArchived(
 	if err != nil {
 		return "", false, false, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, err) }()
 
 	var archivedAt sql.NullTime
 	var workflowID, stepID string

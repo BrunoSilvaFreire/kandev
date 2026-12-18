@@ -27,6 +27,7 @@ import (
 type (
 	PermissionRequest   = types.PermissionRequest
 	PermissionResponse  = types.PermissionResponse
+	PermissionDenial    = types.PermissionDenial
 	PermissionOption    = streams.PermissionOption
 	PermissionHandler   = types.PermissionHandler
 	UserInputOption     = types.UserInputOption

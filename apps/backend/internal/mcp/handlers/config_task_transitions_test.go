@@ -211,3 +211,29 @@ func TestHandleListTaskTransitions_RequiresTaskID(t *testing.T) {
 	require.NoError(t, err)
 	assertWSError(t, response, ws.ErrorCodeValidation)
 }
+
+// A named transition to a manual step that carries its own instructions must
+// still apply: the transition's options are the workflow's definition and do not
+// apply to a manual target, so they are dropped rather than rejecting the move.
+// Regression for the Role Pipeline "pass" transition (Review -> Done).
+func TestHandleMoveTask_NamedTransitionToManualStepDropsOwnOptions(t *testing.T) {
+	fixture := newSameStepMoveFixture(t)
+	seedNextStep(t, fixture)
+	ctx := context.Background()
+
+	step, err := fixture.workflowRepo.GetStep(ctx, fixture.stepID)
+	require.NoError(t, err)
+	step.Events.Transitions = []workflowmodels.StepTransition{{
+		Name: "review", Direction: "forward", ToStepID: "step-next",
+		Instructions: "handoff to a manual step",
+	}}
+	require.NoError(t, fixture.workflowRepo.UpdateStep(ctx, step))
+
+	response, err := fixture.handler(t, nil).handleMoveTask(ctx, fixture.message(t, map[string]interface{}{
+		"transition": "review", "workflow_id": nil, "workflow_step_id": nil,
+	}))
+	require.NoError(t, err)
+	result := decodeMoveTaskResponse(t, response)
+	assert.Equal(t, moveDispositionApplied, result.Disposition)
+	assert.Equal(t, "step-next", result.Task.WorkflowStepID)
+}

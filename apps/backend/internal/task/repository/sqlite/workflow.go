@@ -21,12 +21,12 @@ import (
 // AddTaskToWorkflow adds a task to a workflow with placement. Wrapped in a
 // transaction (it previously ran as a bare ExecContext) so the ledger row
 // commits atomically with the UPDATE.
-func (r *Repository) AddTaskToWorkflow(ctx context.Context, taskID, workflowID, workflowStepID string, position int) error {
+func (r *Repository) AddTaskToWorkflow(ctx context.Context, taskID, workflowID, workflowStepID string, position int) (retErr error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 
 	fromWorkflowID, fromStepID, found, err := r.readTaskStepInTx(ctx, tx, taskID)
 	if err != nil {

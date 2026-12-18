@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -115,4 +116,28 @@ func toolResultText(t *testing.T, result *mcp.CallToolResult) string {
 	}
 	t.Fatal("tool result has no text content")
 	return ""
+}
+
+func TestDelegationToolsSurviveBuiltinPackageAssembly(t *testing.T) {
+	log := newTestLogger(t)
+	backend := NewChannelBackendClient(log)
+	t.Cleanup(backend.Close)
+
+	profile := mcpprofile.New(mcpprofile.SurfaceKanbanTask, []mcpprofile.Capability{
+		mcpprofile.CapabilityUserQuestion, mcpprofile.CapabilityDelegatedApprovals,
+	}, nil)
+	profile.BuiltinPackages = &mcpprofile.BuiltinManifest{
+		Version:        1,
+		CatalogVersion: 1,
+		WorkspaceID:    "workspace",
+		TaskID:         "t",
+		Surface:        mcpprofile.SurfaceKanbanTask,
+		Packages:       []mcpprofile.PackageID{mcpprofile.PackageCore},
+		Origins:        map[mcpprofile.PackageID]string{mcpprofile.PackageCore: "required"},
+	}
+	s := NewWithProfile(backend, "s", "t", 10005, log, "", false, profile)
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	tools := s.mcpServer.ListTools()
+	require.Contains(t, tools, "answer_approval_as_delegate_kandev")
+	require.Contains(t, tools, "list_my_delegations_kandev")
 }

@@ -87,13 +87,29 @@ func (s *Service) CheckDelegationScope(ctx context.Context, req CheckDelegationS
 		s.recordScopeDenial(ctx, req, "delegation ledger is unavailable")
 		return CheckDelegationScopeResult{}, nil
 	}
-	grant, err := reader.ActiveDelegationGrant(ctx, workspaceID, req.ActorID, req.TaskID, subjects[0], time.Now().UTC())
+	now := time.Now().UTC()
+	if s.now != nil {
+		now = s.now()
+	}
+	grant, err := reader.ActiveDelegationGrant(ctx, workspaceID, req.ActorID, req.TaskID, subjects[0], now)
 	if err != nil {
 		s.recordScopeDenial(ctx, req, "delegation ledger read failed")
 		return CheckDelegationScopeResult{}, nil
 	}
 	if grant == nil {
 		s.recordScopeDenial(ctx, req, "no active grant covers this subject and scope")
+		return CheckDelegationScopeResult{}, nil
+	}
+	if grant.Mode != delegation.ModeActive {
+		s.recordScopeDenial(ctx, req, "shadow grant does not authorize delegated execution")
+		return CheckDelegationScopeResult{}, nil
+	}
+	if grant.RevokedAt != nil || (!grant.ExpiresAt.IsZero() && !grant.ExpiresAt.After(now)) {
+		s.recordScopeDenial(ctx, req, "delegation grant is no longer active")
+		return CheckDelegationScopeResult{}, nil
+	}
+	if grant.DelegateTaskID != "" && grant.DelegateTaskID != req.TaskID {
+		s.recordScopeDenial(ctx, req, "delegation grant is scoped to a different task")
 		return CheckDelegationScopeResult{}, nil
 	}
 	return CheckDelegationScopeResult{

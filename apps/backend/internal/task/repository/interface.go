@@ -310,11 +310,14 @@ type TaskCompletionGateSummaryReader interface {
 	) (models.TaskCompletionGateSummaryBatch, error)
 }
 
-// ConductRepository is the append-only conduct ledger. It has no update or
-// delete surface by design.
+// ConductRepository is the append-only conduct ledger and one-shot hook waiver
+// store. Conduct events have no update or delete surface by design.
 type ConductRepository interface {
 	AppendConductEvent(ctx context.Context, event *models.ConductEvent) error
+	AppendConductEventIfAbsent(ctx context.Context, event *models.ConductEvent) (bool, error)
 	ListConductEvents(ctx context.Context, taskID string, limit int) ([]*models.ConductEvent, error)
+	CreateGitHookBypassWaiver(ctx context.Context, waiver *models.GitHookBypassWaiver) error
+	ConsumeGitHookBypassWaiver(ctx context.Context, taskID, sessionID, flag, command, actor, toolCallID, detail string) (*models.GitHookBypassWaiver, bool, error)
 }
 
 // DelegationRepository owns immutable delegation grants and the append-only

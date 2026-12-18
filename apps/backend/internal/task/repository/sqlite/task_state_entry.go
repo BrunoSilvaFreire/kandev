@@ -15,7 +15,7 @@ import (
 // identity between validation and mutation.
 func (r *Repository) UpdateTaskStateIfCurrentEntry(
 	ctx context.Context, observed *models.Task, state v1.TaskState,
-) (bool, time.Time, error) {
+) (_ bool, _ time.Time, retErr error) {
 	if observed == nil || observed.UpdatedAt.IsZero() {
 		return false, time.Time{}, nil
 	}
@@ -23,7 +23,7 @@ func (r *Repository) UpdateTaskStateIfCurrentEntry(
 	if err != nil {
 		return false, time.Time{}, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 	current, err := r.taskStateRepairEntryIsCurrentTx(ctx, tx, observed)
 	if err != nil || !current {
 		return false, time.Time{}, err

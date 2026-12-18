@@ -3955,6 +3955,30 @@ type TaskReviewFinding struct {
 	UpdatedAt      time.Time           `json:"updated_at"`
 }
 
+// TaskReviewOpenItem is the machine-readable summary of one open review
+// finding that blocks terminal completion.
+type TaskReviewOpenItem struct {
+	FindingID string `json:"finding_id"`
+	Severity  string `json:"severity"`
+	Title     string `json:"title"`
+	FilePath  string `json:"file_path,omitempty"`
+	Category  string `json:"category,omitempty"`
+	RunID     string `json:"run_id,omitempty"`
+}
+
+// BlockingReviewItem reports whether a review finding blocks task completion.
+// An open blocker or major finding always blocks; an open TODO finding blocks
+// regardless of severity.
+func BlockingReviewItem(finding *TaskReviewFinding) bool {
+	if finding == nil || finding.Status != ReviewFindingOpen {
+		return false
+	}
+	if finding.Severity == ReviewSeverityBlocker || finding.Severity == ReviewSeverityMajor {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(finding.Category), "todo")
+}
+
 // ReviewFindingKey identifies a finding's anchor for supersede matching: a new
 // run that reports the same issue at the same place replaces the older row
 // instead of listing it twice.

@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	mcpprofile "github.com/kandev/kandev/internal/mcp/profile"
+	"github.com/kandev/kandev/internal/task/models"
 	ws "github.com/kandev/kandev/pkg/websocket"
 	"github.com/mark3labs/mcp-go/mcp"
 	"go.uber.org/zap"
@@ -147,16 +148,18 @@ type taskBoardWorkflow struct {
 }
 
 type taskBoardTask struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	State string `json:"state"`
+	ID            string                 `json:"id"`
+	Title         string                 `json:"title"`
+	State         string                 `json:"state"`
+	ConductEvents []*models.ConductEvent `json:"conduct_events,omitempty"`
 }
 
 // taskBoardEntry is one task row in the board payload.
 type taskBoardEntry struct {
-	TaskID string `json:"task_id"`
-	Title  string `json:"title"`
-	State  string `json:"state"`
+	TaskID        string                 `json:"task_id"`
+	Title         string                 `json:"title"`
+	State         string                 `json:"state"`
+	ConductEvents []*models.ConductEvent `json:"conduct_events,omitempty"`
 }
 
 type taskBoardPayload struct {
@@ -217,7 +220,12 @@ func (s *Server) boardEntriesForWorkspace(ctx context.Context, workspaceID strin
 			if len(entries) >= remaining {
 				break
 			}
-			entries = append(entries, taskBoardEntry{TaskID: task.ID, Title: task.Title, State: task.State})
+			entries = append(entries, taskBoardEntry{
+				TaskID:        task.ID,
+				Title:         task.Title,
+				State:         task.State,
+				ConductEvents: task.ConductEvents,
+			})
 		}
 	}
 	return entries, nil

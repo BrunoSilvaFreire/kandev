@@ -623,6 +623,14 @@ const (
 	// database and no task service, so subscribe (and the read pre-check) must
 	// round-trip here to apply the shared workspace read rule.
 	ActionMCPResourceAuthorizeSubscribe = "mcp.resource.authorize_subscribe"
+
+	// ActionMCPCheckGitHookBypass evaluates and atomically consumes a matching
+	// one-shot hook-bypass waiver for an agentctl shell permission check, or
+	// records a git_hook_bypass_denied conduct event when none applies.
+	ActionMCPCheckGitHookBypass = "mcp.check_git_hook_bypass"
+	// ActionMCPWriteGitHookBypassWaiver records a human-approved one-shot
+	// hook-bypass waiver on a task.
+	ActionMCPWriteGitHookBypassWaiver = "mcp.write_git_hook_bypass_waiver"
 )
 
 const (

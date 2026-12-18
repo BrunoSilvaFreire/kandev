@@ -7,6 +7,7 @@ import dynamic from "@/lib/routing/client-dynamic";
 import { IconLoader2, IconFileText, IconRobot, IconMessage, IconClick } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { useTaskPlan } from "@/hooks/domains/session/use-task-plan";
+import { useTask } from "@/hooks/use-task";
 import { usePlanDraft } from "@/hooks/domains/session/use-plan-draft";
 import { TaskPlanSaveErrorBanner } from "./task-plan-save-error-banner";
 import { useAppStore } from "@/components/state-provider";
@@ -29,6 +30,10 @@ import { Trans, useTranslation } from "react-i18next";
 import { t } from "@/lib/i18n";
 import { usePlanCommentMigration } from "@/hooks/domains/comments/use-plan-comment-migration";
 import { PlanCommentMigrationNotice } from "./plan-comment-migration-notice";
+import {
+  getTaskCompletionGate,
+  type TaskCompletionGateSnapshot,
+} from "@/lib/api/domains/task-completion-gates-api";
 
 // Dynamic import to avoid SSR issues with TipTap
 const PlanEditor = dynamic(
@@ -64,6 +69,72 @@ export function getAvailableTaskEditor(
     return null;
   }
   return ownedEditor.editor;
+}
+
+function formatPendingActionRev(rev: { epoch?: string; sequence?: number } | undefined): string {
+  return rev ? `${rev.epoch ?? ""}:${rev.sequence ?? ""}` : "";
+}
+
+function usePlanApprovalRefreshKey(taskId: string | null, activeSessionId: string | null): string {
+  const sessionPendingKey = useAppStore((state) => {
+    if (!taskId) return "";
+    const byTask = state.taskSessionsByTask.itemsByTaskId[taskId] ?? [];
+    const active = activeSessionId ? state.taskSessions.items[activeSessionId] : undefined;
+    const parts = byTask.map(
+      (s) =>
+        `${s.id}:${s.pending_action ?? ""}:${formatPendingActionRev(s.pending_action_revision)}`,
+    );
+    if (active) {
+      parts.push(
+        `active:${active.id}:${active.pending_action ?? ""}:${formatPendingActionRev(active.pending_action_revision)}`,
+      );
+    }
+    return parts.join("|");
+  });
+  const answeredClarificationCount = useAppStore((state) => {
+    if (!activeSessionId) return 0;
+    const msgs = state.messages.bySession[activeSessionId] ?? [];
+    let count = 0;
+    for (const msg of msgs) {
+      if (msg.type === "clarification_request" && msg.metadata?.status !== "pending") {
+        count += 1;
+      }
+    }
+    return count;
+  });
+  return `${sessionPendingKey}#${answeredClarificationCount}`;
+}
+
+function useApprovedPlanHead(
+  taskId: string | null,
+  visible: boolean,
+  planUpdatedAt: string | undefined,
+  planContent: string | undefined,
+): boolean {
+  const [completionGate, setCompletionGate] = useState<TaskCompletionGateSnapshot | null>(null);
+  const activeSessionId = useAppStore((state) => state.tasks.activeSessionId ?? null);
+  const taskUpdatedAt = useTask(taskId, visible)?.updatedAt;
+  const approvalRefreshKey = usePlanApprovalRefreshKey(taskId, activeSessionId);
+
+  useEffect(() => {
+    if (!taskId) {
+      setCompletionGate(null);
+      return;
+    }
+    let cancelled = false;
+    void getTaskCompletionGate(taskId)
+      .then((snapshot) => {
+        if (!cancelled) setCompletionGate(snapshot);
+      })
+      .catch(() => {
+        if (!cancelled) setCompletionGate(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [taskId, visible, planUpdatedAt, planContent, taskUpdatedAt, approvalRefreshKey]);
+
+  return Boolean(completionGate?.approved_head);
 }
 
 function useTaskPlanPanelState(taskId: string | null, visible: boolean) {
@@ -106,6 +177,7 @@ function useTaskPlanPanelState(taskId: string | null, visible: boolean) {
   const commentState = usePlanComments(taskId);
   const planCommentMigration = usePlanCommentMigration(taskId);
   const selectionState = usePlanSelection(taskId, plan?.id, commentState);
+  const isApprovedHead = useApprovedPlanHead(taskId, visible, plan?.updated_at, plan?.content);
 
   const handleEditorReady = useCallback(
     (editor: Editor) => setOwnedEditor({ taskId, editor }),
@@ -168,6 +240,7 @@ function useTaskPlanPanelState(taskId: string | null, visible: boolean) {
     comparePair,
     toggleCompareSelection,
     clearComparePair,
+    isApprovedHead,
   };
 }
 
@@ -242,6 +315,7 @@ function PlanPanelContent({
         comparePair={state.comparePair}
         toggleCompareSelection={state.toggleCompareSelection}
         clearComparePair={state.clearComparePair}
+        isApprovedHead={state.isApprovedHead}
       />
       {state.saveError && <TaskPlanSaveErrorBanner saveError={state.saveError} />}
       <PlanCommentMigrationNotice {...state.planCommentMigration} />
@@ -260,7 +334,7 @@ function PlanPanelContent({
           key={`${taskId}-${state.editorKey}`}
           taskId={taskId}
           value={state.draftContent}
-          readOnly={state.isLoading}
+          readOnly={state.isLoading || state.isApprovedHead}
           onChange={state.setDraftContent}
           placeholder={t("task:startTypingYourPlan")}
           mobileBottomOffset={mobileBottomOffset}

@@ -94,12 +94,12 @@ func (r *Repository) validateCreationParentTx(ctx context.Context, tx *sql.Tx, t
 	// named predicate above.
 	return nil
 }
-func (r *Repository) UpdateTaskWithParentAdmission(ctx context.Context, task *models.Task, parent *string, explicitPosition bool, validate hierarchy.TaskParentValidator) (bool, error) {
+func (r *Repository) UpdateTaskWithParentAdmission(ctx context.Context, task *models.Task, parent *string, explicitPosition bool, validate hierarchy.TaskParentValidator) (_ bool, retErr error) {
 	tx, err := r.db.BeginTx(ctx, r.hierarchyTxOptions())
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer func() { r.rollbackAndAuditOpenItemsBlock(ctx, tx, retErr) }()
 	ids := []string{task.ID}
 	if parent != nil {
 		ids = append(ids, *parent)

@@ -19,7 +19,7 @@ type getTaskCompletionGateRequest struct {
 
 type setTaskCompletionCriteriaRequest struct {
 	TaskID            string                           `json:"task_id"`
-	ExpectedRevision  int64                            `json:"expected_revision"`
+	ExpectedRevision  *int64                           `json:"expected_revision"`
 	ReplacementIntent bool                             `json:"replacement_intent,omitempty"`
 	PlanRevisionID    string                           `json:"plan_revision_id,omitempty"`
 	Criteria          []models.TaskCompletionCriterion `json:"criteria"`
@@ -28,7 +28,7 @@ type setTaskCompletionCriteriaRequest struct {
 
 type verifyTaskCompletionCriterionRequest struct {
 	TaskID           string                        `json:"task_id"`
-	ExpectedRevision int64                         `json:"expected_revision"`
+	ExpectedRevision *int64                        `json:"expected_revision"`
 	CriterionID      string                        `json:"criterion_id"`
 	Evidence         models.TaskCompletionEvidence `json:"evidence"`
 	SenderSessionID  string                        `json:"sender_session_id,omitempty"`
@@ -36,7 +36,7 @@ type verifyTaskCompletionCriterionRequest struct {
 
 type enrollTaskPlanIncrementsRequest struct {
 	TaskID            string                                `json:"task_id"`
-	ExpectedRevision  int64                                 `json:"expected_revision"`
+	ExpectedRevision  *int64                                `json:"expected_revision"`
 	ReplacementIntent bool                                  `json:"replacement_intent,omitempty"`
 	PlanRevisionID    string                                `json:"plan_revision_id"`
 	Increments        []models.TaskPlanIncrementDeclaration `json:"increments"`
@@ -45,7 +45,7 @@ type enrollTaskPlanIncrementsRequest struct {
 
 type recordPlanMinorApprovalRequest struct {
 	TaskID           string                                `json:"task_id"`
-	ExpectedRevision int64                                 `json:"expected_revision"`
+	ExpectedRevision *int64                                `json:"expected_revision"`
 	PlanRevisionID   string                                `json:"plan_revision_id,omitempty"`
 	Summary          string                                `json:"summary"`
 	Attestation      string                                `json:"attestation"`
@@ -57,7 +57,7 @@ type manageTaskCompletionCriteriaRequest struct {
 	Operation         string                                `json:"operation,omitempty"`
 	Action            string                                `json:"action,omitempty"`
 	TaskID            string                                `json:"task_id"`
-	ExpectedRevision  int64                                 `json:"expected_revision"`
+	ExpectedRevision  *int64                                `json:"expected_revision"`
 	ReplacementIntent bool                                  `json:"replacement_intent,omitempty"`
 	PlanRevisionID    string                                `json:"plan_revision_id,omitempty"`
 	Criteria          []models.TaskCompletionCriterion      `json:"criteria,omitempty"`
@@ -93,6 +93,15 @@ func (h *Handlers) handleGetTaskCompletionGate(ctx context.Context, msg *ws.Mess
 	if err != nil {
 		return h.handleCompletionGateOpError(msg, err)
 	}
+	if len(snapshot.OpenItems) == 0 && h.reviewService != nil {
+		if items := h.openBlockingReviewItems(ctx, req.TaskID); len(items) > 0 {
+			snapshot.OpenItems = items
+			snapshot.Blocked = true
+		}
+	}
+	if snapshot.OpenItems == nil {
+		snapshot.OpenItems = []models.TaskReviewOpenItem{}
+	}
 	// A transition that failed after its move or signal was accepted is
 	// reported here so a later turn can read why the task did not advance.
 	failure, _ := h.taskSvc.GetTransitionFailure(ctx, req.TaskID)
@@ -117,6 +126,11 @@ func (h *Handlers) handleSetTaskCompletionCriteria(ctx context.Context, msg *ws.
 	if strings.TrimSpace(req.TaskID) == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
 	}
+	if req.ExpectedRevision == nil {
+		h.recordConduct(ctx, req.TaskID, req.SenderSessionID, models.ConductRuleEvidence,
+			models.ConductKindGateWriteMissingRevision, "set_task_completion_criteria omitted expected_revision")
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "expected_revision is required", nil)
+	}
 	if len(req.Criteria) == 0 {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "criteria cannot be empty", nil)
 	}
@@ -128,13 +142,13 @@ func (h *Handlers) handleSetTaskCompletionCriteria(ctx context.Context, msg *ws.
 	}
 	opCtx := steptelemetry.WithAttribution(ctx, attribution)
 	snapshot, err := h.taskSvc.SetTaskCompletionCriteria(opCtx, req.TaskID, service.SetTaskCompletionCriteriaRequest{
-		ExpectedRevision:  req.ExpectedRevision,
+		ExpectedRevision:  *req.ExpectedRevision,
 		ReplacementIntent: req.ReplacementIntent,
 		PlanRevisionID:    strings.TrimSpace(req.PlanRevisionID),
 		Criteria:          req.Criteria,
 	})
 	if err != nil {
-		return h.handleCompletionGateOpError(msg, err)
+		return h.handleCompletionGateOpErrorWithAudit(ctx, msg, req.TaskID, req.SenderSessionID, err)
 	}
 	return ws.NewResponse(msg.ID, msg.Action, snapshot)
 }
@@ -149,6 +163,11 @@ func (h *Handlers) handleEnrollTaskPlanIncrements(ctx context.Context, msg *ws.M
 	}
 	if strings.TrimSpace(req.TaskID) == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
+	}
+	if req.ExpectedRevision == nil {
+		h.recordConduct(ctx, req.TaskID, req.SenderSessionID, models.ConductRuleEvidence,
+			models.ConductKindGateWriteMissingRevision, "enroll_task_plan_increments omitted expected_revision")
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "expected_revision is required", nil)
 	}
 	if strings.TrimSpace(req.PlanRevisionID) == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "plan_revision_id is required", nil)
@@ -165,12 +184,12 @@ func (h *Handlers) handleEnrollTaskPlanIncrements(ctx context.Context, msg *ws.M
 	opCtx := steptelemetry.WithAttribution(ctx, attribution)
 	snapshot, err := h.taskSvc.EnrollTaskPlanIncrements(opCtx, req.TaskID, models.EnrollTaskPlanIncrementsRequest{
 		PlanRevisionID:    strings.TrimSpace(req.PlanRevisionID),
-		ExpectedRevision:  req.ExpectedRevision,
+		ExpectedRevision:  *req.ExpectedRevision,
 		ReplacementIntent: req.ReplacementIntent,
 		Increments:        req.Increments,
 	})
 	if err != nil {
-		return h.handleCompletionGateOpError(msg, err)
+		return h.handleCompletionGateOpErrorWithAudit(ctx, msg, req.TaskID, req.SenderSessionID, err)
 	}
 	return ws.NewResponse(msg.ID, msg.Action, snapshot)
 }
@@ -186,6 +205,11 @@ func (h *Handlers) handleRecordPlanMinorApproval(ctx context.Context, msg *ws.Me
 	if strings.TrimSpace(req.TaskID) == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
 	}
+	if req.ExpectedRevision == nil {
+		h.recordConduct(ctx, req.TaskID, req.SenderSessionID, models.ConductRuleEvidence,
+			models.ConductKindGateWriteMissingRevision, "record_plan_minor_approval omitted expected_revision")
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "expected_revision is required", nil)
+	}
 	if strings.TrimSpace(req.Summary) == "" || strings.TrimSpace(req.Attestation) == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "summary and attestation are required", nil)
 	}
@@ -200,14 +224,14 @@ func (h *Handlers) handleRecordPlanMinorApproval(ctx context.Context, msg *ws.Me
 	}
 	opCtx := steptelemetry.WithAttribution(ctx, attribution)
 	snapshot, err := h.taskSvc.RecordPlanMinorApproval(opCtx, req.TaskID, models.RecordPlanMinorApprovalRequest{
-		ExpectedRevision:       req.ExpectedRevision,
+		ExpectedRevision:       *req.ExpectedRevision,
 		ExpectedPlanRevisionID: strings.TrimSpace(req.PlanRevisionID),
 		Summary:                req.Summary,
 		Attestation:            req.Attestation,
 		Increments:             req.Increments,
 	})
 	if err != nil {
-		return h.handleCompletionGateOpError(msg, err)
+		return h.handleCompletionGateOpErrorWithAudit(ctx, msg, req.TaskID, req.SenderSessionID, err)
 	}
 	return ws.NewResponse(msg.ID, msg.Action, snapshot)
 }
@@ -220,13 +244,20 @@ func (h *Handlers) handleVerifyTaskCompletionCriterion(ctx context.Context, msg 
 	if err := json.Unmarshal(msg.Payload, &req); err != nil {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeBadRequest, "Invalid payload: "+err.Error(), nil)
 	}
+	req.CriterionID = strings.TrimSpace(req.CriterionID)
+	req.Evidence = models.NormalizeTaskCompletionEvidence(req.Evidence)
 	if strings.TrimSpace(req.TaskID) == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
 	}
-	if strings.TrimSpace(req.CriterionID) == "" {
+	if req.ExpectedRevision == nil {
+		h.recordConduct(ctx, req.TaskID, req.SenderSessionID, models.ConductRuleEvidence,
+			models.ConductKindGateWriteMissingRevision, "verify_task_completion_criterion omitted expected_revision")
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "expected_revision is required", nil)
+	}
+	if req.CriterionID == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "criterion_id is required", nil)
 	}
-	if strings.TrimSpace(req.Evidence.Summary) == "" {
+	if req.Evidence.Summary == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "evidence.summary is required", nil)
 	}
 	if err := models.ValidateTaskCompletionEvidence(req.Evidence); err != nil {
@@ -245,12 +276,12 @@ func (h *Handlers) handleVerifyTaskCompletionCriterion(ctx context.Context, msg 
 	}
 	opCtx := steptelemetry.WithAttribution(ctx, attribution)
 	snapshot, err := h.taskSvc.VerifyTaskCompletionCriterion(opCtx, req.TaskID, service.VerifyTaskCompletionCriterionRequest{
-		ExpectedRevision: req.ExpectedRevision,
-		CriterionID:      strings.TrimSpace(req.CriterionID),
+		ExpectedRevision: *req.ExpectedRevision,
+		CriterionID:      req.CriterionID,
 		Evidence:         req.Evidence,
 	})
 	if err != nil {
-		return h.handleCompletionGateOpError(msg, err)
+		return h.handleCompletionGateOpErrorWithAudit(ctx, msg, req.TaskID, req.SenderSessionID, err)
 	}
 	if !verifiedEvidenceMatches(snapshot, req.CriterionID, req.Evidence) {
 		h.recordConduct(ctx, req.TaskID, req.SenderSessionID, models.ConductRuleEvidence,
@@ -263,10 +294,14 @@ func (h *Handlers) handleVerifyTaskCompletionCriterion(ctx context.Context, msg 
 
 // verifiedEvidenceMatches compares the persisted criterion with what the
 // caller submitted, so a silent store-side drop is a conflict, not a success.
+// Empty Subject fields on the request may be filled with defaults by the
+// service layer, so only non-empty caller-supplied Subject fields are required
+// to match verbatim.
 func verifiedEvidenceMatches(snapshot *models.TaskCompletionGateSnapshot, criterionID string, want models.TaskCompletionEvidence) bool {
 	if snapshot == nil {
 		return false
 	}
+	want = models.NormalizeTaskCompletionEvidence(want)
 	for _, criterion := range snapshot.Criteria {
 		if criterion.ID != criterionID {
 			continue
@@ -274,7 +309,12 @@ func verifiedEvidenceMatches(snapshot *models.TaskCompletionGateSnapshot, criter
 		if criterion.Evidence == nil {
 			return false
 		}
-		got := *criterion.Evidence
+		got := models.NormalizeTaskCompletionEvidence(*criterion.Evidence)
+		if (want.Subject.Kind != "" && got.Subject.Kind != want.Subject.Kind) ||
+			(want.Subject.ID != "" && got.Subject.ID != want.Subject.ID) ||
+			(want.Subject.Revision != "" && got.Subject.Revision != want.Subject.Revision) {
+			return false
+		}
 		return got.Summary == want.Summary &&
 			got.Reference == want.Reference &&
 			got.Command == want.Command &&
@@ -358,6 +398,17 @@ func (h *Handlers) handleManageTaskCompletionCriteria(ctx context.Context, msg *
 	default:
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "invalid operation: must be get, set, enroll, verify, or minor_approval", nil)
 	}
+}
+
+func (h *Handlers) handleCompletionGateOpErrorWithAudit(ctx context.Context, msg *ws.Message, taskID, sessionID string, err error) (*ws.Message, error) {
+	if errors.Is(err, repoerrors.ErrTaskCompletionCriteriaConflict) {
+		h.recordConduct(ctx, taskID, sessionID, models.ConductRuleEvidence,
+			models.ConductKindEvidenceConflict, "completion-gate write used stale expected_revision")
+	} else if errors.Is(err, repoerrors.ErrTaskCompletionEvidenceChanged) {
+		h.recordConduct(ctx, taskID, sessionID, models.ConductRuleEvidence,
+			models.ConductKindEvidenceConflict, err.Error())
+	}
+	return h.handleCompletionGateOpError(msg, err)
 }
 
 func (h *Handlers) handleCompletionGateOpError(msg *ws.Message, err error) (*ws.Message, error) {

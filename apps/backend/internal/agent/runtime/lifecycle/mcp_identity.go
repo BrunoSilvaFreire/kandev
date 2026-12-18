@@ -96,7 +96,8 @@ func (h *currentMCPHandler) Dispatch(ctx context.Context, msg *ws.Message) (*ws.
 }
 
 func (h *taskScopedMCPHandler) Dispatch(ctx context.Context, msg *ws.Message) (*ws.Message, error) {
-	if !h.builtinAuthority.Allows(msg.Action) {
+	trustedInternalBypassCheck := msg.Action == ws.ActionMCPCheckGitHookBypass && mcporigin.MessageCarriesTrustedInternalCall(msg)
+	if !trustedInternalBypassCheck && !h.builtinAuthority.Allows(msg.Action) {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeUnknownAction, "tool is not available in this execution", nil)
 	}
 	if mcporigin.MessageCarriesTrustedInternalCall(msg) {

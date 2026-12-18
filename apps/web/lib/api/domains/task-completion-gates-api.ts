@@ -41,6 +41,9 @@ export type TaskCompletionGateSnapshot = {
   revision: number;
   plan_revision_id?: string;
   plan_write_version?: string;
+  current_plan_write_version?: string;
+  plan_stale?: boolean;
+  approved_head?: boolean;
   criteria: TaskCompletionCriterion[];
   blockers?: TaskCompletionBlocker[];
   blocked: boolean;

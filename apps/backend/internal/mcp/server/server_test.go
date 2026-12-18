@@ -1320,10 +1320,10 @@ func TestServerModeExternal_ToolCount(t *testing.T) {
 	s := New(backend, "", "", 0, log, "", true, ModeExternal)
 	tools := getRegisteredToolNames(s)
 	// Baseline 42 tools plus the five compact settings tools, the audited
-	// cross-workspace transfer tool, generic task update, and the upstream
-	// pending-agent-permission tools.
+	// cross-workspace transfer tool, generic task update, the upstream
+	// pending-agent-permission tools, and write_git_hook_bypass_waiver_kandev.
 	// add_branch_to_task_kandev is task-mode only — external coding agents have no live session to attach a worktree to.
-	assert.Equal(t, 57, len(tools))
+	assert.Equal(t, 58, len(tools))
 	assert.NotContains(t, tools, "add_branch_to_task_kandev")
 }
 

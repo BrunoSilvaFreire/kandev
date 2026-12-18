@@ -10,6 +10,7 @@ import (
 
 	"github.com/coder/acp-go-sdk"
 	"github.com/kandev/kandev/internal/agentctl/types"
+	"github.com/kandev/kandev/internal/agentctl/types/streams"
 )
 
 func TestResolvePath(t *testing.T) {
@@ -282,5 +283,43 @@ func TestHandleExtensionMethod(t *testing.T) {
 				t.Fatalf("params = %s, want %s", gotParams, tt.params)
 			}
 		})
+	}
+}
+
+func TestForwardPermissionRequestPropagatesGuardrailDenial(t *testing.T) {
+	handler := func(_ context.Context, _ *types.PermissionRequest) (*types.PermissionResponse, error) {
+		return &types.PermissionResponse{
+			Cancelled: true,
+			Denial: &streams.PermissionDenial{
+				Code: streams.PermissionDenialCodeGitHookBypassDenied,
+				Flag: "--no-verify",
+			},
+		}, nil
+	}
+	client := NewClient()
+	response, err := client.forwardPermissionRequest(context.Background(), handler, acp.RequestPermissionRequest{
+		SessionId: "session-a5",
+		ToolCall: acp.ToolCallUpdate{
+			ToolCallId: "tc-a5",
+			Title:      stringPtr("Run git commit --no-verify"),
+			Kind:       toolKindPtr(acp.ToolKindExecute),
+		},
+		Options: []acp.PermissionOption{
+			{OptionId: "allow-once", Name: "Allow once", Kind: acp.PermissionOptionKindAllowOnce},
+			{OptionId: "reject-once", Name: "Reject", Kind: acp.PermissionOptionKindRejectOnce},
+		},
+	})
+	if err != nil {
+		t.Fatalf("forwardPermissionRequest returned error: %v", err)
+	}
+	if response.Outcome.Cancelled == nil {
+		t.Fatalf("expected cancelled outcome, got %+v", response.Outcome)
+	}
+	denial, ok := response.Meta["denial"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected structured _meta.denial on ACP response, got %#v", response.Meta)
+	}
+	if denial["code"] != streams.PermissionDenialCodeGitHookBypassDenied || denial["flag"] != "--no-verify" {
+		t.Fatalf("unexpected _meta.denial = %#v", denial)
 	}
 }

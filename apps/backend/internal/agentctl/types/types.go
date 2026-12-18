@@ -22,6 +22,7 @@ type (
 	// Permission stream types
 	PermissionNotification    = streams.PermissionNotification
 	PermissionOption          = streams.PermissionOption
+	PermissionDenial          = streams.PermissionDenial
 	PermissionActionType      = streams.PermissionActionType
 	PermissionOptionKind      = streams.PermissionOptionKind
 	PermissionRespondRequest  = streams.PermissionRespondRequest
@@ -66,6 +67,10 @@ type (
 
 // Re-export stream constants for convenience.
 const (
+	// PermissionDenialCodeGitHookBypassDenied is returned when A5 refuses a
+	// git hook-bypass flag without a recorded waiver.
+	PermissionDenialCodeGitHookBypassDenied = streams.PermissionDenialCodeGitHookBypassDenied
+
 	// Agent event types (preferred)
 	EventTypeMessageChunk = streams.EventTypeMessageChunk
 	EventTypeReasoning    = streams.EventTypeReasoning
@@ -156,8 +161,9 @@ type PermissionRequest struct {
 // PermissionResponse is the user's response to a permission request.
 // This is used internally by adapters.
 type PermissionResponse struct {
-	OptionID  string `json:"option_id,omitempty"`
-	Cancelled bool   `json:"cancelled,omitempty"`
+	OptionID  string            `json:"option_id,omitempty"`
+	Cancelled bool              `json:"cancelled,omitempty"`
+	Denial    *PermissionDenial `json:"denial,omitempty"`
 
 	// ResponseMetadata contains protocol-specific response data.
 	// For Codex: {"accept_settings": {"for_session": true}}

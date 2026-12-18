@@ -608,6 +608,7 @@ func (h *Handlers) RegisterHandlers(dispatcher *ws.Dispatcher) {
 	d := &guardedMCPDispatcher{Dispatcher: dispatcher, handlers: h}
 	before := d.HandlerCount()
 	h.registerTaskModeHandlers(d)
+	h.registerConductHandlers(dispatcher, d)
 	h.registerConfigModeHandlers(d)
 
 	after := d.HandlerCount()
@@ -939,8 +940,20 @@ func (h *Handlers) handleListTasks(ctx context.Context, msg *ws.Message) (*ws.Me
 			}
 			h.enrichTasksWithPendingActions(ctx, tasks, dtos)
 			h.enrichTasksWithPRs(ctx, dtos)
+			h.enrichTasksWithConductEvents(ctx, dtos)
 			return dto.ListTasksResponse{Tasks: dtos, Total: len(dtos)}, nil
 		})
+}
+
+func (h *Handlers) enrichTasksWithConductEvents(ctx context.Context, dtos []dto.TaskDTO) {
+	if h.conductRepo() == nil || len(dtos) == 0 {
+		return
+	}
+	for i := range dtos {
+		if events := h.conductEvents(ctx, dtos[i].ID, 10); len(events) > 0 {
+			dtos[i].ConductEvents = events
+		}
+	}
 }
 
 // mcpRepositoryInput matches the repository input structure from MCP create_task

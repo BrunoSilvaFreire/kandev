@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { Badge } from "@kandev/ui/badge";
 import { PanelHeaderBarSplit } from "./panel-primitives";
 import { TaskPlanRevisions } from "./task-plan-revisions";
 import { getPlanToolbarImplementState } from "./task-plan-implement";
@@ -31,7 +33,18 @@ type PlanPanelHeaderProps = {
   comparePair: [string | null, string | null];
   toggleCompareSelection: (revisionId: string) => void;
   clearComparePair: () => void;
+  isApprovedHead?: boolean;
 };
+
+function PlanApprovedBadge({ isApprovedHead }: { isApprovedHead: boolean }) {
+  const { t } = useTranslation();
+  if (!isApprovedHead) return null;
+  return (
+    <Badge variant="secondary" data-testid="plan-approved-badge">
+      {t("task:approved")}
+    </Badge>
+  );
+}
 
 // Header bar lives only to host plan actions. The plan title is already shown
 // by the dockview/mobile tab above the panel, so we don't repeat it here.
@@ -54,6 +67,7 @@ export function PlanPanelHeader({
   comparePair,
   toggleCompareSelection,
   clearComparePair,
+  isApprovedHead = false,
 }: PlanPanelHeaderProps) {
   const [isImplementing, setIsImplementing] = useState(false);
   const implementPlan = useImplementPlanRunner({
@@ -94,7 +108,7 @@ export function PlanPanelHeader({
 
   return (
     <PanelHeaderBarSplit
-      left={null}
+      left={<PlanApprovedBadge isApprovedHead={isApprovedHead} />}
       rightClassName="min-w-0 shrink overflow-x-auto overflow-y-hidden overscroll-x-contain scrollbar-hide"
       right={
         <>

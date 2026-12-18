@@ -245,6 +245,22 @@ func (c *Client) forwardPermissionRequest(ctx context.Context, handler Permissio
 	}
 
 	if resp.Cancelled {
+		if resp.Denial != nil {
+			c.logger.Warn("permission request denied by guardrail",
+				zap.String("code", resp.Denial.Code),
+				zap.String("flag", resp.Denial.Flag))
+			return acp.RequestPermissionResponse{
+				Meta: map[string]any{
+					"denial": map[string]any{
+						"code": resp.Denial.Code,
+						"flag": resp.Denial.Flag,
+					},
+				},
+				Outcome: acp.RequestPermissionOutcome{
+					Cancelled: &acp.RequestPermissionOutcomeCancelled{Outcome: "cancelled"},
+				},
+			}, nil
+		}
 		c.logger.Info("permission request cancelled by user")
 		return acp.RequestPermissionResponse{
 			Outcome: acp.RequestPermissionOutcome{

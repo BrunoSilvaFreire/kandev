@@ -359,3 +359,95 @@ func TestPlanIncrementServiceIntegration(t *testing.T) {
 		t.Fatalf("terminal move to done after full verification failed: %v", err)
 	}
 }
+
+func TestVerifyTaskCompletionCriterionExactValidatesAndNormalizesEvidence(t *testing.T) {
+	ctx := authn.WithIdentity(context.Background(), authn.Identity{UserID: "user-1", Role: authn.RoleAdmin, Synthetic: true})
+	svc, _, repo := createTestService(t)
+	seedMoveWorkflows(t, ctx, repo)
+	createMoveTask(t, ctx, repo, "task-exact-validate", "wf-source", "step-source", nil)
+	task, err := repo.GetTask(ctx, "task-exact-validate")
+	if err != nil {
+		t.Fatalf("load task: %v", err)
+	}
+	version := task.UpdatedAt.UTC().Format(time.RFC3339Nano)
+	claim, err := svc.ChangeTaskManagementClaim(ctx, task.ID, models.TaskManagementClaimChange{
+		Action: models.TaskManagementClaimAcquire, TaskID: task.ID, WorkspaceID: task.WorkspaceID,
+		ExpectedTaskResourceVersion: version, InstallationID: "plugin-installation", InstanceKey: "instance-1",
+		ActorID: "plugin:plugin-installation",
+	})
+	if err != nil {
+		t.Fatalf("acquire claim: %v", err)
+	}
+	fence := models.TaskManagementClaimFence{InstallationID: "plugin-installation", InstanceKey: "instance-1", Generation: claim.Generation}
+	_, err = svc.SetTaskCompletionCriteriaExact(ctx, task.ID, ExactTaskCompletionCriteriaRequest{
+		WorkspaceID: "ws-1", ExpectedTaskResourceVersion: version,
+		ExpectedRevision: 0, OperationID: "op-set-validate", PayloadDigest: "sha256:" + strings.Repeat("a", 64),
+		ClaimFence: fence, ActorID: "plugin:plugin-installation",
+		Criteria: []models.TaskCompletionCriterion{{
+			ID: "checks", Description: "Checks pass",
+			EvidenceSubject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidenceArtifact, ID: "artifact-1"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("seed exact criteria: %v", err)
+	}
+	task, err = repo.GetTask(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	for _, tc := range []struct {
+		name     string
+		opID     string
+		evidence models.TaskCompletionEvidence
+	}{
+		{
+			name: "not_run",
+			opID: "op-verify-not-run",
+			evidence: models.TaskCompletionEvidence{
+				Subject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidenceArtifact, ID: "artifact-1", Revision: "artifact-v1"},
+				Summary: "Skipped", Command: "go test ./...", Outcome: models.EvidenceOutcomeNotRun,
+			},
+		},
+		{
+			name: "missing_command_and_artifact",
+			opID: "op-verify-empty",
+			evidence: models.TaskCompletionEvidence{
+				Subject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidenceArtifact, ID: "artifact-1", Revision: "artifact-v1"},
+				Summary: "No proof", Outcome: models.EvidenceOutcomePass,
+			},
+		},
+	} {
+		_, err := svc.VerifyTaskCompletionCriterionExact(ctx, task.ID, ExactTaskCompletionEvidenceRequest{
+			WorkspaceID: "ws-1", ExpectedTaskResourceVersion: task.UpdatedAt.UTC().Format(time.RFC3339Nano),
+			ExpectedRevision: 1, OperationID: tc.opID, PayloadDigest: "sha256:" + strings.Repeat("b", 64),
+			ClaimFence: fence, ActorID: "plugin:plugin-installation", CriterionID: "checks",
+			Evidence: tc.evidence,
+		})
+		if !errors.Is(err, ErrTaskCompletionEvidenceInvalid) {
+			t.Fatalf("%s: err = %v, want ErrTaskCompletionEvidenceInvalid", tc.name, err)
+		}
+	}
+	gate, err := svc.GetTaskCompletionGate(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("get gate: %v", err)
+	}
+	if !gate.Blocked || gate.Criteria[0].VerifiedRevision != 0 {
+		t.Fatalf("invalid exact writes mutated gate: %+v", gate)
+	}
+	// Leading/trailing whitespace is normalized across exact writes as well.
+	res, err := svc.VerifyTaskCompletionCriterionExact(ctx, task.ID, ExactTaskCompletionEvidenceRequest{
+		WorkspaceID: "ws-1", ExpectedTaskResourceVersion: task.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		ExpectedRevision: 1, OperationID: "op-verify-valid", PayloadDigest: "sha256:" + strings.Repeat("c", 64),
+		ClaimFence: fence, ActorID: "plugin:plugin-installation", CriterionID: " checks ",
+		Evidence: models.TaskCompletionEvidence{
+			Subject: models.TaskCompletionEvidenceSubject{Kind: models.TaskCompletionEvidenceArtifact, ID: "artifact-1", Revision: " artifact-v1 "},
+			Summary: "  Exact green  ", Command: "  go test ./internal/task/service  ", Outcome: models.EvidenceOutcomePass,
+		},
+	})
+	if err != nil {
+		t.Fatalf("valid normalized exact write failed: %v", err)
+	}
+	if res.Snapshot.Blocked || res.Snapshot.Criteria[0].Evidence.Command != "go test ./internal/task/service" {
+		t.Fatalf("normalized exact write snapshot = %+v", res.Snapshot)
+	}
+}

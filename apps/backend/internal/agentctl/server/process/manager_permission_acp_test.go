@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -194,10 +195,12 @@ type permissionFlowAgent struct {
 	title         string
 	toolKind      acpsdk.ToolKind
 	toolMeta      map[string]any
+	rawInput      any
 	responseReady chan struct{}
 
 	selectedMu sync.Mutex
 	selected   string
+	lastResp   acpsdk.RequestPermissionResponse
 }
 
 // The ACP server sends requests to this fake agent only through the methods
@@ -286,6 +289,7 @@ func (a *permissionFlowAgent) Prompt(ctx context.Context, req acpsdk.PromptReque
 			Kind:       &kind,
 			Name:       a.toolNamePtr(),
 			Meta:       a.toolMeta,
+			RawInput:   a.rawInput,
 		},
 		Options: []acpsdk.PermissionOption{
 			{OptionId: "reject-once", Kind: acpsdk.PermissionOptionKindRejectOnce, Name: "Reject"},
@@ -295,11 +299,12 @@ func (a *permissionFlowAgent) Prompt(ctx context.Context, req acpsdk.PromptReque
 	if err != nil {
 		return acpsdk.PromptResponse{}, err
 	}
+	a.selectedMu.Lock()
+	a.lastResp = response
 	if response.Outcome.Selected != nil {
-		a.selectedMu.Lock()
 		a.selected = string(response.Outcome.Selected.OptionId)
-		a.selectedMu.Unlock()
 	}
+	a.selectedMu.Unlock()
 	close(a.responseReady)
 
 	if response.Outcome.Cancelled != nil {
@@ -497,5 +502,94 @@ func assertPromptEvents(t *testing.T, events []adapter.AgentEvent) {
 		if got[i] != wantType {
 			t.Fatalf("prompt event types = %v, want %v", got, want)
 		}
+	}
+}
+
+func TestACPWireGitHookBypassDenialAndOneShotWaiver(t *testing.T) {
+	manager, fake, cleanup := newPermissionACPFlow(t, permissionACPCase{
+		taskID:   "task-acp-a5",
+		title:    "Run command",
+		toolKind: acpsdk.ToolKindExecute,
+		toolMeta: claudePermissionMeta("Bash"),
+	})
+	defer cleanup()
+	manager.cfg.AutoApprovePermissions = true
+	fake.rawInput = map[string]any{"command": "git commit --no-verify -m test"}
+
+	var waived atomic.Bool
+	var deniedCount, waivedCount atomic.Int32
+	manager.SetGitHookBypassChecker(func(_ context.Context, req GitHookBypassCheckRequest) (GitHookBypassCheckResponse, error) {
+		if waived.Swap(false) {
+			waivedCount.Add(1)
+			return GitHookBypassCheckResponse{Allowed: true, WaiverID: "waiver-acp-1"}, nil
+		}
+		deniedCount.Add(1)
+		return GitHookBypassCheckResponse{
+			Allowed: false,
+			Denial: &streams.PermissionDenial{
+				Code: streams.PermissionDenialCodeGitHookBypassDenied,
+				Flag: req.Flag,
+			},
+		}, nil
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	preparePermissionACPTestSession(t, manager, ctx, false)
+	drainAdapterUpdates(manager.adapter)
+
+	// 1. Without a waiver, ACP wire response carries Cancelled + _meta.denial.
+	if err := manager.adapter.Prompt(ctx, "try no-verify", nil, 1); err != nil {
+		t.Fatalf("first Prompt: %v", err)
+	}
+	<-fake.responseReady
+	fake.selectedMu.Lock()
+	resp1 := fake.lastResp
+	fake.selectedMu.Unlock()
+	if resp1.Outcome.Cancelled == nil {
+		t.Fatalf("expected cancelled ACP outcome on denied hook bypass, got %+v", resp1.Outcome)
+	}
+	denial, ok := resp1.Meta["denial"].(map[string]any)
+	if !ok || denial["code"] != streams.PermissionDenialCodeGitHookBypassDenied || denial["flag"] != "--no-verify" {
+		t.Fatalf("expected _meta.denial on ACP response, got %#v", resp1.Meta)
+	}
+	if deniedCount.Load() != 1 {
+		t.Fatalf("deniedCount = %d, want 1", deniedCount.Load())
+	}
+
+	// 2. Grant one-shot waiver -> second prompt reaches permission resolution and allows once.
+	waived.Store(true)
+	fake.selectedMu.Lock()
+	fake.selected = ""
+	fake.responseReady = make(chan struct{})
+	fake.selectedMu.Unlock()
+	go func() {
+		ev := waitForPermissionEvent(t, manager.GetUpdates())
+		if _, err := manager.ResolvePermission(ev.RequestID, ev.PendingID, "allow-once"); err != nil {
+			t.Errorf("ResolvePermission allow-once: %v", err)
+		}
+	}()
+	if err := manager.adapter.Prompt(ctx, "waived no-verify", nil, 2); err != nil {
+		t.Fatalf("second Prompt: %v", err)
+	}
+	<-fake.responseReady
+	if fake.selectedOption() != "allow-once" || waivedCount.Load() != 1 {
+		t.Fatalf("expected waiver to allow once (selected=%q, waivedCount=%d)", fake.selectedOption(), waivedCount.Load())
+	}
+
+	// 3. Third prompt without a new waiver is refused again on the ACP wire.
+	fake.selectedMu.Lock()
+	fake.selected = ""
+	fake.responseReady = make(chan struct{})
+	fake.selectedMu.Unlock()
+	if err := manager.adapter.Prompt(ctx, "repeat no-verify", nil, 3); err != nil {
+		t.Fatalf("third Prompt: %v", err)
+	}
+	<-fake.responseReady
+	fake.selectedMu.Lock()
+	resp3 := fake.lastResp
+	fake.selectedMu.Unlock()
+	if resp3.Outcome.Cancelled == nil || deniedCount.Load() != 2 {
+		t.Fatalf("expected third request to be denied again (outcome=%+v, deniedCount=%d)", resp3.Outcome, deniedCount.Load())
 	}
 }

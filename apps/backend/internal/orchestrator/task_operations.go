@@ -24,8 +24,8 @@ import (
 	dynamicruntime "github.com/kandev/kandev/internal/agent/runtime/dynamic"
 	"github.com/kandev/kandev/internal/agent/runtime/lifecycle"
 	"github.com/kandev/kandev/internal/agent/runtime/routingerr"
-	"github.com/kandev/kandev/internal/auth/authn"
 	"github.com/kandev/kandev/internal/agentctl/types/streams"
+	"github.com/kandev/kandev/internal/auth/authn"
 	"github.com/kandev/kandev/internal/common/constants"
 	"github.com/kandev/kandev/internal/editors/capabilities"
 	"github.com/kandev/kandev/internal/events"
@@ -774,7 +774,7 @@ func (s *Service) startCreatedSessionWithComposedPromptAndLifecycleOwnership(
 }
 
 type startCreatedSessionOptions struct {
-	runID                       string
+	runID                          string
 	lifecycleLockHeld              bool
 	onQuickChatStartAttemptClaimed func(string)
 	refuseIfAgentRunning           bool
@@ -1521,7 +1521,7 @@ func (s *Service) StartTaskWithLaunchContext(
 // some callers supply. Keeping them in one struct avoids growing startTask's
 // already long positional parameter list for every new orthogonal concern.
 type startTaskOptions struct {
-	RunID string
+	RunID                string
 	reusePreparedPrimary bool
 	// ProfileExplicit marks a non-empty profile selected through an explicit
 	// selector-backed choice. It bypasses workflow-step profile resolution for
@@ -12389,6 +12389,23 @@ func (s *Service) CompleteTask(ctx context.Context, taskID string) error {
 			return fmt.Errorf("failed to check task completion requirements: %w", err)
 		}
 		if gate != nil && gate.Blocked {
+			if len(gate.OpenItems) > 0 {
+				if recorder, ok := s.taskRepo.(interface {
+					AppendConductEvent(ctx context.Context, event *models.ConductEvent) error
+				}); ok {
+					actor := "system"
+					if identity, ok := authn.IdentityFromContext(ctx); ok && strings.TrimSpace(identity.UserID) != "" {
+						actor = strings.TrimSpace(identity.UserID)
+					}
+					_ = recorder.AppendConductEvent(ctx, &models.ConductEvent{
+						TaskID: taskID,
+						Rule:   models.ConductRuleOpenItems,
+						Kind:   models.ConductKindOpenItemsBlock,
+						Actor:  actor,
+						Detail: models.FormatOpenItemsConductDetail(gate.OpenItems),
+					})
+				}
+			}
 			return repoerrors.ErrTaskCompletionGateBlocked
 		}
 	}

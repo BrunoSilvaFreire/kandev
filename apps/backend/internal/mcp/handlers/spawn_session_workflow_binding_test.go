@@ -29,10 +29,15 @@ func TestHandleSpawnSessionPreservesWorkflowSourceBinding(t *testing.T) {
 			wantOrigin: true,
 		},
 		{
+			// The fork persists a spawn origin only for a same-task sibling:
+			// the launch path fails outright when the origin's task differs
+			// (orchestrator task_operations.go, "spawn origin does not
+			// identify a same-task session"). This launcher is a fake, so the
+			// expectation is stated here instead of being observed downstream.
 			name:       "cross-task sender session",
 			senderTask: sender.ID,
 			senderSess: "sender-sess-1",
-			wantOrigin: true,
+			wantOrigin: false,
 		},
 		{
 			name:       "absent sender session",

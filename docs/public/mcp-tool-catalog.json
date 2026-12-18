@@ -642,19 +642,21 @@
           "description": "The task ID",
           "type": "string"
         },
+        "transition": {
+          "description": "Named transition on the task's current step. Exactly one of transition or workflow_step_id must be set.",
+          "type": "string"
+        },
         "workflow_id": {
-          "description": "Target workflow ID",
+          "description": "Target workflow ID. Required unless transition is given; resolved from the task's current step when a transition is supplied.",
           "type": "string"
         },
         "workflow_step_id": {
-          "description": "Target workflow step ID",
+          "description": "Target workflow step ID. Required unless transition is given.",
           "type": "string"
         }
       },
       "required": [
-        "task_id",
-        "workflow_id",
-        "workflow_step_id"
+        "task_id"
       ],
       "type": "object"
     }
@@ -1496,19 +1498,21 @@
           "description": "The task ID",
           "type": "string"
         },
+        "transition": {
+          "description": "Named transition on the task's current step. Exactly one of transition or workflow_step_id must be set.",
+          "type": "string"
+        },
         "workflow_id": {
-          "description": "Target workflow ID",
+          "description": "Target workflow ID. Required unless transition is given; resolved from the task's current step when a transition is supplied.",
           "type": "string"
         },
         "workflow_step_id": {
-          "description": "Target workflow step ID",
+          "description": "Target workflow step ID. Required unless transition is given.",
           "type": "string"
         }
       },
       "required": [
-        "task_id",
-        "workflow_id",
-        "workflow_step_id"
+        "task_id"
       ],
       "type": "object"
     }
@@ -2682,19 +2686,21 @@
           "description": "The task ID",
           "type": "string"
         },
+        "transition": {
+          "description": "Named transition on the task's current step. Exactly one of transition or workflow_step_id must be set.",
+          "type": "string"
+        },
         "workflow_id": {
-          "description": "Target workflow ID",
+          "description": "Target workflow ID. Required unless transition is given; resolved from the task's current step when a transition is supplied.",
           "type": "string"
         },
         "workflow_step_id": {
-          "description": "Target workflow step ID",
+          "description": "Target workflow step ID. Required unless transition is given.",
           "type": "string"
         }
       },
       "required": [
-        "task_id",
-        "workflow_id",
-        "workflow_step_id"
+        "task_id"
       ],
       "type": "object"
     }
@@ -4248,19 +4254,21 @@
           "description": "The task ID",
           "type": "string"
         },
+        "transition": {
+          "description": "Named transition on the task's current step. Exactly one of transition or workflow_step_id must be set.",
+          "type": "string"
+        },
         "workflow_id": {
-          "description": "Target workflow ID",
+          "description": "Target workflow ID. Required unless transition is given; resolved from the task's current step when a transition is supplied.",
           "type": "string"
         },
         "workflow_step_id": {
-          "description": "Target workflow step ID",
+          "description": "Target workflow step ID. Required unless transition is given.",
           "type": "string"
         }
       },
       "required": [
-        "task_id",
-        "workflow_id",
-        "workflow_step_id"
+        "task_id"
       ],
       "type": "object"
     }
@@ -4754,6 +4762,46 @@
       },
       "required": [
         "step_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "external",
+    "name": "write_git_hook_bypass_waiver_kandev",
+    "description": "Record an owner-approved, one-shot git hook-bypass waiver for one exact command on a task (--no-verify or --no-gpg-sign). Only a human on the external surface may create a waiver.",
+    "input_schema": {
+      "properties": {
+        "command": {
+          "description": "The exact command string permitted once by this waiver.",
+          "type": "string"
+        },
+        "flag": {
+          "description": "The hook-bypass flag being waived.",
+          "enum": [
+            "--no-verify",
+            "--no-gpg-sign"
+          ],
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why this hook bypass is approved, including any follow-up lint obligation.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "Optional session ID to scope the waiver to a single session.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "The task ID the waiver applies to.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "flag",
+        "command",
+        "reason"
       ],
       "type": "object"
     }
@@ -6014,19 +6062,21 @@
           "description": "The task ID",
           "type": "string"
         },
+        "transition": {
+          "description": "Named transition on the task's current step. Exactly one of transition or workflow_step_id must be set.",
+          "type": "string"
+        },
         "workflow_id": {
-          "description": "Target workflow ID",
+          "description": "Target workflow ID. Required unless transition is given; resolved from the task's current step when a transition is supplied.",
           "type": "string"
         },
         "workflow_step_id": {
-          "description": "Target workflow step ID",
+          "description": "Target workflow step ID. Required unless transition is given.",
           "type": "string"
         }
       },
       "required": [
-        "task_id",
-        "workflow_id",
-        "workflow_step_id"
+        "task_id"
       ],
       "type": "object"
     }
@@ -6559,6 +6609,46 @@
       },
       "required": [
         "step_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "external+delegated-approvals",
+    "name": "write_git_hook_bypass_waiver_kandev",
+    "description": "Record an owner-approved, one-shot git hook-bypass waiver for one exact command on a task (--no-verify or --no-gpg-sign). Only a human on the external surface may create a waiver.",
+    "input_schema": {
+      "properties": {
+        "command": {
+          "description": "The exact command string permitted once by this waiver.",
+          "type": "string"
+        },
+        "flag": {
+          "description": "The hook-bypass flag being waived.",
+          "enum": [
+            "--no-verify",
+            "--no-gpg-sign"
+          ],
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why this hook bypass is approved, including any follow-up lint obligation.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "Optional session ID to scope the waiver to a single session.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "The task ID the waiver applies to.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "task_id",
+        "flag",
+        "command",
+        "reason"
       ],
       "type": "object"
     }
@@ -7761,19 +7851,21 @@
           "description": "The task ID",
           "type": "string"
         },
+        "transition": {
+          "description": "Named transition on the task's current step. Exactly one of transition or workflow_step_id must be set.",
+          "type": "string"
+        },
         "workflow_id": {
-          "description": "Target workflow ID",
+          "description": "Target workflow ID. Required unless transition is given; resolved from the task's current step when a transition is supplied.",
           "type": "string"
         },
         "workflow_step_id": {
-          "description": "Target workflow step ID",
+          "description": "Target workflow step ID. Required unless transition is given.",
           "type": "string"
         }
       },
       "required": [
-        "task_id",
-        "workflow_id",
-        "workflow_step_id"
+        "task_id"
       ],
       "type": "object"
     }
@@ -9573,19 +9665,21 @@
           "description": "The task ID",
           "type": "string"
         },
+        "transition": {
+          "description": "Named transition on the task's current step. Exactly one of transition or workflow_step_id must be set.",
+          "type": "string"
+        },
         "workflow_id": {
-          "description": "Target workflow ID",
+          "description": "Target workflow ID. Required unless transition is given; resolved from the task's current step when a transition is supplied.",
           "type": "string"
         },
         "workflow_step_id": {
-          "description": "Target workflow step ID",
+          "description": "Target workflow step ID. Required unless transition is given.",
           "type": "string"
         }
       },
       "required": [
-        "task_id",
-        "workflow_id",
-        "workflow_step_id"
+        "task_id"
       ],
       "type": "object"
     }
@@ -11428,19 +11522,21 @@
           "description": "The task ID",
           "type": "string"
         },
+        "transition": {
+          "description": "Named transition on the task's current step. Exactly one of transition or workflow_step_id must be set.",
+          "type": "string"
+        },
         "workflow_id": {
-          "description": "Target workflow ID",
+          "description": "Target workflow ID. Required unless transition is given; resolved from the task's current step when a transition is supplied.",
           "type": "string"
         },
         "workflow_step_id": {
-          "description": "Target workflow step ID",
+          "description": "Target workflow step ID. Required unless transition is given.",
           "type": "string"
         }
       },
       "required": [
-        "task_id",
-        "workflow_id",
-        "workflow_step_id"
+        "task_id"
       ],
       "type": "object"
     }
@@ -13190,19 +13286,21 @@
           "description": "The task ID",
           "type": "string"
         },
+        "transition": {
+          "description": "Named transition on the task's current step. Exactly one of transition or workflow_step_id must be set.",
+          "type": "string"
+        },
         "workflow_id": {
-          "description": "Target workflow ID",
+          "description": "Target workflow ID. Required unless transition is given; resolved from the task's current step when a transition is supplied.",
           "type": "string"
         },
         "workflow_step_id": {
-          "description": "Target workflow step ID",
+          "description": "Target workflow step ID. Required unless transition is given.",
           "type": "string"
         }
       },
       "required": [
-        "task_id",
-        "workflow_id",
-        "workflow_step_id"
+        "task_id"
       ],
       "type": "object"
     }
@@ -14989,19 +15087,21 @@
           "description": "The task ID",
           "type": "string"
         },
+        "transition": {
+          "description": "Named transition on the task's current step. Exactly one of transition or workflow_step_id must be set.",
+          "type": "string"
+        },
         "workflow_id": {
-          "description": "Target workflow ID",
+          "description": "Target workflow ID. Required unless transition is given; resolved from the task's current step when a transition is supplied.",
           "type": "string"
         },
         "workflow_step_id": {
-          "description": "Target workflow step ID",
+          "description": "Target workflow step ID. Required unless transition is given.",
           "type": "string"
         }
       },
       "required": [
-        "task_id",
-        "workflow_id",
-        "workflow_step_id"
+        "task_id"
       ],
       "type": "object"
     }
@@ -16819,19 +16919,21 @@
           "description": "The task ID",
           "type": "string"
         },
+        "transition": {
+          "description": "Named transition on the task's current step. Exactly one of transition or workflow_step_id must be set.",
+          "type": "string"
+        },
         "workflow_id": {
-          "description": "Target workflow ID",
+          "description": "Target workflow ID. Required unless transition is given; resolved from the task's current step when a transition is supplied.",
           "type": "string"
         },
         "workflow_step_id": {
-          "description": "Target workflow step ID",
+          "description": "Target workflow step ID. Required unless transition is given.",
           "type": "string"
         }
       },
       "required": [
-        "task_id",
-        "workflow_id",
-        "workflow_step_id"
+        "task_id"
       ],
       "type": "object"
     }
@@ -18561,19 +18663,21 @@
           "description": "The task ID",
           "type": "string"
         },
+        "transition": {
+          "description": "Named transition on the task's current step. Exactly one of transition or workflow_step_id must be set.",
+          "type": "string"
+        },
         "workflow_id": {
-          "description": "Target workflow ID",
+          "description": "Target workflow ID. Required unless transition is given; resolved from the task's current step when a transition is supplied.",
           "type": "string"
         },
         "workflow_step_id": {
-          "description": "Target workflow step ID",
+          "description": "Target workflow step ID. Required unless transition is given.",
           "type": "string"
         }
       },
       "required": [
-        "task_id",
-        "workflow_id",
-        "workflow_step_id"
+        "task_id"
       ],
       "type": "object"
     }
