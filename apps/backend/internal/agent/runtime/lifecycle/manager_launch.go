@@ -2199,7 +2199,6 @@ func (m *Manager) promoteWorkspaceExecution(ctx context.Context, execution *Agen
 		execution.AgentArgs = cmds.args
 		execution.ContinueArgs = cmds.continueArgs
 		execution.LaunchWrapper = cmds.wrapper
-		execution.OpenCodeRuntime = cmds.openCodeRuntime
 		execution.AuthPolicy = req.AuthPolicy
 		execution.LocalRuntimeSelection = req.LocalRuntimeSelection
 		execution.LocalRuntimeEnv = cloneStringMap(req.LocalRuntimeEnv)
@@ -2765,7 +2764,6 @@ func (m *Manager) buildExecutionFromInstance(
 	execution.AgentArgs = cmds.args
 	execution.ContinueArgs = cmds.continueArgs
 	execution.LaunchWrapper = cmds.wrapper
-	execution.OpenCodeRuntime = cmds.openCodeRuntime
 	execution.LocalRuntimeSelection = req.LocalRuntimeSelection
 	execution.LocalRuntimeEnv = cloneStringMap(req.LocalRuntimeEnv)
 	return execution, nil
