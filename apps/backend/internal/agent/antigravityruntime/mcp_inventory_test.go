@@ -210,6 +210,35 @@ func TestReadNativeMCPSourceRejectsSpecialFile(t *testing.T) {
 	}
 }
 
+func TestScanNativeMCPServerNamesTreatsEmptyRegistrationFilesAsEmpty(t *testing.T) {
+	workDir := t.TempDir()
+	home := t.TempDir()
+	for _, path := range []string{
+		filepath.Join(home, ".gemini", "config", nativeMCPConfigName),
+		filepath.Join(home, ".gemini", "config", "plugins.json"),
+		filepath.Join(workDir, ".agents", nativeMCPConfigName),
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		contents := []byte{}
+		if filepath.Base(path) == nativeMCPConfigName && filepath.Base(filepath.Dir(path)) == "config" {
+			contents = []byte("\n")
+		}
+		if err := os.WriteFile(path, contents, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	names, complete := ScanNativeMCPServerNames(workDir, home)
+	if !complete {
+		t.Fatal("inventory marked empty Antigravity CLI registration files incomplete")
+	}
+	if len(names) != 0 {
+		t.Fatalf("native server names = %q, want none", names)
+	}
+}
+
 func writeOversizedJSON(t *testing.T, path string, prefix []byte) {
 	t.Helper()
 	const fileLimit = 1 << 20

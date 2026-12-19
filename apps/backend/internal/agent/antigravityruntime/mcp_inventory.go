@@ -1,6 +1,7 @@
 package antigravityruntime
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -96,8 +97,11 @@ func workspaceCustomizationRoots(ancestors []string) []string {
 }
 
 func hasUnscannedPluginDiscoveryManifest(configRoot string) bool {
-	_, exists, complete := readNativeMCPSource(filepath.Join(configRoot, "plugins.json"))
-	return exists || !complete
+	data, exists, complete := readNativeMCPSource(filepath.Join(configRoot, "plugins.json"))
+	if !complete {
+		return true
+	}
+	return exists && len(bytes.TrimSpace(data)) > 0
 }
 
 func nativeConfigRootIsSafe(root string) bool {
@@ -115,6 +119,11 @@ func readNativeMCPConfig(path string) ([]string, bool) {
 	}
 	if !complete {
 		return nil, false
+	}
+	// Antigravity CLI creates an empty mcp_config.json on first run. Treat a
+	// whitespace-only file as an empty server map rather than a malformed one.
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, true
 	}
 	var config struct {
 		Servers map[string]json.RawMessage `json:"mcpServers"`
