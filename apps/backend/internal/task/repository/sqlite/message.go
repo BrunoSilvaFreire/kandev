@@ -597,6 +597,25 @@ func scanMessageRows(rows interface {
 	return result, false, nil
 }
 
+// ListToolCallMessagesBetween returns a session's tool_call rows whose
+// creation time falls in [from, to], ordered oldest-first. The artifact source
+// resolver scans this narrow window for the tool invocation that published a
+// saved document or plan revision.
+func (r *Repository) ListToolCallMessagesBetween(ctx context.Context, sessionID string, from, to time.Time) ([]*models.Message, error) {
+	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(`
+		SELECT id, task_session_id, task_id, turn_id, author_type, author_id, content, requests_input, type, metadata, created_at, updated_at
+		FROM task_session_messages
+		WHERE task_session_id = ? AND type = ? AND created_at >= ? AND created_at <= ?
+		ORDER BY created_at ASC, id ASC
+	`), sessionID, string(models.MessageTypeToolCall), from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	result, _, err := scanMessageRows(rows, 0)
+	return result, err
+}
+
 // SearchMessages returns messages in a session whose content matches the query
 // (case-insensitive substring). Newest-first ordering. Limit is capped.
 func (r *Repository) SearchMessages(ctx context.Context, sessionID string, opts models.SearchMessagesOptions) ([]*models.Message, error) {

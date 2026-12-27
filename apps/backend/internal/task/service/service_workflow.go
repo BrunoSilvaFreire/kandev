@@ -1768,6 +1768,9 @@ func (s *Service) validateEntryOptionsForTask(ctx context.Context, task *models.
 	if options == nil || task == nil {
 		return nil
 	}
+	if err := s.CheckHandoffReferences(ctx, task.ID, options.Instructions); err != nil {
+		return err
+	}
 	usesRouting := options.SessionID != "" || options.NewSession || options.Handoff != nil
 	if task.IsFromOffice && usesRouting {
 		return workflowmove.ErrEntryOptionsUnsupported

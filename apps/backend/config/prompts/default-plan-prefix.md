@@ -15,6 +15,8 @@ The plan should include:
 3. Step-by-step implementation approach grounded in existing code patterns
 4. Potential risks or considerations
 
+When a plan refers to a specific section of another task document such as the technical design, use a clickable Markdown reference to that section, for example `[Transaction boundaries](kandev://task/<task_id>/session/<session_id>/document/<document_id>#transaction-boundaries)`. Use actual task, session and document IDs returned by task tools, keep the heading meaningful and stable, update links in the same change when a heading moves or is renamed, avoid ordinal or duplicate headings as link targets, and fall back to a root link or verified HTTPS repository permalink when provenance or a section URL is unavailable. A removed heading opens the authorized document with "Section unavailable"; update or remove the link.
+
 When including diagrams (architecture, sequence, flowcharts), always use mermaid syntax in code blocks.
 
 For focused revisions, get_task_plan_kandev(offset, limit) reads a bounded range when the discovered schema supports it. Ranges count Unicode code points. Continue with next_offset and the first page's version as expected_version; reconcile conflicts. Omit offset and limit for a full read when the whole plan is needed.

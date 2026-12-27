@@ -29,6 +29,7 @@ const (
 	CodePending                   = "task_move_pending"
 	CodeWorkflowChangeConflict    = "workflow_change_conflict"
 	CodeInvalid                   = "task_move_invalid"
+	CodeHandoffStale              = "task_move_handoff_stale"
 	CodeTransitionUnknown         = "task_transition_unknown"
 	CodeNotFound                  = "task_move_not_found"
 	CodeStale                     = "task_move_stale"
@@ -57,6 +58,7 @@ const (
 	RulePendingMove           = "move.pending_move"
 	RuleTaskChanged           = "move.task_changed"
 	RuleEntryOptions          = "move.entry_options"
+	RuleHandoffStale          = "move.handoff_stale"
 	RuleEntryTarget           = "move.entry_target_unavailable"
 	RuleInvalidRequest        = "move.invalid_request"
 	RuleUnknownTransition     = "transition.unknown"
@@ -224,7 +226,13 @@ func internal() Failure {
 
 //nolint:cyclop // One flat table of typed causes.
 func classifySentinel(err error) (Failure, bool) {
+	var stale *workflowmove.HandoffStaleError
 	switch {
+	case errors.As(err, &stale):
+		return single(CodeHandoffStale, "The handoff was written for an older plan.", Reason{
+			Rule: RuleHandoffStale, Observed: stale.Error(), Required: "a handoff for the latest plan revision",
+			Action: "Write a new handoff, or reconcile the current one with the latest plan, then move again.",
+		}), true
 	case errors.Is(err, wfmodels.ErrWIPLimitExceeded):
 		return single(CodeWIPLimit, "The target step is at its work-in-progress limit.", Reason{
 			Rule: RuleWIPLimit, Observed: "step at capacity", Required: "a free slot in the target step",

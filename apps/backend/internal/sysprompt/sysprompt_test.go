@@ -623,7 +623,7 @@ func TestSessionHandoverContext_HasPlaceholders(t *testing.T) {
 }
 
 func TestFormatSessionHandover_InjectsValues(t *testing.T) {
-	result := FormatSessionHandover(3, "PLAN: do the thing")
+	result := FormatSessionHandover(3, "PLAN: do the thing", "")
 	assert.Contains(t, result, "3 previous session(s)")
 	assert.Contains(t, result, "PLAN: do the thing")
 	assert.NotContains(t, result, "{session_count}")
@@ -631,13 +631,13 @@ func TestFormatSessionHandover_InjectsValues(t *testing.T) {
 }
 
 func TestInjectSessionHandover_WrapsInSystemTags(t *testing.T) {
-	result := InjectSessionHandover(2, "", "Do the work")
+	result := InjectSessionHandover(2, "", "", "Do the work")
 	assert.True(t, strings.HasPrefix(result, TagStart))
 	assert.Contains(t, result, "Do the work")
 }
 
 func TestInjectSessionHandover_SystemContentStrippable(t *testing.T) {
-	result := InjectSessionHandover(2, "", "Do the work")
+	result := InjectSessionHandover(2, "", "", "Do the work")
 	stripped := StripSystemContent(result)
 	assert.Equal(t, "Do the work", stripped)
 }
@@ -645,7 +645,7 @@ func TestInjectSessionHandover_SystemContentStrippable(t *testing.T) {
 func TestFormatSessionHandover_ValueWithPlaceholderLikeText(t *testing.T) {
 	// Verify single-pass replacement: a plan section containing {session_count}
 	// must not be re-processed.
-	result := FormatSessionHandover(2, "Plan mentions {session_count} literally")
+	result := FormatSessionHandover(2, "Plan mentions {session_count} literally", "")
 	assert.Contains(t, result, "2 previous session(s)")
 	assert.Contains(t, result, "Plan mentions {session_count} literally")
 }

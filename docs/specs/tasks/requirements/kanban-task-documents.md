@@ -113,6 +113,14 @@ earlier one remains available for comparison and audit.
   revision's content unchanged and addressable by revision number.
 - **AC-TASKS-KANBAN-DOCUMENTS-004.3:** When `new_revision` is absent, the system
   shall keep the existing plan-revision coalescing behavior.
+- **AC-TASKS-KANBAN-DOCUMENTS-004.4:** When a Markdown reference to a task
+  document includes a canonical `#heading-slug` fragment and verified task,
+  session and document provenance, the system shall open the authorized
+  document and focus the matching heading on desktop and phone. When the
+  heading is missing, the system shall open the authorized document at the top
+  and report `Section unavailable`; when provenance is unavailable or
+  mismatched, it shall report `Document reference unavailable` and open no
+  document.
 
 ### REQ-TASKS-KANBAN-DOCUMENTS-005: Conditional Plan Approval gate
 

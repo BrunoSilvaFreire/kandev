@@ -22,6 +22,10 @@ Available tools:
 - list_task_documents_kandev: List documents on an accessible related task. Required: task_id.
 - get_task_document_kandev: Read one document on an accessible related task. Required: task_id, document_key.
 - write_task_document_kandev: Create or replace a document on the current task or an ancestor. Required: task_id, document_key, content. Optional: title, type.
+- get_task_contract_kandev: Read the user's constraints and what is authorized (commit, push, production, heavy tests, network). A kind not listed as allowed is not authorized.
+- add_contract_constraint_kandev, record_contract_authorization_kandev: Record a rule or permission the user stated, citing the message ID.
+- set_contract_resume_point_kandev: Set the one place where the next agent continues.
+- reconcile_handoff_kandev: After checking the current handoff against the latest plan, state that it still holds.
 - transfer_task_kandev: Atomically transfer one exact task identity to an authorized workspace and equivalent workflow lane. Requires the current source workspace, workflow, lane, updated_at generation, destination workspace/workflow/lane, a unique idempotency key, and preservation_policy "preserve-task-identity-v1". Use only when explicitly assigned a cross-workspace transfer.
 - step_complete_kandev: Signal that every requirement for the current workflow step is satisfied when the step requires an explicit signal. Required: summary.
 {step_complete_instruction}

@@ -1754,6 +1754,7 @@ type TaskPlanRevisionDTO struct {
 	ContentLength      int       `json:"content_length"`
 	AuthorKind         string    `json:"author_kind"`
 	AuthorName         string    `json:"author_name"`
+	AuthorSessionID    string    `json:"author_session_id,omitempty"`
 	RevertOfRevisionID *string   `json:"revert_of_revision_id,omitempty"`
 	WorkflowStepID     string    `json:"workflow_step_id,omitempty"`
 	WorkflowStepName   string    `json:"workflow_step_name,omitempty"`
@@ -1776,6 +1777,7 @@ func TaskPlanRevisionFromModel(rev *models.TaskPlanRevision) *TaskPlanRevisionDT
 		ContentLength:      models.PlanContentLength(rev.Content),
 		AuthorKind:         rev.AuthorKind,
 		AuthorName:         rev.AuthorName,
+		AuthorSessionID:    rev.AuthorSessionID,
 		RevertOfRevisionID: rev.RevertOfRevisionID,
 		WorkflowStepID:     rev.WorkflowStepID,
 		WorkflowStepName:   rev.WorkflowStepName,

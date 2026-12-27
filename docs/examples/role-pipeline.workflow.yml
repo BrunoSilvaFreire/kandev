@@ -114,6 +114,21 @@ workflows:
           you find in the design or plan and record a compact checklist in the handoff document. Do not hand over a gap you could
           have closed, and never invent evidence.
 
+          CROSS-DOCUMENT SECTION LINKS (when one artifact refers to a specific section of another):
+          - Link a claim to the most relevant section instead of only the document root, using the exact supported form:
+            [meaningful link text](kandev://task/<task_id>/session/<producing_session_id>/document/<persisted_document_id>#<heading-slug>)
+            Example: [Transaction boundaries](kandev://task/<task_id>/session/<session_id>/document/<document_id>#transaction-boundaries)
+            and [Catalog projection](kandev://task/<task_id>/session/<session_id>/document/<document_id>#catalog-projection).
+          - Use the actual task, producing session and persisted document IDs returned by task tools; never invent IDs. Link the
+            document root once for discovery, then link specific claims to their section. Templates must tell authors to insert
+            returned IDs and verify the target heading before approval.
+          - Keep the same meaningful heading text as a section evolves so its slug stays stable. If a heading moves or is renamed,
+            update every link to it in the same change. Avoid ordinal headings and duplicate headings as link targets; duplicate
+            headings receive order-dependent suffixes such as -2.
+          - When producing provenance is unavailable, use a verified HTTPS repository permalink with a heading fragment when one
+            exists. Fall back to a root document link when no section URL is available. A removed heading still opens the
+            authorized document with "Section unavailable"; update or remove the link instead of guessing a replacement target.
+
           REVIEW SURFACE (two readers, two jobs; never blur them):
           The plan is read by a human technical product manager, not the implementer. They approve intent, scope and observable
           behavior. They will not read the design, and if they have to, the plan has failed. The design is read by the

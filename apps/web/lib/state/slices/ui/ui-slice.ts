@@ -143,6 +143,7 @@ export const defaultUIState: UISliceState = {
     activePanelBySessionId: {},
     reviewItemIdBySessionId: {},
     taskHistoryStepIdByTaskId: {},
+    documentBySessionId: {},
     isTaskSwitcherOpen: false,
   },
   chatInput: { planModeBySessionId: {}, cancellingBySessionId: {} },
@@ -308,6 +309,22 @@ function buildMobileActions(set: ImmerSet) {
         delete draft.mobileSession.reviewItemIdBySessionId[sessionId];
         if (draft.mobileSession.activePanelBySessionId[sessionId] === "review") {
           draft.mobileSession.activePanelBySessionId[sessionId] = "chat";
+        }
+      }),
+    setMobileSessionDocument: (
+      sessionId: string,
+      document: import("./types").MobileSessionDocument | null,
+    ) =>
+      set((draft) => {
+        if (document) {
+          draft.mobileSession.documentBySessionId = {
+            ...(draft.mobileSession.documentBySessionId ?? {}),
+            [sessionId]: document,
+          };
+          return;
+        }
+        if (draft.mobileSession.documentBySessionId) {
+          delete draft.mobileSession.documentBySessionId[sessionId];
         }
       }),
     setMobileSessionTaskSwitcherOpen: (open: boolean) =>

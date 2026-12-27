@@ -679,9 +679,13 @@ const (
 	SessionMetaKeyWorkflowProfileSwitchStopIntent = "workflow_profile_switch_stop_intent"
 	// SessionMetaKeyOrigin identifies immutable task-session provenance. Unlike
 	// IsPrimary, it never changes when the user selects another conversation tab.
-	SessionMetaKeyOrigin                 = "origin"
-	SessionOriginTaskInitial             = "task_initial"
-	SessionMetaKeyContextWindow          = "context_window"
+	SessionMetaKeyOrigin        = "origin"
+	SessionOriginTaskInitial    = "task_initial"
+	SessionMetaKeyContextWindow = "context_window"
+	// SessionMetaKeyContractDue is set by a context reset. The next direct
+	// prompt then starts with the task contract: the new conversation knows
+	// nothing about the task.
+	SessionMetaKeyContractDue            = "task_contract_due"
 	SessionMetaKeyContextCompactionCount = "context_compaction_count"
 	// SessionMetaKeyContextCompactionReporting holds provider-derived collection
 	// availability, coverage, and a monotonic revision next to the lifetime count.
@@ -3947,21 +3951,26 @@ type TaskReviewRun struct {
 	// run_code_review step-entry action. Empty for manual/MCP-triggered runs.
 	// Durable dedup key for AC-OFFICE-STEP-ENTRY-001.10: a redelivery of the
 	// same entry must rejoin this run rather than start a second one.
-	EntryID         string          `json:"entry_id,omitempty"`
-	AgentID         string          `json:"agent_id"`
-	Model           string          `json:"model"`
-	Status          ReviewRunStatus `json:"status"`
-	ErrorCode       string          `json:"error_code"`
-	ErrorMessage    string          `json:"error_message"`
-	Summary         string          `json:"summary"`
-	FindingCount    int             `json:"finding_count"`
-	FileCount       int             `json:"file_count"`
-	RepositoryCount int             `json:"repository_count"`
-	PromptTokens    int             `json:"prompt_tokens"`
-	ResponseTokens  int             `json:"response_tokens"`
-	DurationMs      int             `json:"duration_ms"`
-	CreatedAt       time.Time       `json:"created_at"`
-	CompletedAt     *time.Time      `json:"completed_at,omitempty"`
+	EntryID      string          `json:"entry_id,omitempty"`
+	AgentID      string          `json:"agent_id"`
+	Model        string          `json:"model"`
+	Status       ReviewRunStatus `json:"status"`
+	ErrorCode    string          `json:"error_code"`
+	ErrorMessage string          `json:"error_message"`
+	Summary      string          `json:"summary"`
+	// Verdict is the reviewer's decision, empty when only findings were
+	// published. RoundQuestionID names the question raised after the second
+	// changes_requested verdict.
+	Verdict         ReviewVerdict `json:"verdict,omitempty"`
+	RoundQuestionID string        `json:"round_question_id,omitempty"`
+	FindingCount    int           `json:"finding_count"`
+	FileCount       int           `json:"file_count"`
+	RepositoryCount int           `json:"repository_count"`
+	PromptTokens    int           `json:"prompt_tokens"`
+	ResponseTokens  int           `json:"response_tokens"`
+	DurationMs      int           `json:"duration_ms"`
+	CreatedAt       time.Time     `json:"created_at"`
+	CompletedAt     *time.Time    `json:"completed_at,omitempty"`
 }
 
 // TaskReviewFinding is one anchored, advisory review comment produced by a
@@ -3985,6 +3994,7 @@ type TaskReviewFinding struct {
 	Suggestion     string              `json:"suggestion"`
 	AnchorText     string              `json:"anchor_text"`
 	FileDiffHash   string              `json:"file_diff_hash"`
+	PlanScope      string              `json:"plan_scope"`
 	Status         ReviewFindingStatus `json:"status"`
 	ResolvedAt     *time.Time          `json:"resolved_at,omitempty"`
 	CreatedAt      time.Time           `json:"created_at"`
@@ -4054,6 +4064,12 @@ type TaskDocument struct {
 	DiskPath   string    `json:"-" db:"disk_path"`
 	CreatedAt  time.Time `json:"created_at" db:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at" db:"updated_at"`
+	// Handoff stamps: which plan and contract the handoff was written against,
+	// and which handoff replaced it. Set by the repository, never by callers.
+	PlanRevision           *int   `json:"plan_revision,omitempty" db:"plan_revision"`
+	ReconciledPlanRevision *int   `json:"reconciled_plan_revision,omitempty" db:"reconciled_plan_revision"`
+	ContractRevision       *int   `json:"contract_revision,omitempty" db:"contract_revision"`
+	SupersededBy           string `json:"superseded_by,omitempty" db:"superseded_by"`
 }
 
 // TaskDocumentRevision is one immutable snapshot in the revision history of a task document.

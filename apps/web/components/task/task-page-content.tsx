@@ -58,6 +58,7 @@ type TaskPageContentProps = {
   panel?: string;
   documentReferenceId?: string;
   documentReferenceSessionId?: string;
+  documentHeading?: string;
   messageReferenceId?: string;
   messageReferenceSessionId?: string;
 };
@@ -396,6 +397,14 @@ function useSurfaceWorkflowSteps(surface: AppSurface, workflowId: string | null 
   return surfaceCapabilities(surface).workflow ? mapped : [];
 }
 
+function useMountedFlag(): boolean {
+  const [isMounted, setIsMounted] = useState(false);
+  useEffect(() => {
+    queueMicrotask(() => setIsMounted(true));
+  }, []);
+  return isMounted;
+}
+
 function TaskPageContentLive({
   task: initialTask,
   taskId: initialTaskId = null,
@@ -410,8 +419,9 @@ function TaskPageContentLive({
   panel,
   documentReferenceId,
   documentReferenceSessionId,
+  documentHeading,
 }: TaskPageContentProps) {
-  const [isMounted, setIsMounted] = useState(false);
+  const isMounted = useMountedFlag();
   const [showDebugOverlay, setShowDebugOverlay] = useState(false);
   const { isMobile } = useResponsiveBreakpoint();
   const canvasesEnabled = useFeature("canvases");
@@ -450,10 +460,6 @@ function TaskPageContentLive({
   // Sidebar cards subscribe but never focus, so they stay on the cheap slow tier.
   useTaskFocus(effectiveSessionId);
 
-  useEffect(() => {
-    queueMicrotask(() => setIsMounted(true));
-  }, []);
-
   useRequestedPanelOpen(panel);
 
   const readFallback = resolveTaskPageReadFallback({
@@ -473,6 +479,8 @@ function TaskPageContentLive({
         task={task}
         documentReferenceId={documentReferenceId}
         documentReferenceSessionId={documentReferenceSessionId}
+        documentHeading={documentHeading}
+        isMobile={isMobile}
       />
       <TaskPageInner
         task={task}

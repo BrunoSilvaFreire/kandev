@@ -75,7 +75,9 @@ func TestKandevContext_RenderedSizesDeliverRecordedCompaction(t *testing.T) {
 		// The fork also adds a 263-byte cancel_step_worker_kandev line to the
 		// coordinator controls so task-mode coordinators can discover the scoped
 		// worker cancellation tool; the baseline is raised by that amount too.
-		recordedOrdinaryPromptBytesBeforeCompaction = 8300
+		// The contract tools, two review-finding tools and their two routing lines add
+		// 410 bytes; the baseline is raised by that amount for the same reason.
+		recordedOrdinaryPromptBytesBeforeCompaction = 8710
 		minimumRenderedReductionBytes               = 400
 	)
 	// This baseline is a recorded rendered prompt from before rich-output

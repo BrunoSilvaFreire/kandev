@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/kandev/kandev/internal/review"
 	"github.com/kandev/kandev/internal/task/models"
@@ -41,11 +43,13 @@ func (h *Handlers) registerReviewHandlers(d mcpActionRegistrar) int {
 		return 0
 	}
 	d.RegisterFunc(ws.ActionMCPPublishReviewFindings, h.handlePublishReviewFindings)
+	d.RegisterFunc(ws.ActionMCPUpdateReviewFinding, h.handleMCPUpdateReviewFinding)
 	d.RegisterFunc(ws.ActionTaskReviewGet, h.handleGetTaskReview)
 	d.RegisterFunc(ws.ActionTaskReviewFindingUpdate, h.handleUpdateReviewFinding)
 	d.RegisterFunc(ws.ActionTaskReviewClear, h.handleClearTaskReview)
 	d.RegisterFunc(ws.ActionTaskReviewCancel, h.handleCancelTaskReview)
-	registered := 5
+	d.RegisterFunc(ws.ActionMCPFileReviewFindingIssue, h.handleFileReviewFindingIssue)
+	registered := 7
 	if h.reviewRunner != nil {
 		d.RegisterFunc(ws.ActionTaskReviewRun, h.handleRunTaskReview)
 		registered++
@@ -66,6 +70,7 @@ type reviewFindingPayload struct {
 	Title      string `json:"title"`
 	Body       string `json:"body"`
 	Suggestion string `json:"suggestion"`
+	PlanScope  string `json:"plan_scope"`
 }
 
 // handlePublishReviewFindings stores agent-authored findings.
@@ -78,6 +83,7 @@ func (h *Handlers) handlePublishReviewFindings(ctx context.Context, msg *ws.Mess
 		TaskID    string                 `json:"task_id"`
 		SessionID string                 `json:"session_id"`
 		Summary   string                 `json:"summary"`
+		Verdict   models.ReviewVerdict   `json:"verdict"`
 		Findings  []reviewFindingPayload `json:"findings"`
 	}
 	if err := json.Unmarshal(msg.Payload, &req); err != nil {
@@ -86,7 +92,7 @@ func (h *Handlers) handlePublishReviewFindings(ctx context.Context, msg *ws.Mess
 	if req.TaskID == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
 	}
-	if len(req.Findings) == 0 {
+	if len(req.Findings) == 0 && req.Verdict == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "at least one finding is required", nil)
 	}
 
@@ -111,17 +117,22 @@ func (h *Handlers) handlePublishReviewFindings(ctx context.Context, msg *ws.Mess
 			Title:          normalized.Title,
 			Body:           normalized.Body,
 			Suggestion:     normalized.Suggestion,
+			PlanScope:      f.PlanScope,
 			// An agent-published finding carries no diff hash or anchor text: it
 			// did not go through the change-set collector. It is therefore never
 			// reported stale and never relocated — see the spec's Data model.
 		})
 	}
 
+	if err := h.refusedVerdict(ctx, req.TaskID, req.SessionID, req.Verdict); err != nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, err.Error(), nil)
+	}
 	run, findings, err := h.reviewService.PublishFindings(ctx, service.PublishFindingsRequest{
 		TaskID:    req.TaskID,
 		SessionID: req.SessionID,
 		Trigger:   models.ReviewTriggerAgent,
 		Summary:   req.Summary,
+		Verdict:   req.Verdict,
 		Findings:  inputs,
 	})
 	if err != nil {
@@ -134,10 +145,28 @@ func (h *Handlers) handlePublishReviewFindings(ctx context.Context, msg *ws.Mess
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "Failed to publish review findings: "+err.Error(), nil)
 	}
 
-	return ws.NewResponse(msg.ID, msg.Action, map[string]any{
+	result := map[string]any{
 		"run_id":        run.ID,
 		"finding_count": len(findings),
-	})
+	}
+	if len(findings) > 0 {
+		ids := make([]string, len(findings))
+		for i, finding := range findings {
+			ids[i] = finding.ID
+		}
+		result["finding_ids"] = ids
+	}
+	if req.Verdict == models.ReviewVerdictChangesRequested {
+		question, err := h.raiseReviewRoundQuestion(ctx, run)
+		if err != nil {
+			result["review_round_limit"] = "Two reviews asked for changes, but the question could not be raised (" + err.Error() +
+				"). Ask the user with ask_user_question_kandev before another round."
+		} else if question != "" {
+			result["review_round_limit"] = "Two reviews asked for changes. The user was asked how to go on (question " + question +
+				"). Do not start another round. End your turn; the answer starts a new one."
+		}
+	}
+	return ws.NewResponse(msg.ID, msg.Action, result)
 }
 
 // handleRunTaskReview starts a review pass and returns the pending run without
@@ -228,6 +257,69 @@ func (h *Handlers) handleGetTaskReview(ctx context.Context, msg *ws.Message) (*w
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "Failed to get task review", nil)
 	}
 	return ws.NewResponse(msg.ID, msg.Action, result)
+}
+
+// handleMCPUpdateReviewFinding lets an agent record that an addressed finding
+// was resolved or dismissed. The finding must belong to the named task, and the
+// disposition is appended to the task's conduct ledger so oversight can audit
+// agent-authored resolutions alongside open-item refusals.
+func (h *Handlers) handleMCPUpdateReviewFinding(ctx context.Context, msg *ws.Message) (*ws.Message, error) {
+	var req struct {
+		TaskID    string `json:"task_id"`
+		SessionID string `json:"session_id"`
+		FindingID string `json:"finding_id"`
+		Status    string `json:"status"`
+	}
+	if err := json.Unmarshal(msg.Payload, &req); err != nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeBadRequest, "Invalid payload: "+err.Error(), nil)
+	}
+	req.TaskID = strings.TrimSpace(req.TaskID)
+	req.FindingID = strings.TrimSpace(req.FindingID)
+	status := models.ReviewFindingStatus(strings.TrimSpace(req.Status))
+	if req.TaskID == "" {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
+	}
+	if req.FindingID == "" {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "finding_id is required", nil)
+	}
+	if status != models.ReviewFindingResolved && status != models.ReviewFindingDismissed {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "status must be resolved or dismissed", nil)
+	}
+	review, err := h.reviewService.GetTaskReview(ctx, req.TaskID)
+	if err != nil {
+		if errors.Is(err, service.ErrTaskIDRequired) {
+			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
+		}
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "Failed to load task review", nil)
+	}
+	var finding *models.TaskReviewFinding
+	for _, candidate := range review.Findings {
+		if candidate != nil && candidate.ID == req.FindingID {
+			finding = candidate
+			break
+		}
+	}
+	if finding == nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Review finding not found", nil)
+	}
+	updated, err := h.reviewService.UpdateFindingStatus(ctx, req.FindingID, status)
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrInvalidReviewFinding):
+			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, err.Error(), nil)
+		case errors.Is(err, service.ErrReviewFindingNotFound):
+			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Review finding not found", nil)
+		default:
+			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "Failed to update review finding: "+err.Error(), nil)
+		}
+	}
+	kind := models.ConductKindReviewFindingResolved
+	if status == models.ReviewFindingDismissed {
+		kind = models.ConductKindReviewFindingDismissed
+	}
+	h.recordConduct(ctx, req.TaskID, req.SessionID, models.ConductRuleOpenItems, kind,
+		fmt.Sprintf("finding %s (%s, %s): %s", updated.ID, updated.Severity, updated.Status, updated.Title))
+	return ws.NewResponse(msg.ID, msg.Action, map[string]any{"finding": updated})
 }
 
 // handleUpdateReviewFinding records the human's disposition of a finding.

@@ -47,6 +47,7 @@ Allowed for the current task itself, the current task's ancestors/descendants in
 and siblings sharing a non-empty parent. Returns access_denied for unrelated tasks.`,
 			),
 			mcp.WithString("task_id", mcp.Description("Target task to list documents for. Defaults to the current task.")),
+			mcp.WithBoolean("include_superseded", mcp.Description("Include handoffs that a newer one replaced. Defaults to false; superseded_hidden counts them.")),
 		),
 		s.wrapHandler("list_task_documents_kandev", s.listTaskDocumentsHandler()),
 	)
@@ -70,13 +71,14 @@ coordination docs to the shared parent. Custom document keys are first-class; pl
 and handoff are conventions. Reusing an existing document_key replaces that document (prior
 content is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of
 the same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation
-plan belongs to the task-plan tools, not here.`,
+plan belongs to the task-plan tools, not here. Writing type handoff makes that document the task's current
+handoff and marks the earlier one superseded. The key task-contract is read-only.`,
 			),
 			mcp.WithString("task_id", mcp.Description("Target task to write to. Must be self or an ancestor. Defaults to the current task.")),
 			mcp.WithString("document_key", mcp.Required(), mcp.Description("Document key.")),
 			mcp.WithString("title", mcp.Description("Optional title; defaults to the document key.")),
 			mcp.WithString("content", mcp.Required(), mcp.Description("Full document content.")),
-			mcp.WithString("type", mcp.Description("Optional document type (plan, spec, notes, review, spike, custom); defaults to 'custom'.")),
+			mcp.WithString("type", mcp.Description("Optional document type (plan, spec, notes, review, spike, handoff, custom); defaults to 'custom'.")),
 		),
 		s.wrapHandler("write_task_document_kandev", s.writeTaskDocumentHandler()),
 	)
@@ -153,9 +155,12 @@ func (s *Server) listTaskDocumentsHandler() server.ToolHandlerFunc {
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
 		}
-		payload := map[string]string{
+		payload := map[string]interface{}{
 			"task_id":        taskID,
 			"caller_task_id": s.taskID,
+		}
+		if req.GetBool("include_superseded", false) {
+			payload["include_superseded"] = true
 		}
 		var result map[string]interface{}
 		if err := s.backend.RequestPayload(ctx, ws.ActionMCPListTaskDocuments, payload, &result); err != nil {

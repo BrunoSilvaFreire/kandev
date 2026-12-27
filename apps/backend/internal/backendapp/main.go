@@ -1976,6 +1976,9 @@ func wireOfficeSvcsDependencies(
 	services.OfficeSvcs.Dashboard.SetTaskHumanDoneCompleter(officeHumanDoneCompleterAdapter{tasks: services.Task})
 	// Wire the event bus into the dashboard service for status-change events.
 	services.OfficeSvcs.Dashboard.SetEventBus(eventBus)
+	if services.OfficeSvcs.Documents != nil {
+		services.OfficeSvcs.Documents.SetEventBus(eventBus)
+	}
 	services.OfficeSvcs.Channels.SetEventBus(eventBus)
 	// Wire the office service as the channel relay's run resolver so
 	// relayed-comment activity rows get tagged with the originating

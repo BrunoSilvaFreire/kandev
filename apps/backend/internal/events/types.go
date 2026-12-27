@@ -162,6 +162,10 @@ const (
 	TaskPreviewFeedbackChanged = "task.preview_feedback.changed"
 )
 
+// TaskDocumentChanged is a task-scoped invalidation hint published after a
+// committed task document mutation. Payload: {task_id, document_key}.
+const TaskDocumentChanged = "task_document.changed"
+
 // Event types for task walkthroughs (agent-authored guided code tours)
 const (
 	TaskWalkthroughCreated = "task_walkthrough.created"

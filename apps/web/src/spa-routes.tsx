@@ -144,6 +144,11 @@ type SpaRoute =
       mode?: string;
       surface?: "task" | "quick-chat";
       panel?: string;
+      documentReferenceId?: string;
+      documentReferenceSessionId?: string;
+      documentHeading?: string;
+      messageReferenceId?: string;
+      messageReferenceSessionId?: string;
     }
   | { kind: "tasks" }
   | { kind: "quickChats" }
@@ -354,6 +359,31 @@ function resolveQuickChatDetailRoute(
   };
 }
 
+type TaskDetailReferenceParams = {
+  documentReferenceId?: string;
+  documentReferenceSessionId?: string;
+  documentHeading?: string;
+  messageReferenceId?: string;
+  messageReferenceSessionId?: string;
+};
+
+function resolveTaskDetailReferenceParams(
+  searchParams: URLSearchParams,
+): TaskDetailReferenceParams {
+  const refs: TaskDetailReferenceParams = {};
+  const documentReferenceId = searchParams.get("documentRef");
+  if (documentReferenceId) refs.documentReferenceId = documentReferenceId;
+  const documentReferenceSessionId = searchParams.get("documentSourceSession");
+  if (documentReferenceSessionId) refs.documentReferenceSessionId = documentReferenceSessionId;
+  const documentHeading = searchParams.get("documentHeading");
+  if (documentHeading) refs.documentHeading = documentHeading;
+  const messageReferenceId = searchParams.get("messageRef");
+  if (messageReferenceId) refs.messageReferenceId = messageReferenceId;
+  const messageReferenceSessionId = searchParams.get("messageSession");
+  if (messageReferenceSessionId) refs.messageReferenceSessionId = messageReferenceSessionId;
+  return refs;
+}
+
 function resolveTaskDetailRoute(
   normalized: string,
   searchParams: URLSearchParams,
@@ -368,6 +398,7 @@ function resolveTaskDetailRoute(
     simple: searchParams.get("simple") ?? undefined,
     mode: searchParams.get("mode") ?? undefined,
     panel: searchParams.get("panel") ?? undefined,
+    ...resolveTaskDetailReferenceParams(searchParams),
   };
 }
 
@@ -544,6 +575,11 @@ function StandardSpaRoutes({
         mode={route.mode}
         surface={route.surface}
         panel={route.panel}
+        documentReferenceId={route.documentReferenceId}
+        documentReferenceSessionId={route.documentReferenceSessionId}
+        documentHeading={route.documentHeading}
+        messageReferenceId={route.messageReferenceId}
+        messageReferenceSessionId={route.messageReferenceSessionId}
         initialData={routeData?.taskDetail}
       />
     );

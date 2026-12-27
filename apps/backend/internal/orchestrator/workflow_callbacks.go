@@ -1,7 +1,15 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: connect the workflow engine's actions to orchestrator methods.
+//
+// Caveats: resetAgentContextCallback must check for an open recovery block
+// before it resets; see recovery_precheck.go and step_reset_pause.go.
+
 package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"go.uber.org/zap"
@@ -155,6 +163,9 @@ func switchWorkflowDispatcher(svc *Service) engine.DispatchTriggerFn {
 		var err error
 		if trigger == engine.TriggerOnEnter {
 			_, err = eng.HandleTriggerSessionShapedOnly(ctx, input)
+			if errors.Is(err, errStepEntryPaused) {
+				return nil // the user was asked how to continue
+			}
 		} else {
 			_, err = eng.HandleTrigger(ctx, input)
 		}
@@ -263,6 +274,16 @@ func (c *resetAgentContextCallback) Execute(ctx context.Context, in engine.Actio
 	session, err := c.svc.repo.GetTaskSession(ctx, in.State.SessionID)
 	if err != nil {
 		return engine.ActionResult{}, fmt.Errorf("load session for reset agent context: %w", err)
+	}
+	if session.State != taskmodels.TaskSessionStateCreated {
+		if err := c.svc.requireNoOpenRecoveryBlock(ctx, session.ID); err != nil {
+			if in.Trigger == engine.TriggerOnEnter && c.svc.pauseSwitchedStepReset(
+				ctx, in.State.TaskID, session, in.Step.ID, in.State.IsPassthrough,
+			) {
+				return engine.ActionResult{}, errStepEntryPaused
+			}
+			return engine.ActionResult{}, fmt.Errorf("reset agent context for session %s: %w", in.State.SessionID, err)
+		}
 	}
 	ok := c.svc.resetAgentContext(ctx, in.State.TaskID, session, in.Step.Name)
 	if !ok {

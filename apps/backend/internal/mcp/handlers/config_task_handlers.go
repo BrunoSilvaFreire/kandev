@@ -131,6 +131,19 @@ func (h *Handlers) handleMoveTask(ctx context.Context, msg *ws.Message) (*ws.Mes
 	}
 	req.EntryOptions = entryOptions
 	req.Prompt = ""
+	// Checked here as well as in the service, so a deferred move is refused now
+	// instead of after the agent ended its turn.
+	if entryOptions != nil && h.taskSvc != nil {
+		if err := h.taskSvc.CheckHandoffReferences(ctx, req.TaskID, entryOptions.Instructions); err != nil {
+			return h.moveTaskFailure(ctx, msg, req.TaskID, classifyMoveTaskError(err), moveTaskErrorMessage(err), err)
+		}
+	}
+	// Only the task's own agent is held; a user or coordinator may move it.
+	if req.SenderSessionID != "" && req.SenderTaskID == req.TaskID {
+		if err := h.reviewRoundPending(ctx, req.TaskID); err != nil {
+			return h.moveTaskFailure(ctx, msg, req.TaskID, ws.ErrorCodeValidation, err.Error(), nil)
+		}
+	}
 	if req.DryRun {
 		return h.dryRunMoveTask(ctx, msg, req)
 	}
@@ -788,6 +801,10 @@ func moveTaskErrorMessage(err error) string {
 func moveTaskErrorReason(err error) (reason string, known bool) {
 	if err == nil {
 		return "", false
+	}
+	var stale *workflowmove.HandoffStaleError
+	if errors.As(err, &stale) {
+		return stale.Error(), true
 	}
 	for _, sentinel := range []error{
 		workflowmove.ErrMoveConflict,

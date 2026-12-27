@@ -534,3 +534,45 @@ describe("useTaskPlan plan-store write scoping (AC-003.2)", () => {
     expect(mockState.setTaskPlan).toHaveBeenCalledWith(TASK_A, savedPlan);
   });
 });
+
+describe("useTaskPlan revision content cache stamps", () => {
+  beforeEach(resetPlanApiMocks);
+  afterEach(cleanup);
+
+  it("does not cache a revision fetch that finishes after a coalesced invalidation", async () => {
+    mockState.taskPlans.revisionsByTaskId[TASK_A] = [
+      { id: "rev-1", task_id: TASK_A, revision_number: 1, updated_at: "2026-01-01T00:00:00Z" },
+    ];
+    let resolveFetch: (value: { content?: string }) => void = () => {};
+    planApiMock.getPlanRevision.mockReturnValue(
+      new Promise((resolve) => {
+        resolveFetch = resolve;
+      }),
+    );
+    const { result } = renderHook(() => useTaskPlan(TASK_A));
+    let pending: Promise<string> = Promise.resolve("");
+    act(() => {
+      pending = result.current.loadRevisionContent("rev-1");
+    });
+    mockState.taskPlans.revisionsByTaskId[TASK_A] = [
+      { id: "rev-1", task_id: TASK_A, revision_number: 1, updated_at: "2026-01-01T00:05:00Z" },
+    ];
+    await act(async () => {
+      resolveFetch({ content: "stale" });
+      await pending;
+    });
+    expect(mockState.cachePlanRevisionContent).not.toHaveBeenCalled();
+  });
+
+  it("caches a revision fetch when the revision stamp is unchanged", async () => {
+    mockState.taskPlans.revisionsByTaskId[TASK_A] = [
+      { id: "rev-1", task_id: TASK_A, revision_number: 1, updated_at: "2026-01-01T00:00:00Z" },
+    ];
+    planApiMock.getPlanRevision.mockResolvedValue({ content: "fresh" });
+    const { result } = renderHook(() => useTaskPlan(TASK_A));
+    await act(async () => {
+      await expect(result.current.loadRevisionContent("rev-1")).resolves.toBe("fresh");
+    });
+    expect(mockState.cachePlanRevisionContent).toHaveBeenCalledWith("rev-1", "fresh");
+  });
+});

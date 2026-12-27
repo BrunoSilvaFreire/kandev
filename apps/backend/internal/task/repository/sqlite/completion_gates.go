@@ -25,7 +25,9 @@ const (
 	// completionGateActorDelegate attributes a delegated criteria change or
 	// attestation to the delegate principal. It is never authority to weaken
 	// unmet criteria: the human-only guard rejects it exactly like agent.
-	completionGateActorDelegate    = "delegate"
+	completionGateActorDelegate = "delegate"
+	// waiverApprovalPrefix marks a waiver the user gave in the UI.
+	waiverApprovalPrefix           = "approval:"
 	completionGateTaskVersionQuery = `SELECT workspace_id, updated_at FROM tasks WHERE id = ?`
 	// planReceiptAuthorityPredicate excludes a plan approval receipt whose
 	// delegated decision was reversed. A human receipt has an empty decision id
@@ -96,23 +98,26 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 		return nil, false, err
 	}
 	if current.Revision != change.ExpectedRevision {
-		return nil, false, repoerrors.ErrTaskCompletionCriteriaConflict
+		return nil, false, gateConflict(current, change.ExpectedRevision, "expected_revision is stale")
 	}
 	if len(current.Criteria) > 0 && !change.ReplacementIntent {
-		return nil, false, repoerrors.ErrTaskCompletionCriteriaConflict
+		return nil, false, gateConflict(current, change.ExpectedRevision,
+			"criteria already exist; set replacement_intent=true to replace them")
 	}
 	oldByID := make(map[string]models.TaskCompletionCriterion, len(current.Criteria))
 	for _, criterion := range current.Criteria {
 		oldByID[criterion.ID] = criterion
 	}
 	newByID := make(map[string]models.TaskCompletionCriterion, len(change.Criteria))
-	for _, criterion := range change.Criteria {
+	for index, criterion := range change.Criteria {
+		criterion = inheritCriterionRequirements(oldByID[strings.TrimSpace(criterion.ID)], criterion)
+		change.Criteria[index] = criterion
 		newByID[criterion.ID] = criterion
 	}
 	needsHumanConfirmation := false
 	for _, previous := range current.Criteria {
 		next, retained := newByID[previous.ID]
-		if retained && completionCriterionEquivalent(previous, next) {
+		if retained && (completionCriterionEquivalent(previous, next) || criterionOnlyStrengthened(previous, next)) {
 			continue
 		}
 		blocked, err := r.completionCriterionBlockedTx(ctx, tx, change.TaskID, previous)
@@ -219,6 +224,7 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 		criterion.EvidenceSubject.Kind = strings.TrimSpace(criterion.EvidenceSubject.Kind)
 		criterion.EvidenceSubject.ID = strings.TrimSpace(criterion.EvidenceSubject.ID)
 		criterionRevision := int64(1)
+		criterion.ChangedInRevision = nextRevision
 		if previous, exists := oldByID[criterion.ID]; exists {
 			criterionRevision = previous.CriterionRevision
 			if !completionCriterionEquivalent(previous, criterion) {
@@ -229,6 +235,8 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 				criterion.VerifierID = ""
 				criterion.DelegationDecisionID = ""
 				criterion.VerifiedAt = nil
+				criterion.WaivedBySource = ""
+				criterion.WaivedAt = nil
 			} else {
 				// Re-enrolling an unchanged criterion preserves proof even when
 				// the surrounding set receives a new revision.
@@ -241,8 +249,10 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 				task_id, criterion_id, description, criterion_revision, subject_kind, subject_id,
 				verified_revision, evidence_kind, evidence_id, evidence_revision, evidence_summary,
 				evidence_reference, evidence_command, evidence_artifact, evidence_observed_result,
-				evidence_outcome, verifier_kind, verifier_id, verified_at, delegation_decision_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				evidence_outcome, verifier_kind, verifier_id, verified_at, delegation_decision_id,
+				required_level, critical_path, evidence_level, evidence_tool_call_id,
+				waived_by_source, waived_at, changed_in_revision
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`), change.TaskID, criterion.ID, criterion.Description, criterionRevision,
 			criterion.EvidenceSubject.Kind, criterion.EvidenceSubject.ID, criterion.VerifiedRevision,
 			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.Subject.Kind }),
@@ -254,7 +264,11 @@ func (r *Repository) setTaskCompletionCriteriaTx(ctx context.Context, tx *sql.Tx
 			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.Artifact }),
 			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.ObservedResult }),
 			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return string(e.Outcome) }),
-			criterion.VerifierKind, criterion.VerifierID, criterion.VerifiedAt, criterion.DelegationDecisionID); err != nil {
+			criterion.VerifierKind, criterion.VerifierID, criterion.VerifiedAt, criterion.DelegationDecisionID,
+			string(criterion.RequiredLevel.OrFocused()), dialect.BoolToInt(criterion.CriticalPath),
+			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return string(e.Level) }),
+			evidenceField(criterion.Evidence, func(e models.TaskCompletionEvidence) string { return e.ToolCallID }),
+			criterion.WaivedBySource, criterion.WaivedAt, criterion.ChangedInRevision); err != nil {
 			return nil, false, err
 		}
 	}
@@ -334,15 +348,19 @@ func (r *Repository) verifyTaskCompletionCriterion(ctx context.Context, change m
 	if err != nil {
 		return nil, false, err
 	}
-	if snapshot.Revision != change.ExpectedRevision {
-		return nil, false, repoerrors.ErrTaskCompletionCriteriaConflict
-	}
 	var criterion models.TaskCompletionCriterion
 	for _, candidate := range snapshot.Criteria {
 		if candidate.ID == change.CriterionID {
 			criterion = candidate
 			break
 		}
+	}
+	if !evidenceRevisionAccepted(snapshot, criterion, change, exact) {
+		problem := "expected_revision is stale"
+		if change.RevisionMissing {
+			problem = "expected_revision is missing; send it, or send the criterion_revision you read"
+		}
+		return nil, false, gateConflict(snapshot, change.ExpectedRevision, problem)
 	}
 	if criterion.ID == "" {
 		return nil, false, repoerrors.ErrTaskCompletionEvidenceChanged
@@ -351,13 +369,20 @@ func (r *Repository) verifyTaskCompletionCriterion(ctx context.Context, change m
 		// A human attestation marks any criterion met without a matching
 		// revisioned source. It requires a human actor and a reason, and is
 		// otherwise immune to the criterion's declared subject kind.
-		if change.ActorKind != completionGateActorHuman || strings.TrimSpace(change.ActorID) == "" ||
-			strings.TrimSpace(change.Evidence.Summary) == "" {
+		// An agent may only pass on a waiver the user wrote in a message, which
+		// the service checked.
+		if (change.ActorKind != completionGateActorHuman && change.WaivedBySource == "") ||
+			strings.TrimSpace(change.ActorID) == "" || strings.TrimSpace(change.Evidence.Summary) == "" {
 			return nil, false, repoerrors.ErrTaskCompletionEvidenceChanged
+		}
+		if change.WaivedBySource == "" {
+			change.WaivedBySource = waiverApprovalPrefix + change.ActorID
 		}
 	} else if criterion.EvidenceSubject.Kind != change.Evidence.Subject.Kind ||
 		criterion.EvidenceSubject.ID != change.Evidence.Subject.ID {
 		return nil, false, repoerrors.ErrTaskCompletionEvidenceChanged
+	} else if !change.Evidence.Level.Satisfies(criterion.RequiredLevel) {
+		return nil, false, &models.EvidenceLevelInsufficientError{Required: criterion.RequiredLevel, Got: change.Evidence.Level}
 	}
 	current, err := r.evidenceSubjectCurrentTx(ctx, tx, change.TaskID, change.Evidence.Subject, false)
 	if err != nil {
@@ -367,24 +392,32 @@ func (r *Repository) verifyTaskCompletionCriterion(ctx context.Context, change m
 		return nil, false, repoerrors.ErrTaskCompletionEvidenceChanged
 	}
 	verifiedAt := r.nowUTC()
+	action, waivedAt := "criterion_verified", sql.NullTime{}
+	if change.WaivedBySource != "" {
+		action, waivedAt = "criterion_waived", sql.NullTime{Time: verifiedAt, Valid: true}
+	} else {
+		change.Evidence.Level = change.Evidence.Level.OrFocused()
+	}
 	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
 		UPDATE task_completion_criteria SET verified_revision = ?, evidence_kind = ?, evidence_id = ?,
 			evidence_revision = ?, evidence_summary = ?, evidence_reference = ?, evidence_command = ?,
 			evidence_artifact = ?, evidence_observed_result = ?, evidence_outcome = ?,
+			evidence_level = ?, evidence_tool_call_id = ?, waived_by_source = ?, waived_at = ?,
 			verifier_kind = ?, verifier_id = ?, verified_at = ?
 		WHERE task_id = ? AND criterion_id = ? AND criterion_revision = ?
 	`), criterion.CriterionRevision, change.Evidence.Subject.Kind, change.Evidence.Subject.ID,
 		change.Evidence.Subject.Revision, strings.TrimSpace(change.Evidence.Summary),
 		strings.TrimSpace(change.Evidence.Reference), strings.TrimSpace(change.Evidence.Command),
 		strings.TrimSpace(change.Evidence.Artifact), strings.TrimSpace(change.Evidence.ObservedResult),
-		string(change.Evidence.Outcome), change.ActorKind, change.ActorID,
+		string(change.Evidence.Outcome), string(change.Evidence.Level), change.Evidence.ToolCallID,
+		change.WaivedBySource, waivedAt, change.ActorKind, change.ActorID,
 		verifiedAt, change.TaskID, change.CriterionID, criterion.CriterionRevision); err != nil {
 		return nil, false, err
 	}
 	details, _ := json.Marshal(change.Evidence)
 	if err := insertCompletionHistoryTx(ctx, tx, r.db.Rebind, models.TaskCompletionGateHistory{
 		ID: uuid.NewString(), TaskID: change.TaskID, WorkspaceID: change.WorkspaceID,
-		Revision: snapshot.Revision, Action: "criterion_verified", ActorKind: change.ActorKind,
+		Revision: snapshot.Revision, Action: action, ActorKind: change.ActorKind,
 		ActorID: change.ActorID, Details: string(details), CreatedAt: verifiedAt,
 	}); err != nil {
 		return nil, false, err
@@ -428,14 +461,14 @@ func persistedEvidenceMatchesChange(snapshot *models.TaskCompletionGateSnapshot,
 // inside its caller's transaction. It is the human-only wrapper around
 // applyAttestationTx.
 func (r *Repository) applyHumanAttestationTx(ctx context.Context, tx *sql.Tx, taskID, criterionID, actorID, reason string) error {
-	return r.applyAttestationTx(ctx, tx, taskID, criterionID, completionGateActorHuman, actorID, reason, "")
+	return r.applyAttestationTx(ctx, tx, taskID, criterionID, completionGateActorHuman, actorID, reason, "", waiverApprovalPrefix+actorID)
 }
 
 // applyAttestationTx records one criterion attestation by the given principal.
 // A delegated attestation cites its decision id on both the evidence row and
 // the history row so a reversal withdraws it on read.
 func (r *Repository) applyAttestationTx(
-	ctx context.Context, tx *sql.Tx, taskID, criterionID, actorKind, actorID, reason, decisionID string,
+	ctx context.Context, tx *sql.Tx, taskID, criterionID, actorKind, actorID, reason, decisionID, waivedBySource string,
 ) error {
 	if actorKind == "" {
 		actorKind = completionGateActorHuman
@@ -468,11 +501,11 @@ func (r *Repository) applyAttestationTx(
 	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
 		UPDATE task_completion_criteria SET verified_revision = ?, evidence_kind = ?, evidence_id = ?,
 			evidence_revision = ?, evidence_summary = ?, evidence_reference = ?, verifier_kind = ?, verifier_id = ?, verified_at = ?,
-			delegation_decision_id = ?
+			delegation_decision_id = ?, waived_by_source = ?, waived_at = ?, evidence_level = '', evidence_tool_call_id = ''
 		WHERE task_id = ? AND criterion_id = ? AND criterion_revision = ?
 	`), criterionRevision, models.TaskCompletionEvidenceHumanAttestation, criterionID,
 		"", summary, "", actorKind, actorID,
-		verifiedAt, decisionID, taskID, criterionID, criterionRevision); err != nil {
+		verifiedAt, decisionID, waivedBySource, verifiedAt, taskID, criterionID, criterionRevision); err != nil {
 		return err
 	}
 	evidence := models.TaskCompletionEvidence{
@@ -482,7 +515,7 @@ func (r *Repository) applyAttestationTx(
 	details, _ := json.Marshal(evidence)
 	if err := insertCompletionHistoryTx(ctx, tx, r.db.Rebind, models.TaskCompletionGateHistory{
 		ID: uuid.NewString(), TaskID: taskID, WorkspaceID: snapshot.WorkspaceID,
-		Revision: snapshot.Revision, Action: "criterion_verified", ActorKind: actorKind,
+		Revision: snapshot.Revision, Action: "criterion_waived", ActorKind: actorKind,
 		ActorID: actorID, Details: string(details), DelegationDecisionID: decisionID, CreatedAt: verifiedAt,
 	}); err != nil {
 		return err
@@ -767,6 +800,8 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 			c.verified_revision, c.evidence_kind, c.evidence_id, c.evidence_revision, c.evidence_summary,
 			c.evidence_reference, c.evidence_command, c.evidence_artifact, c.evidence_observed_result,
 			c.evidence_outcome, c.verifier_kind, c.verifier_id, c.verified_at, c.delegation_decision_id,
+			c.required_level, c.critical_path, c.evidence_level, c.evidence_tool_call_id,
+			c.waived_by_source, c.waived_at, c.changed_in_revision,
 			CASE WHEN c.delegation_decision_id <> '' AND EXISTS (
 				SELECT 1 FROM delegation_decision_reversals rv WHERE rv.decision_id = c.delegation_decision_id
 			) THEN 1 ELSE 0 END
@@ -779,17 +814,26 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 		var item models.TaskCompletionCriterion
 		var evidenceKind, evidenceID, evidenceRevision, evidenceSummary, evidenceReference string
 		var evidenceCommand, evidenceArtifact, evidenceObservedResult, evidenceOutcome string
-		var verifiedAt sql.NullTime
-		var reversed int
+		var evidenceLevel, evidenceToolCallID string
+		var verifiedAt, waivedAt sql.NullTime
+		var reversed, criticalPath int
 		if err := rows.Scan(&item.ID, &item.Description, &item.CriterionRevision,
 			&item.EvidenceSubject.Kind, &item.EvidenceSubject.ID, &item.VerifiedRevision,
 			&evidenceKind, &evidenceID, &evidenceRevision, &evidenceSummary, &evidenceReference,
 			&evidenceCommand, &evidenceArtifact, &evidenceObservedResult, &evidenceOutcome,
-			&item.VerifierKind, &item.VerifierID, &verifiedAt, &item.DelegationDecisionID, &reversed); err != nil {
+			&item.VerifierKind, &item.VerifierID, &verifiedAt, &item.DelegationDecisionID,
+			&item.RequiredLevel, &criticalPath, &evidenceLevel, &evidenceToolCallID,
+			&item.WaivedBySource, &waivedAt, &item.ChangedInRevision, &reversed); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
+		item.CriticalPath = criticalPath != 0
+		if waivedAt.Valid {
+			item.WaivedAt = &waivedAt.Time
+		}
 		if reversed != 0 {
+			item.WaivedBySource = ""
+			item.WaivedAt = nil
 			// A reversed delegated decision withdraws the evidence on read.
 			// Stored rows are never rewritten.
 			item.VerifiedRevision = 0
@@ -805,6 +849,7 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 				Summary: evidenceSummary, Reference: evidenceReference,
 				Command: evidenceCommand, Artifact: evidenceArtifact, ObservedResult: evidenceObservedResult,
 				Outcome: models.EvidenceOutcome(evidenceOutcome),
+				Level:   models.EvidenceLevel(evidenceLevel), ToolCallID: evidenceToolCallID,
 			}
 		}
 		if verifiedAt.Valid {
@@ -819,20 +864,26 @@ func (r *Repository) readTaskCompletionGateTx(ctx context.Context, tx *sql.Tx, t
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	for _, criterion := range snapshot.Criteria {
+	for index, criterion := range snapshot.Criteria {
 		blocked, err := r.completionCriterionBlockedTx(ctx, tx, taskID, criterion, lockEvidence)
 		if err != nil {
 			return nil, err
 		}
+		state := models.CriterionStateVerified
+		if criterion.WaivedBySource != "" {
+			state = models.CriterionStateWaived
+		}
 		if blocked {
 			var reason string
 			if criterion.VerifiedRevision != criterion.CriterionRevision || criterion.Evidence == nil {
-				reason = "unverified"
+				reason = models.CriterionStateUnverified
 			} else {
-				reason = "evidence_stale"
+				reason = models.CriterionStateStale
 			}
+			state = reason
 			snapshot.Blockers = append(snapshot.Blockers, models.TaskCompletionBlocker{CriterionID: criterion.ID, Reason: reason})
 		}
+		snapshot.Criteria[index].State = state
 	}
 	var currentHeadWriteVersion string
 	headErr := tx.QueryRowContext(ctx, r.db.Rebind(`SELECT write_version FROM task_plans WHERE task_id = ?`), taskID).Scan(&currentHeadWriteVersion)
@@ -1199,6 +1250,9 @@ func validateCompletionCriteria(criteria []models.TaskCompletionCriterion) error
 		if id == "" || len(id) > 128 || description == "" || len(description) > 2000 || !validRequiredEvidenceSubject(criterion.EvidenceSubject) {
 			return fmt.Errorf("completion criterion is invalid")
 		}
+		if !criterion.RequiredLevel.Valid() {
+			return fmt.Errorf("required_level must be focused, integration, browser or live")
+		}
 		if criterion.EvidenceSubject.Kind == models.TaskCompletionEvidencePlanIncrement {
 			if strings.TrimSpace(criterion.EvidenceSubject.ID) != id {
 				return fmt.Errorf("plan_increment evidence subject ID %q must match criterion ID %q", criterion.EvidenceSubject.ID, id)
@@ -1231,9 +1285,9 @@ func validEvidenceSubject(subject models.TaskCompletionEvidenceSubject) bool {
 }
 
 func completionCriterionEquivalent(previous, next models.TaskCompletionCriterion) bool {
-	return previous.Description == strings.TrimSpace(next.Description) &&
-		previous.EvidenceSubject.Kind == strings.TrimSpace(next.EvidenceSubject.Kind) &&
-		previous.EvidenceSubject.ID == strings.TrimSpace(next.EvidenceSubject.ID)
+	return completionCriterionSameMeaning(previous, next) &&
+		previous.RequiredLevel.OrFocused() == next.RequiredLevel.OrFocused() &&
+		previous.CriticalPath == next.CriticalPath
 }
 
 func evidenceField(evidence *models.TaskCompletionEvidence, selectValue func(models.TaskCompletionEvidence) string) string {

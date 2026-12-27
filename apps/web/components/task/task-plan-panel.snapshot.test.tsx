@@ -12,6 +12,7 @@ import { registerTaskPlansHandlers } from "@/lib/ws/handlers/task-plans";
 
 const fixture = vi.hoisted(() => ({
   request: vi.fn(),
+  subscribe: () => () => {},
   breakpoint: {
     breakpoint: "desktop",
     isMobile: false,

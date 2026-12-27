@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Badge } from "@kandev/ui/badge";
 import { PanelHeaderBarSplit } from "./panel-primitives";
 import { TaskPlanRevisions } from "./task-plan-revisions";
+import type { PlanComparisonSelection } from "./task-plan-comparison-view";
 import { getPlanToolbarImplementState } from "./task-plan-implement";
 import { ImplementPlanButton } from "./chat/implement-plan-button";
 import { PlanDownloadButton } from "./plan-download-button";
@@ -18,6 +19,7 @@ type PlanPanelHeaderProps = {
   hasUnsavedChanges: boolean;
   activeSessionId: string | null;
   revisions: TaskPlanRevision[];
+  revisionsError?: string | null;
   isLoadingRevisions: boolean;
   isSaving: boolean;
   isAgentBusy: boolean;
@@ -30,9 +32,10 @@ type PlanPanelHeaderProps = {
   loadRevisionContent: (revisionId: string) => Promise<string>;
   previewRevisionId: string | null;
   setPreviewRevision: (revisionId: string | null) => void;
-  comparePair: [string | null, string | null];
-  toggleCompareSelection: (revisionId: string) => void;
-  clearComparePair: () => void;
+  comparison: PlanComparisonSelection | null;
+  onComparisonChange: (selection: PlanComparisonSelection | null) => void;
+  confirmTarget: TaskPlanRevision | null;
+  onConfirmTargetChange: (target: TaskPlanRevision | null) => void;
   isApprovedHead?: boolean;
 };
 
@@ -55,6 +58,7 @@ export function PlanPanelHeader({
   hasUnsavedChanges,
   activeSessionId,
   revisions,
+  revisionsError,
   isLoadingRevisions,
   isSaving,
   isAgentBusy,
@@ -64,9 +68,10 @@ export function PlanPanelHeader({
   loadRevisionContent,
   previewRevisionId,
   setPreviewRevision,
-  comparePair,
-  toggleCompareSelection,
-  clearComparePair,
+  comparison,
+  onComparisonChange,
+  confirmTarget,
+  onConfirmTargetChange,
   isApprovedHead = false,
 }: PlanPanelHeaderProps) {
   const [isImplementing, setIsImplementing] = useState(false);
@@ -83,14 +88,9 @@ export function PlanPanelHeader({
       if (implementDisabled) return;
       setIsImplementing(true);
       try {
-        let savedPlan: TaskPlan;
-        if (hasUnsavedChanges || !plan) {
-          const nextPlan = await attemptSave(draftContent, plan?.title);
-          if (!nextPlan) return;
-          savedPlan = nextPlan;
-        } else {
-          savedPlan = plan;
-        }
+        const savedPlan =
+          hasUnsavedChanges || !plan ? await attemptSave(draftContent, plan?.title) : plan;
+        if (!savedPlan) return;
         const savedState = getPlanToolbarImplementState({
           draftContent: savedPlan.content,
           plan: savedPlan,
@@ -105,7 +105,6 @@ export function PlanPanelHeader({
     },
     [attemptSave, draftContent, hasUnsavedChanges, implementDisabled, implementPlan, plan],
   );
-
   return (
     <PanelHeaderBarSplit
       left={<PlanApprovedBadge isApprovedHead={isApprovedHead} />}
@@ -137,9 +136,11 @@ export function PlanPanelHeader({
             loadRevisionContent={loadRevisionContent}
             previewRevisionId={previewRevisionId}
             setPreviewRevision={setPreviewRevision}
-            comparePair={comparePair}
-            toggleCompareSelection={toggleCompareSelection}
-            clearComparePair={clearComparePair}
+            comparison={comparison}
+            onComparisonChange={onComparisonChange}
+            confirmTarget={confirmTarget}
+            onConfirmTargetChange={onConfirmTargetChange}
+            revisionsError={revisionsError}
           />
         </>
       }

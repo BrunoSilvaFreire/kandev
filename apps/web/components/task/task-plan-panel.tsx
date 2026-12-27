@@ -4,12 +4,15 @@ import { memo, useState, useCallback, useEffect, useRef, useMemo } from "react";
 import { PanelRoot, PanelBody } from "./panel-primitives";
 import { PlanPanelHeader } from "./task-plan-panel-header";
 import dynamic from "@/lib/routing/client-dynamic";
-import { IconLoader2, IconFileText, IconRobot, IconMessage, IconClick } from "@tabler/icons-react";
+import { IconLoader2 } from "@tabler/icons-react";
 import { cn } from "@/lib/utils";
 import { useTaskPlan } from "@/hooks/domains/session/use-task-plan";
 import { useTask } from "@/hooks/use-task";
 import { usePlanDraft } from "@/hooks/domains/session/use-plan-draft";
 import { TaskPlanSaveErrorBanner } from "./task-plan-save-error-banner";
+import { PlanRevisionComparisonView } from "./task-plan-comparison-view";
+import { usePlanComparisonState } from "@/hooks/domains/task/use-plan-comparison";
+import { PlanEmptyState } from "./plan-empty-state";
 import { useAppStore } from "@/components/state-provider";
 import { PlanSelectionPopover } from "./plan-selection-popover";
 import { usePlanComments } from "@/hooks/domains/comments/use-plan-comments";
@@ -26,7 +29,7 @@ import type { Editor } from "@tiptap/core";
 import { PanelSearchBar } from "@/components/search/panel-search-bar";
 import { usePlanFindShortcut } from "./use-plan-find-shortcut";
 import { usePlanSelection } from "./use-plan-selection";
-import { Trans, useTranslation } from "react-i18next";
+import { useTranslation } from "react-i18next";
 import { t } from "@/lib/i18n";
 import { usePlanCommentMigration } from "@/hooks/domains/comments/use-plan-comment-migration";
 import { PlanCommentMigrationNotice } from "./plan-comment-migration-notice";
@@ -137,6 +140,7 @@ function useApprovedPlanHead(
   return Boolean(completionGate?.approved_head);
 }
 
+// eslint-disable-next-line max-lines-per-function -- coordinates plan draft, comments, selection, and revision state
 function useTaskPlanPanelState(taskId: string | null, visible: boolean) {
   const {
     plan,
@@ -145,15 +149,13 @@ function useTaskPlanPanelState(taskId: string | null, visible: boolean) {
     saveError,
     savePlan,
     revisions,
+    revisionsError,
     isLoadingRevisions,
     loadRevisions,
     loadRevisionContent,
     revertTo,
     previewRevisionId,
     setPreviewRevision,
-    comparePair,
-    toggleCompareSelection,
-    clearComparePair,
   } = useTaskPlan(taskId, { visible });
   const activeSessionId = useAppStore((state) => state.tasks.activeSessionId);
   const activeSession = useAppStore((state) =>
@@ -231,15 +233,13 @@ function useTaskPlanPanelState(taskId: string | null, visible: boolean) {
     editorWrapperRef,
     editorInstance,
     revisions,
+    revisionsError,
     isLoadingRevisions,
     loadRevisions,
     loadRevisionContent,
     revertTo,
     previewRevisionId,
     setPreviewRevision,
-    comparePair,
-    toggleCompareSelection,
-    clearComparePair,
     isApprovedHead,
   };
 }
@@ -280,20 +280,18 @@ export const TaskPlanPanel = memo(function TaskPlanPanel({
   return <PlanPanelContent taskId={taskId} state={state} mobileBottomOffset={mobileBottomOffset} />;
 });
 
+type TaskPlanPanelState = ReturnType<typeof useTaskPlanPanelState>;
+
 function PlanPanelContent({
   taskId,
   state,
   mobileBottomOffset,
 }: {
   taskId: string;
-  state: ReturnType<typeof useTaskPlanPanelState>;
+  state: TaskPlanPanelState;
   mobileBottomOffset?: string;
 }) {
-  const { t } = useTranslation();
-  const { editorWrapperRef, editorInstance, selectionState } = state;
-  const { textSelection, setTextSelection } = selectionState;
-  // Ctrl+F in-document find (registers a keydown listener on the editor wrapper)
-  const planSearch = usePlanFindShortcut(editorWrapperRef, editorInstance);
+  const comparisonState = usePlanComparisonState(taskId, state.revisions);
   return (
     <PanelRoot data-testid="plan-panel">
       <PlanPanelHeader
@@ -303,6 +301,7 @@ function PlanPanelContent({
         hasUnsavedChanges={state.hasUnsavedChanges}
         activeSessionId={state.activeSessionId ?? null}
         revisions={state.revisions}
+        revisionsError={state.revisionsError}
         isLoadingRevisions={state.isLoadingRevisions}
         isSaving={state.isSaving}
         isAgentBusy={state.isAgentBusy}
@@ -312,11 +311,45 @@ function PlanPanelContent({
         loadRevisionContent={state.loadRevisionContent}
         previewRevisionId={state.previewRevisionId}
         setPreviewRevision={state.setPreviewRevision}
-        comparePair={state.comparePair}
-        toggleCompareSelection={state.toggleCompareSelection}
-        clearComparePair={state.clearComparePair}
+        comparison={comparisonState.comparison}
+        onComparisonChange={comparisonState.setComparison}
+        confirmTarget={comparisonState.confirmTarget}
+        onConfirmTargetChange={comparisonState.setConfirmTarget}
         isApprovedHead={state.isApprovedHead}
       />
+      {comparisonState.comparison ? (
+        <PlanRevisionComparisonView
+          taskId={taskId}
+          selection={comparisonState.comparison}
+          revisions={state.revisions}
+          loadContent={state.loadRevisionContent}
+          onClose={() => comparisonState.setComparison(null)}
+          onSelectBefore={comparisonState.handleSelectBefore}
+          onRestoreOlder={comparisonState.handleRestoreOlder}
+        />
+      ) : (
+        <PlanEditorRegion taskId={taskId} state={state} mobileBottomOffset={mobileBottomOffset} />
+      )}
+    </PanelRoot>
+  );
+}
+
+function PlanEditorRegion({
+  taskId,
+  state,
+  mobileBottomOffset,
+}: {
+  taskId: string;
+  state: TaskPlanPanelState;
+  mobileBottomOffset?: string;
+}) {
+  const { t } = useTranslation();
+  const { editorWrapperRef, editorInstance, selectionState } = state;
+  const { textSelection, setTextSelection } = selectionState;
+  // Ctrl+F in-document find (registers a keydown listener on the editor wrapper)
+  const planSearch = usePlanFindShortcut(editorWrapperRef, editorInstance);
+  return (
+    <>
       {state.saveError && <TaskPlanSaveErrorBanner saveError={state.saveError} />}
       <PlanCommentMigrationNotice {...state.planCommentMigration} />
       <PanelBody
@@ -370,7 +403,7 @@ function PlanPanelContent({
         editor={editorInstance}
         onClose={selectionState.handleSelectionClose}
       />
-    </PanelRoot>
+    </>
   );
 }
 
@@ -573,63 +606,4 @@ function useSaveShortcut({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [hasUnsavedChanges, isSaving, attemptSave, draftContent, title]);
-}
-
-/** Rich empty state - shows when no content and editor not focused */
-function PlanEmptyState({
-  isLoading,
-  draftContent,
-  isEditorFocused,
-  isAgentCreatingPlan,
-  onClick,
-}: {
-  isLoading: boolean;
-  draftContent: string;
-  isEditorFocused: boolean;
-  isAgentCreatingPlan: boolean;
-  onClick: () => void;
-}) {
-  const { t } = useTranslation();
-  if (isLoading || draftContent.trim() !== "" || isEditorFocused || isAgentCreatingPlan)
-    return null;
-  return (
-    <div
-      className="absolute inset-0 flex items-center justify-center pointer-events-none"
-      onClick={onClick}
-    >
-      <div className="flex flex-col items-center gap-6 max-w-md px-6">
-        <div className="flex items-center justify-center w-12 h-12 rounded-xl bg-muted/50">
-          <IconFileText className="h-6 w-6 text-muted-foreground" />
-        </div>
-        <div className="text-center">
-          <h3 className="text-sm font-medium text-foreground mb-1">
-            {t("task:planYourImplementation")}
-          </h3>
-          <p className="text-xs text-muted-foreground">{t("task:aSharedDocumentForYouAnd")}</p>
-        </div>
-        <div className="flex flex-col gap-3 w-full">
-          <div className="flex items-start gap-3">
-            <IconRobot className="h-4 w-4 text-muted-foreground mt-0.5 shrink-0" />
-            <p className="text-xs text-muted-foreground">{t("task:theAgentCanWriteAndUpdate")}</p>
-          </div>
-          <div className="flex items-start gap-3">
-            <IconMessage className="h-4 w-4 text-muted-foreground mt-0.5 shrink-0" />
-            <p className="text-xs text-muted-foreground">
-              <Trans i18nKey="task:selectTextAndPressToComment">
-                Select text and press{" "}
-                <kbd className="px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-mono text-[10px]">
-                  &#8984;&#8679;C
-                </kbd>{" "}
-                to comment
-              </Trans>
-            </p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground/70">
-          <IconClick className="h-3.5 w-3.5" />
-          <span>{t("task:clickAnywhereToStartWriting")}</span>
-        </div>
-      </div>
-    </div>
-  );
 }

@@ -45,6 +45,8 @@ type TaskCompletionEvidence struct {
 	Artifact       string                        `json:"artifact,omitempty"`
 	ObservedResult string                        `json:"observed_result,omitempty"`
 	Outcome        EvidenceOutcome               `json:"outcome,omitempty"`
+	Level          EvidenceLevel                 `json:"level,omitempty"`
+	ToolCallID     string                        `json:"tool_call_id,omitempty"`
 }
 
 // NormalizeTaskCompletionEvidence trims leading and trailing whitespace from
@@ -60,6 +62,8 @@ func NormalizeTaskCompletionEvidence(evidence TaskCompletionEvidence) TaskComple
 	evidence.Artifact = strings.TrimSpace(evidence.Artifact)
 	evidence.ObservedResult = strings.TrimSpace(evidence.ObservedResult)
 	evidence.Outcome = EvidenceOutcome(strings.TrimSpace(string(evidence.Outcome)))
+	evidence.Level = EvidenceLevel(strings.TrimSpace(string(evidence.Level)))
+	evidence.ToolCallID = strings.TrimSpace(evidence.ToolCallID)
 	return evidence
 }
 
@@ -74,16 +78,24 @@ func TaskCompletionEvidenceEqual(a, b TaskCompletionEvidence) bool {
 		na.Command == nb.Command &&
 		na.Artifact == nb.Artifact &&
 		na.ObservedResult == nb.ObservedResult &&
-		na.Outcome == nb.Outcome
+		na.Outcome == nb.Outcome &&
+		na.Level.OrFocused() == nb.Level.OrFocused() &&
+		na.ToolCallID == nb.ToolCallID
 }
 
 // ValidateTaskCompletionEvidence rejects evidence that cannot prove anything:
-// a "not run" outcome, or no command and no artifact. Human attestation is the
+// a "not run" or "fail" outcome, or no command and no artifact. Human attestation is the
 // only subject allowed to omit both, and it still cannot claim "not run".
 func ValidateTaskCompletionEvidence(evidence TaskCompletionEvidence) error {
 	evidence = NormalizeTaskCompletionEvidence(evidence)
 	if evidence.Outcome == EvidenceOutcomeNotRun {
 		return errors.New("evidence outcome 'not_run' cannot satisfy a criterion")
+	}
+	if evidence.Outcome == EvidenceOutcomeFail {
+		return errors.New("evidence outcome 'fail' cannot satisfy a criterion")
+	}
+	if !evidence.Level.Valid() {
+		return errors.New("evidence level must be focused, integration, browser or live")
 	}
 	if evidence.Command == "" && evidence.Artifact == "" &&
 		evidence.Subject.Kind != TaskCompletionEvidenceHumanAttestation {
@@ -105,10 +117,28 @@ type TaskCompletionCriterion struct {
 	VerifierKind      string                        `json:"verifier_kind,omitempty"`
 	VerifierID        string                        `json:"verifier_id,omitempty"`
 	VerifiedAt        *time.Time                    `json:"verified_at,omitempty"`
+	// RequiredLevel is the lowest evidence level that counts. CriticalPath
+	// means the reviewer must run the criterion personally.
+	RequiredLevel EvidenceLevel `json:"required_level,omitempty"`
+	CriticalPath  bool          `json:"critical_path,omitempty"`
+	// State is computed on read: verified, waived, unverified or
+	// evidence_stale. A waived criterion satisfies the gate without proof.
+	State          string     `json:"state,omitempty"`
+	WaivedBySource string     `json:"waived_by_source,omitempty"`
+	WaivedAt       *time.Time `json:"waived_at,omitempty"`
+	// ChangedInRevision is the gate revision in which this criterion last
+	// changed its meaning; 0 when that was before it was recorded.
+	ChangedInRevision int64 `json:"-"`
 	// DelegationDecisionID is the delegated decision that produced the
 	// current evidence. It is internal bookkeeping (never serialized to the
 	// UI) and lets the gate treat a reversed decision's evidence as absent.
 	DelegationDecisionID string `json:"-"`
+}
+
+// UnchangedSince reports whether the criterion still means what it did at a
+// gate revision. An unknown change revision counts as changed.
+func (c TaskCompletionCriterion) UnchangedSince(revision int64) bool {
+	return c.ChangedInRevision > 0 && c.ChangedInRevision <= revision
 }
 
 // TaskCompletionBlocker is a bounded reason that one required criterion
@@ -213,6 +243,13 @@ type TaskCompletionEvidenceChange struct {
 	Evidence                    TaskCompletionEvidence
 	ActorKind                   string
 	ActorID                     string
+	// RevisionMissing marks a caller that sent no expected revision. The write
+	// then needs CriterionRevision to match.
+	RevisionMissing   bool
+	CriterionRevision int64
+	// WaivedBySource is the user message or approval that waives the criterion.
+	// It turns the evidence into a waiver.
+	WaivedBySource string
 }
 
 // TaskCompletionMoveOverride authorizes one completion transition. The
@@ -248,8 +285,10 @@ func TaskCompletionMoveOverrideFromContext(ctx context.Context) (TaskCompletionM
 
 // TaskPlanIncrementDeclaration defines a single increment declared in a plan revision.
 type TaskPlanIncrementDeclaration struct {
-	ID          string `json:"id"`
-	Description string `json:"description"`
+	ID            string        `json:"id"`
+	Description   string        `json:"description"`
+	RequiredLevel EvidenceLevel `json:"required_level,omitempty"`
+	CriticalPath  bool          `json:"critical_path,omitempty"`
 }
 
 // EnrollTaskPlanIncrementsRequest is the typed request to bind declared plan increments

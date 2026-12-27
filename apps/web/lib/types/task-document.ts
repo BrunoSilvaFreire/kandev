@@ -6,6 +6,9 @@
 
 export const PLAN_DOCUMENT_KEY = "plan";
 
+/** The task contract is composed by Kandev and cannot be edited as a document. */
+export const TASK_CONTRACT_DOCUMENT_KEY = "task-contract";
+
 /** Conventional task-document names. Custom keys are first-class too. */
 export const WELL_KNOWN_DOCUMENT_KEYS = ["plan", "spec", "spike", "notes", "review", "handoff"];
 
@@ -16,9 +19,15 @@ export type TaskDocumentSummary = {
   type: string;
   is_plan: boolean;
   latest_revision_number: number;
+  created_at?: string;
   updated_at: string;
+  author_kind?: string;
+  author_name?: string;
+  source_task_id?: string;
   source_session_id?: string;
   source_workflow_step_id?: string;
+  /** Key of the newer handoff that replaced this one. */
+  superseded_by?: string;
 };
 
 /** Catalog entries grouped by the session that produced their latest revision.
@@ -36,7 +45,11 @@ export type TaskDocumentDetail = {
   is_plan: boolean;
   content: string;
   latest_revision_number: number;
+  created_at?: string;
   updated_at: string;
+  author_kind?: string;
+  author_name?: string;
+  source_task_id?: string;
   source_session_id?: string;
   source_workflow_step_id?: string;
 };
@@ -50,6 +63,7 @@ export type TaskDocumentRevision = {
   content?: string;
   author_kind: string;
   author_name: string;
+  source_task_id?: string;
   source_session_id?: string;
   source_workflow_step_id?: string;
   created_at: string;
@@ -57,3 +71,29 @@ export type TaskDocumentRevision = {
 };
 
 export type TaskDocumentReference = { key: string; title: string };
+
+export type TaskDocumentSourceMessage = {
+  message_id: string;
+  session_id: string;
+  task_id: string;
+};
+
+export type CatalogSearchResult = {
+  groups: TaskDocumentCatalogGroup[];
+  content_match_keys?: string[];
+};
+
+/** One rule the user stated, with where it was found. */
+export type TaskContractConstraint = {
+  id: string;
+  text: string;
+  /** "verified", "confirmed_by_user" or "origin_unverified". */
+  origin_state: string;
+  message_id?: string;
+  claimed_source?: string;
+};
+
+export type TaskContractView = {
+  revision: number;
+  constraints?: TaskContractConstraint[] | null;
+};

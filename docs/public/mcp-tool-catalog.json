@@ -6694,6 +6694,40 @@
   },
   {
     "surface": "kanban-task",
+    "name": "add_contract_constraint_kandev",
+    "description": "Record a rule the user stated. With message_id, text must be an exact quote from that user message. Without it the rule is stored as unverified until the user confirms it in the web UI.",
+    "input_schema": {
+      "properties": {
+        "claimed_source": {
+          "description": "Where the text came from when no message_id exists, for example opencode:msg_123.",
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "message_id": {
+          "description": "Kandev message the user sent to this task.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The user's words, quoted exactly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "text"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task",
     "name": "add_task_dependency_kandev",
     "description": "Block a task until another task completes successfully. Use dependencies for execution order and parent_id for hierarchy. task_id defaults to the current task. Self-dependencies, cross-workspace dependencies, and cycles are rejected. A failed or cancelled predecessor leaves the task blocked for human action. Returns the resulting depends_on list.",
     "input_schema": {
@@ -7270,6 +7304,32 @@
   },
   {
     "surface": "kanban-task",
+    "name": "file_review_finding_issue_kandev",
+    "description": "Open one GitHub issue, labelled agent-filed, for a finding published with plan_scope=out_of_plan. Refused for findings about security, data loss or production safety: ask the user about those. Returns the existing issue when the finding was already filed. If you have room tools and thread_post is not empty, post that text with room_post in your task's thread, which room_enter lists under open_threads.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "Finding ID returned by publish_review_findings_kandev.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why this is outside the plan and still worth tracking.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Task that owns the finding. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task",
     "name": "get_agent_profile_utilization_kandev",
     "description": "Read remaining subscription quota for up to 50 agent profiles before starting work. Provider errors are per-profile; one unavailable profile never fails the batch.",
     "input_schema": {
@@ -7337,6 +7397,21 @@
       "properties": {
         "task_id": {
           "description": "Optional task ID. Defaults to your current task when omitted.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task",
+    "name": "get_task_contract_kandev",
+    "description": "Read the task contract: the objective, the user's constraints quoted from their messages, what is authorized (commit, push, production, heavy tests, network) and the current plan state. A kind that is not listed as allowed is not authorized.",
+    "input_schema": {
+      "properties": {
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
           "type": "string"
         }
       },
@@ -7616,6 +7691,10 @@
     "description": "List documents for a task (key + title + author + size; no content).\nAllowed for the current task itself, the current task's ancestors/descendants in the same workspace,\nand siblings sharing a non-empty parent. Returns access_denied for unrelated tasks.",
     "input_schema": {
       "properties": {
+        "include_superseded": {
+          "description": "Include handoffs that a newer one replaced. Defaults to false; superseded_hidden counts them.",
+          "type": "boolean"
+        },
         "task_id": {
           "description": "Target task to list documents for. Defaults to the current task.",
           "type": "string"
@@ -7877,7 +7956,7 @@
     "input_schema": {
       "properties": {
         "findings": {
-          "description": "Findings to publish, each anchored to a file and line range.",
+          "description": "Findings to publish, each anchored to a file and line range. Required unless verdict is pass.",
           "items": {
             "properties": {
               "body": {
@@ -7899,6 +7978,14 @@
               "line_end": {
                 "description": "Optional 1-based end line. Use it only when the finding genuinely spans a range.",
                 "type": "integer"
+              },
+              "plan_scope": {
+                "description": "out_of_plan when the approved plan does not cover the problem. Default in_plan.",
+                "enum": [
+                  "in_plan",
+                  "out_of_plan"
+                ],
+                "type": "string"
               },
               "repo": {
                 "description": "Optional repository name; required only in a multi-repository task.",
@@ -7942,10 +8029,98 @@
         "task_id": {
           "description": "The task ID to attach the findings to. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
           "type": "string"
+        },
+        "verdict": {
+          "description": "Your decision on this review round. pass needs your own evidence for every critical_path criterion, recorded in this session. changes_requested needs findings; after two of them the user decides how to go on. Omit it when you only publish findings.",
+          "enum": [
+            "pass",
+            "changes_requested"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task",
+    "name": "reconcile_handoff_kandev",
+    "description": "State that the current handoff still holds for the latest plan revision, after checking it against that plan. Clears handoff_stale. If the handoff no longer holds, write a new one instead.",
+    "input_schema": {
+      "properties": {
+        "document_key": {
+          "description": "Key of the current handoff document.",
+          "type": "string"
+        },
+        "plan_revision": {
+          "description": "The latest plan revision, which you checked the handoff against.",
+          "type": "number"
+        },
+        "summary": {
+          "description": "What changed in the plan and why the handoff still holds. Appended to the handoff.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
         }
       },
       "required": [
-        "findings"
+        "document_key",
+        "plan_revision",
+        "summary"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task",
+    "name": "record_contract_authorization_kandev",
+    "description": "Record that the user allowed or denied one kind of action. Cite the message in which they said so. A new record replaces the earlier one for that kind.",
+    "input_schema": {
+      "properties": {
+        "decision": {
+          "description": "What the user decided.",
+          "enum": [
+            "allowed",
+            "denied"
+          ],
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "kind": {
+          "description": "Kind of action.",
+          "enum": [
+            "commit",
+            "push",
+            "production",
+            "heavy_tests",
+            "network"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "description": "Limits the user set, for example one repository or command.",
+          "type": "string"
+        },
+        "source_id": {
+          "description": "ID of the user message that decides it.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "kind",
+        "decision",
+        "source_id"
       ],
       "type": "object"
     }
@@ -8092,6 +8267,32 @@
       },
       "required": [
         "session_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task",
+    "name": "set_contract_resume_point_kandev",
+    "description": "Set the one place where the next agent continues. Replaces the earlier resume point.",
+    "input_schema": {
+      "properties": {
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "resume_point": {
+          "description": "The next concrete action, with file paths or increment IDs.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "resume_point"
       ],
       "type": "object"
     }
@@ -8271,6 +8472,36 @@
   },
   {
     "surface": "kanban-task",
+    "name": "update_review_finding_kandev",
+    "description": "Resolve or dismiss an addressed review finding on this task. Use only after implementing and verifying the fix (or explicitly deciding it is not actionable). The disposition is recorded in conduct history. task_id defaults to the current task and may target another task within your reach.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "The review finding ID to update.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Set resolved when the fix is verified, or dismissed when the finding is explicitly not actionable.",
+          "enum": [
+            "resolved",
+            "dismissed"
+          ],
+          "type": "string"
+        },
+        "task_id": {
+          "description": "The task ID that owns the finding. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task",
     "name": "update_task_kandev",
     "description": "Update an existing task.",
     "input_schema": {
@@ -8366,7 +8597,7 @@
   {
     "surface": "kanban-task",
     "name": "write_task_document_kandev",
-    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here.",
+    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here. Writing type handoff makes that document the task's current\nhandoff and marks the earlier one superseded. The key task-contract is read-only.",
     "input_schema": {
       "properties": {
         "content": {
@@ -8386,7 +8617,7 @@
           "type": "string"
         },
         "type": {
-          "description": "Optional document type (plan, spec, notes, review, spike, custom); defaults to 'custom'.",
+          "description": "Optional document type (plan, spec, notes, review, spike, handoff, custom); defaults to 'custom'.",
           "type": "string"
         }
       },
@@ -8433,6 +8664,40 @@
         }
       },
       "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+canvas-authoring",
+    "name": "add_contract_constraint_kandev",
+    "description": "Record a rule the user stated. With message_id, text must be an exact quote from that user message. Without it the rule is stored as unverified until the user confirms it in the web UI.",
+    "input_schema": {
+      "properties": {
+        "claimed_source": {
+          "description": "Where the text came from when no message_id exists, for example opencode:msg_123.",
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "message_id": {
+          "description": "Kandev message the user sent to this task.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The user's words, quoted exactly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "text"
+      ],
       "type": "object"
     }
   },
@@ -9036,6 +9301,32 @@
   },
   {
     "surface": "kanban-task+canvas-authoring",
+    "name": "file_review_finding_issue_kandev",
+    "description": "Open one GitHub issue, labelled agent-filed, for a finding published with plan_scope=out_of_plan. Refused for findings about security, data loss or production safety: ask the user about those. Returns the existing issue when the finding was already filed. If you have room tools and thread_post is not empty, post that text with room_post in your task's thread, which room_enter lists under open_threads.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "Finding ID returned by publish_review_findings_kandev.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why this is outside the plan and still worth tracking.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Task that owns the finding. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+canvas-authoring",
     "name": "get_agent_profile_utilization_kandev",
     "description": "Read remaining subscription quota for up to 50 agent profiles before starting work. Provider errors are per-profile; one unavailable profile never fails the batch.",
     "input_schema": {
@@ -9141,6 +9432,21 @@
       "properties": {
         "task_id": {
           "description": "Optional task ID. Defaults to your current task when omitted.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+canvas-authoring",
+    "name": "get_task_contract_kandev",
+    "description": "Read the task contract: the objective, the user's constraints quoted from their messages, what is authorized (commit, push, production, heavy tests, network) and the current plan state. A kind that is not listed as allowed is not authorized.",
+    "input_schema": {
+      "properties": {
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
           "type": "string"
         }
       },
@@ -9430,6 +9736,10 @@
     "description": "List documents for a task (key + title + author + size; no content).\nAllowed for the current task itself, the current task's ancestors/descendants in the same workspace,\nand siblings sharing a non-empty parent. Returns access_denied for unrelated tasks.",
     "input_schema": {
       "properties": {
+        "include_superseded": {
+          "description": "Include handoffs that a newer one replaced. Defaults to false; superseded_hidden counts them.",
+          "type": "boolean"
+        },
         "task_id": {
           "description": "Target task to list documents for. Defaults to the current task.",
           "type": "string"
@@ -9713,7 +10023,7 @@
     "input_schema": {
       "properties": {
         "findings": {
-          "description": "Findings to publish, each anchored to a file and line range.",
+          "description": "Findings to publish, each anchored to a file and line range. Required unless verdict is pass.",
           "items": {
             "properties": {
               "body": {
@@ -9735,6 +10045,14 @@
               "line_end": {
                 "description": "Optional 1-based end line. Use it only when the finding genuinely spans a range.",
                 "type": "integer"
+              },
+              "plan_scope": {
+                "description": "out_of_plan when the approved plan does not cover the problem. Default in_plan.",
+                "enum": [
+                  "in_plan",
+                  "out_of_plan"
+                ],
+                "type": "string"
               },
               "repo": {
                 "description": "Optional repository name; required only in a multi-repository task.",
@@ -9778,11 +10096,17 @@
         "task_id": {
           "description": "The task ID to attach the findings to. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
           "type": "string"
+        },
+        "verdict": {
+          "description": "Your decision on this review round. pass needs your own evidence for every critical_path criterion, recorded in this session. changes_requested needs findings; after two of them the user decides how to go on. Omit it when you only publish findings.",
+          "enum": [
+            "pass",
+            "changes_requested"
+          ],
+          "type": "string"
         }
       },
-      "required": [
-        "findings"
-      ],
+      "required": [],
       "type": "object"
     }
   },
@@ -9798,6 +10122,88 @@
         }
       },
       "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+canvas-authoring",
+    "name": "reconcile_handoff_kandev",
+    "description": "State that the current handoff still holds for the latest plan revision, after checking it against that plan. Clears handoff_stale. If the handoff no longer holds, write a new one instead.",
+    "input_schema": {
+      "properties": {
+        "document_key": {
+          "description": "Key of the current handoff document.",
+          "type": "string"
+        },
+        "plan_revision": {
+          "description": "The latest plan revision, which you checked the handoff against.",
+          "type": "number"
+        },
+        "summary": {
+          "description": "What changed in the plan and why the handoff still holds. Appended to the handoff.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_key",
+        "plan_revision",
+        "summary"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+canvas-authoring",
+    "name": "record_contract_authorization_kandev",
+    "description": "Record that the user allowed or denied one kind of action. Cite the message in which they said so. A new record replaces the earlier one for that kind.",
+    "input_schema": {
+      "properties": {
+        "decision": {
+          "description": "What the user decided.",
+          "enum": [
+            "allowed",
+            "denied"
+          ],
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "kind": {
+          "description": "Kind of action.",
+          "enum": [
+            "commit",
+            "push",
+            "production",
+            "heavy_tests",
+            "network"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "description": "Limits the user set, for example one repository or command.",
+          "type": "string"
+        },
+        "source_id": {
+          "description": "ID of the user message that decides it.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "kind",
+        "decision",
+        "source_id"
+      ],
       "type": "object"
     }
   },
@@ -9979,6 +10385,32 @@
   },
   {
     "surface": "kanban-task+canvas-authoring",
+    "name": "set_contract_resume_point_kandev",
+    "description": "Set the one place where the next agent continues. Replaces the earlier resume point.",
+    "input_schema": {
+      "properties": {
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "resume_point": {
+          "description": "The next concrete action, with file paths or increment IDs.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "resume_point"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+canvas-authoring",
     "name": "set_task_completion_criteria_kandev",
     "description": "Register or update task completion criteria for a task under an expected revision (typically called by Architect from an approved plan). Cannot weaken or remove unmet criteria without human confirmation.",
     "input_schema": {
@@ -10152,6 +10584,36 @@
   },
   {
     "surface": "kanban-task+canvas-authoring",
+    "name": "update_review_finding_kandev",
+    "description": "Resolve or dismiss an addressed review finding on this task. Use only after implementing and verifying the fix (or explicitly deciding it is not actionable). The disposition is recorded in conduct history. task_id defaults to the current task and may target another task within your reach.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "The review finding ID to update.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Set resolved when the fix is verified, or dismissed when the finding is explicitly not actionable.",
+          "enum": [
+            "resolved",
+            "dismissed"
+          ],
+          "type": "string"
+        },
+        "task_id": {
+          "description": "The task ID that owns the finding. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+canvas-authoring",
     "name": "update_task_kandev",
     "description": "Update an existing task.",
     "input_schema": {
@@ -10247,7 +10709,7 @@
   {
     "surface": "kanban-task+canvas-authoring",
     "name": "write_task_document_kandev",
-    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here.",
+    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here. Writing type handoff makes that document the task's current\nhandoff and marks the earlier one superseded. The key task-contract is read-only.",
     "input_schema": {
       "properties": {
         "content": {
@@ -10267,7 +10729,7 @@
           "type": "string"
         },
         "type": {
-          "description": "Optional document type (plan, spec, notes, review, spike, custom); defaults to 'custom'.",
+          "description": "Optional document type (plan, spec, notes, review, spike, handoff, custom); defaults to 'custom'.",
           "type": "string"
         }
       },
@@ -10314,6 +10776,40 @@
         }
       },
       "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+delegated-approvals",
+    "name": "add_contract_constraint_kandev",
+    "description": "Record a rule the user stated. With message_id, text must be an exact quote from that user message. Without it the rule is stored as unverified until the user confirms it in the web UI.",
+    "input_schema": {
+      "properties": {
+        "claimed_source": {
+          "description": "Where the text came from when no message_id exists, for example opencode:msg_123.",
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "message_id": {
+          "description": "Kandev message the user sent to this task.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The user's words, quoted exactly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "text"
+      ],
       "type": "object"
     }
   },
@@ -10931,6 +11427,32 @@
   },
   {
     "surface": "kanban-task+delegated-approvals",
+    "name": "file_review_finding_issue_kandev",
+    "description": "Open one GitHub issue, labelled agent-filed, for a finding published with plan_scope=out_of_plan. Refused for findings about security, data loss or production safety: ask the user about those. Returns the existing issue when the finding was already filed. If you have room tools and thread_post is not empty, post that text with room_post in your task's thread, which room_enter lists under open_threads.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "Finding ID returned by publish_review_findings_kandev.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why this is outside the plan and still worth tracking.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Task that owns the finding. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+delegated-approvals",
     "name": "get_agent_profile_utilization_kandev",
     "description": "Read remaining subscription quota for up to 50 agent profiles before starting work. Provider errors are per-profile; one unavailable profile never fails the batch.",
     "input_schema": {
@@ -10998,6 +11520,21 @@
       "properties": {
         "task_id": {
           "description": "Optional task ID. Defaults to your current task when omitted.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+delegated-approvals",
+    "name": "get_task_contract_kandev",
+    "description": "Read the task contract: the objective, the user's constraints quoted from their messages, what is authorized (commit, push, production, heavy tests, network) and the current plan state. A kind that is not listed as allowed is not authorized.",
+    "input_schema": {
+      "properties": {
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
           "type": "string"
         }
       },
@@ -11287,6 +11824,10 @@
     "description": "List documents for a task (key + title + author + size; no content).\nAllowed for the current task itself, the current task's ancestors/descendants in the same workspace,\nand siblings sharing a non-empty parent. Returns access_denied for unrelated tasks.",
     "input_schema": {
       "properties": {
+        "include_superseded": {
+          "description": "Include handoffs that a newer one replaced. Defaults to false; superseded_hidden counts them.",
+          "type": "boolean"
+        },
         "task_id": {
           "description": "Target task to list documents for. Defaults to the current task.",
           "type": "string"
@@ -11548,7 +12089,7 @@
     "input_schema": {
       "properties": {
         "findings": {
-          "description": "Findings to publish, each anchored to a file and line range.",
+          "description": "Findings to publish, each anchored to a file and line range. Required unless verdict is pass.",
           "items": {
             "properties": {
               "body": {
@@ -11570,6 +12111,14 @@
               "line_end": {
                 "description": "Optional 1-based end line. Use it only when the finding genuinely spans a range.",
                 "type": "integer"
+              },
+              "plan_scope": {
+                "description": "out_of_plan when the approved plan does not cover the problem. Default in_plan.",
+                "enum": [
+                  "in_plan",
+                  "out_of_plan"
+                ],
+                "type": "string"
               },
               "repo": {
                 "description": "Optional repository name; required only in a multi-repository task.",
@@ -11613,10 +12162,98 @@
         "task_id": {
           "description": "The task ID to attach the findings to. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
           "type": "string"
+        },
+        "verdict": {
+          "description": "Your decision on this review round. pass needs your own evidence for every critical_path criterion, recorded in this session. changes_requested needs findings; after two of them the user decides how to go on. Omit it when you only publish findings.",
+          "enum": [
+            "pass",
+            "changes_requested"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+delegated-approvals",
+    "name": "reconcile_handoff_kandev",
+    "description": "State that the current handoff still holds for the latest plan revision, after checking it against that plan. Clears handoff_stale. If the handoff no longer holds, write a new one instead.",
+    "input_schema": {
+      "properties": {
+        "document_key": {
+          "description": "Key of the current handoff document.",
+          "type": "string"
+        },
+        "plan_revision": {
+          "description": "The latest plan revision, which you checked the handoff against.",
+          "type": "number"
+        },
+        "summary": {
+          "description": "What changed in the plan and why the handoff still holds. Appended to the handoff.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
         }
       },
       "required": [
-        "findings"
+        "document_key",
+        "plan_revision",
+        "summary"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+delegated-approvals",
+    "name": "record_contract_authorization_kandev",
+    "description": "Record that the user allowed or denied one kind of action. Cite the message in which they said so. A new record replaces the earlier one for that kind.",
+    "input_schema": {
+      "properties": {
+        "decision": {
+          "description": "What the user decided.",
+          "enum": [
+            "allowed",
+            "denied"
+          ],
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "kind": {
+          "description": "Kind of action.",
+          "enum": [
+            "commit",
+            "push",
+            "production",
+            "heavy_tests",
+            "network"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "description": "Limits the user set, for example one repository or command.",
+          "type": "string"
+        },
+        "source_id": {
+          "description": "ID of the user message that decides it.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "kind",
+        "decision",
+        "source_id"
       ],
       "type": "object"
     }
@@ -11763,6 +12400,32 @@
       },
       "required": [
         "session_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+delegated-approvals",
+    "name": "set_contract_resume_point_kandev",
+    "description": "Set the one place where the next agent continues. Replaces the earlier resume point.",
+    "input_schema": {
+      "properties": {
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "resume_point": {
+          "description": "The next concrete action, with file paths or increment IDs.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "resume_point"
       ],
       "type": "object"
     }
@@ -11942,6 +12605,36 @@
   },
   {
     "surface": "kanban-task+delegated-approvals",
+    "name": "update_review_finding_kandev",
+    "description": "Resolve or dismiss an addressed review finding on this task. Use only after implementing and verifying the fix (or explicitly deciding it is not actionable). The disposition is recorded in conduct history. task_id defaults to the current task and may target another task within your reach.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "The review finding ID to update.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Set resolved when the fix is verified, or dismissed when the finding is explicitly not actionable.",
+          "enum": [
+            "resolved",
+            "dismissed"
+          ],
+          "type": "string"
+        },
+        "task_id": {
+          "description": "The task ID that owns the finding. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+delegated-approvals",
     "name": "update_task_kandev",
     "description": "Update an existing task.",
     "input_schema": {
@@ -12037,7 +12730,7 @@
   {
     "surface": "kanban-task+delegated-approvals",
     "name": "write_task_document_kandev",
-    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here.",
+    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here. Writing type handoff makes that document the task's current\nhandoff and marks the earlier one superseded. The key task-contract is read-only.",
     "input_schema": {
       "properties": {
         "content": {
@@ -12057,7 +12750,7 @@
           "type": "string"
         },
         "type": {
-          "description": "Optional document type (plan, spec, notes, review, spike, custom); defaults to 'custom'.",
+          "description": "Optional document type (plan, spec, notes, review, spike, handoff, custom); defaults to 'custom'.",
           "type": "string"
         }
       },
@@ -12104,6 +12797,40 @@
         }
       },
       "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+github",
+    "name": "add_contract_constraint_kandev",
+    "description": "Record a rule the user stated. With message_id, text must be an exact quote from that user message. Without it the rule is stored as unverified until the user confirms it in the web UI.",
+    "input_schema": {
+      "properties": {
+        "claimed_source": {
+          "description": "Where the text came from when no message_id exists, for example opencode:msg_123.",
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "message_id": {
+          "description": "Kandev message the user sent to this task.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The user's words, quoted exactly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "text"
+      ],
       "type": "object"
     }
   },
@@ -12685,6 +13412,32 @@
   },
   {
     "surface": "kanban-task+github",
+    "name": "file_review_finding_issue_kandev",
+    "description": "Open one GitHub issue, labelled agent-filed, for a finding published with plan_scope=out_of_plan. Refused for findings about security, data loss or production safety: ask the user about those. Returns the existing issue when the finding was already filed. If you have room tools and thread_post is not empty, post that text with room_post in your task's thread, which room_enter lists under open_threads.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "Finding ID returned by publish_review_findings_kandev.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why this is outside the plan and still worth tracking.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Task that owns the finding. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+github",
     "name": "get_agent_profile_utilization_kandev",
     "description": "Read remaining subscription quota for up to 50 agent profiles before starting work. Provider errors are per-profile; one unavailable profile never fails the batch.",
     "input_schema": {
@@ -12762,6 +13515,21 @@
       "properties": {
         "task_id": {
           "description": "Optional task ID. Defaults to your current task when omitted.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+github",
+    "name": "get_task_contract_kandev",
+    "description": "Read the task contract: the objective, the user's constraints quoted from their messages, what is authorized (commit, push, production, heavy tests, network) and the current plan state. A kind that is not listed as allowed is not authorized.",
+    "input_schema": {
+      "properties": {
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
           "type": "string"
         }
       },
@@ -13041,6 +13809,10 @@
     "description": "List documents for a task (key + title + author + size; no content).\nAllowed for the current task itself, the current task's ancestors/descendants in the same workspace,\nand siblings sharing a non-empty parent. Returns access_denied for unrelated tasks.",
     "input_schema": {
       "properties": {
+        "include_superseded": {
+          "description": "Include handoffs that a newer one replaced. Defaults to false; superseded_hidden counts them.",
+          "type": "boolean"
+        },
         "task_id": {
           "description": "Target task to list documents for. Defaults to the current task.",
           "type": "string"
@@ -13312,7 +14084,7 @@
     "input_schema": {
       "properties": {
         "findings": {
-          "description": "Findings to publish, each anchored to a file and line range.",
+          "description": "Findings to publish, each anchored to a file and line range. Required unless verdict is pass.",
           "items": {
             "properties": {
               "body": {
@@ -13334,6 +14106,14 @@
               "line_end": {
                 "description": "Optional 1-based end line. Use it only when the finding genuinely spans a range.",
                 "type": "integer"
+              },
+              "plan_scope": {
+                "description": "out_of_plan when the approved plan does not cover the problem. Default in_plan.",
+                "enum": [
+                  "in_plan",
+                  "out_of_plan"
+                ],
+                "type": "string"
               },
               "repo": {
                 "description": "Optional repository name; required only in a multi-repository task.",
@@ -13377,10 +14157,98 @@
         "task_id": {
           "description": "The task ID to attach the findings to. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
           "type": "string"
+        },
+        "verdict": {
+          "description": "Your decision on this review round. pass needs your own evidence for every critical_path criterion, recorded in this session. changes_requested needs findings; after two of them the user decides how to go on. Omit it when you only publish findings.",
+          "enum": [
+            "pass",
+            "changes_requested"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+github",
+    "name": "reconcile_handoff_kandev",
+    "description": "State that the current handoff still holds for the latest plan revision, after checking it against that plan. Clears handoff_stale. If the handoff no longer holds, write a new one instead.",
+    "input_schema": {
+      "properties": {
+        "document_key": {
+          "description": "Key of the current handoff document.",
+          "type": "string"
+        },
+        "plan_revision": {
+          "description": "The latest plan revision, which you checked the handoff against.",
+          "type": "number"
+        },
+        "summary": {
+          "description": "What changed in the plan and why the handoff still holds. Appended to the handoff.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
         }
       },
       "required": [
-        "findings"
+        "document_key",
+        "plan_revision",
+        "summary"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+github",
+    "name": "record_contract_authorization_kandev",
+    "description": "Record that the user allowed or denied one kind of action. Cite the message in which they said so. A new record replaces the earlier one for that kind.",
+    "input_schema": {
+      "properties": {
+        "decision": {
+          "description": "What the user decided.",
+          "enum": [
+            "allowed",
+            "denied"
+          ],
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "kind": {
+          "description": "Kind of action.",
+          "enum": [
+            "commit",
+            "push",
+            "production",
+            "heavy_tests",
+            "network"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "description": "Limits the user set, for example one repository or command.",
+          "type": "string"
+        },
+        "source_id": {
+          "description": "ID of the user message that decides it.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "kind",
+        "decision",
+        "source_id"
       ],
       "type": "object"
     }
@@ -13560,6 +14428,32 @@
   },
   {
     "surface": "kanban-task+github",
+    "name": "set_contract_resume_point_kandev",
+    "description": "Set the one place where the next agent continues. Replaces the earlier resume point.",
+    "input_schema": {
+      "properties": {
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "resume_point": {
+          "description": "The next concrete action, with file paths or increment IDs.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "resume_point"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+github",
     "name": "set_task_completion_criteria_kandev",
     "description": "Register or update task completion criteria for a task under an expected revision (typically called by Architect from an approved plan). Cannot weaken or remove unmet criteria without human confirmation.",
     "input_schema": {
@@ -13733,6 +14627,36 @@
   },
   {
     "surface": "kanban-task+github",
+    "name": "update_review_finding_kandev",
+    "description": "Resolve or dismiss an addressed review finding on this task. Use only after implementing and verifying the fix (or explicitly deciding it is not actionable). The disposition is recorded in conduct history. task_id defaults to the current task and may target another task within your reach.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "The review finding ID to update.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Set resolved when the fix is verified, or dismissed when the finding is explicitly not actionable.",
+          "enum": [
+            "resolved",
+            "dismissed"
+          ],
+          "type": "string"
+        },
+        "task_id": {
+          "description": "The task ID that owns the finding. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+github",
     "name": "update_task_change_request_automation_kandev",
     "description": "Update automation switches for one linked change request or for explicitly selected providers on the current task. Task prompts are provider-scoped and task-level; association targets cannot set a prompt. The task is bound to the calling session and is not a tool argument.",
     "input_schema": {
@@ -13838,7 +14762,7 @@
   {
     "surface": "kanban-task+github",
     "name": "write_task_document_kandev",
-    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here.",
+    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here. Writing type handoff makes that document the task's current\nhandoff and marks the earlier one superseded. The key task-contract is read-only.",
     "input_schema": {
       "properties": {
         "content": {
@@ -13858,7 +14782,7 @@
           "type": "string"
         },
         "type": {
-          "description": "Optional document type (plan, spec, notes, review, spike, custom); defaults to 'custom'.",
+          "description": "Optional document type (plan, spec, notes, review, spike, handoff, custom); defaults to 'custom'.",
           "type": "string"
         }
       },
@@ -13905,6 +14829,40 @@
         }
       },
       "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+gitlab",
+    "name": "add_contract_constraint_kandev",
+    "description": "Record a rule the user stated. With message_id, text must be an exact quote from that user message. Without it the rule is stored as unverified until the user confirms it in the web UI.",
+    "input_schema": {
+      "properties": {
+        "claimed_source": {
+          "description": "Where the text came from when no message_id exists, for example opencode:msg_123.",
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "message_id": {
+          "description": "Kandev message the user sent to this task.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The user's words, quoted exactly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "text"
+      ],
       "type": "object"
     }
   },
@@ -14486,6 +15444,32 @@
   },
   {
     "surface": "kanban-task+gitlab",
+    "name": "file_review_finding_issue_kandev",
+    "description": "Open one GitHub issue, labelled agent-filed, for a finding published with plan_scope=out_of_plan. Refused for findings about security, data loss or production safety: ask the user about those. Returns the existing issue when the finding was already filed. If you have room tools and thread_post is not empty, post that text with room_post in your task's thread, which room_enter lists under open_threads.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "Finding ID returned by publish_review_findings_kandev.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why this is outside the plan and still worth tracking.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Task that owns the finding. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+gitlab",
     "name": "get_agent_profile_utilization_kandev",
     "description": "Read remaining subscription quota for up to 50 agent profiles before starting work. Provider errors are per-profile; one unavailable profile never fails the batch.",
     "input_schema": {
@@ -14563,6 +15547,21 @@
       "properties": {
         "task_id": {
           "description": "Optional task ID. Defaults to your current task when omitted.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+gitlab",
+    "name": "get_task_contract_kandev",
+    "description": "Read the task contract: the objective, the user's constraints quoted from their messages, what is authorized (commit, push, production, heavy tests, network) and the current plan state. A kind that is not listed as allowed is not authorized.",
+    "input_schema": {
+      "properties": {
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
           "type": "string"
         }
       },
@@ -14842,6 +15841,10 @@
     "description": "List documents for a task (key + title + author + size; no content).\nAllowed for the current task itself, the current task's ancestors/descendants in the same workspace,\nand siblings sharing a non-empty parent. Returns access_denied for unrelated tasks.",
     "input_schema": {
       "properties": {
+        "include_superseded": {
+          "description": "Include handoffs that a newer one replaced. Defaults to false; superseded_hidden counts them.",
+          "type": "boolean"
+        },
         "task_id": {
           "description": "Target task to list documents for. Defaults to the current task.",
           "type": "string"
@@ -15113,7 +16116,7 @@
     "input_schema": {
       "properties": {
         "findings": {
-          "description": "Findings to publish, each anchored to a file and line range.",
+          "description": "Findings to publish, each anchored to a file and line range. Required unless verdict is pass.",
           "items": {
             "properties": {
               "body": {
@@ -15135,6 +16138,14 @@
               "line_end": {
                 "description": "Optional 1-based end line. Use it only when the finding genuinely spans a range.",
                 "type": "integer"
+              },
+              "plan_scope": {
+                "description": "out_of_plan when the approved plan does not cover the problem. Default in_plan.",
+                "enum": [
+                  "in_plan",
+                  "out_of_plan"
+                ],
+                "type": "string"
               },
               "repo": {
                 "description": "Optional repository name; required only in a multi-repository task.",
@@ -15178,10 +16189,98 @@
         "task_id": {
           "description": "The task ID to attach the findings to. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
           "type": "string"
+        },
+        "verdict": {
+          "description": "Your decision on this review round. pass needs your own evidence for every critical_path criterion, recorded in this session. changes_requested needs findings; after two of them the user decides how to go on. Omit it when you only publish findings.",
+          "enum": [
+            "pass",
+            "changes_requested"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+gitlab",
+    "name": "reconcile_handoff_kandev",
+    "description": "State that the current handoff still holds for the latest plan revision, after checking it against that plan. Clears handoff_stale. If the handoff no longer holds, write a new one instead.",
+    "input_schema": {
+      "properties": {
+        "document_key": {
+          "description": "Key of the current handoff document.",
+          "type": "string"
+        },
+        "plan_revision": {
+          "description": "The latest plan revision, which you checked the handoff against.",
+          "type": "number"
+        },
+        "summary": {
+          "description": "What changed in the plan and why the handoff still holds. Appended to the handoff.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
         }
       },
       "required": [
-        "findings"
+        "document_key",
+        "plan_revision",
+        "summary"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+gitlab",
+    "name": "record_contract_authorization_kandev",
+    "description": "Record that the user allowed or denied one kind of action. Cite the message in which they said so. A new record replaces the earlier one for that kind.",
+    "input_schema": {
+      "properties": {
+        "decision": {
+          "description": "What the user decided.",
+          "enum": [
+            "allowed",
+            "denied"
+          ],
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "kind": {
+          "description": "Kind of action.",
+          "enum": [
+            "commit",
+            "push",
+            "production",
+            "heavy_tests",
+            "network"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "description": "Limits the user set, for example one repository or command.",
+          "type": "string"
+        },
+        "source_id": {
+          "description": "ID of the user message that decides it.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "kind",
+        "decision",
+        "source_id"
       ],
       "type": "object"
     }
@@ -15328,6 +16427,32 @@
       },
       "required": [
         "session_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+gitlab",
+    "name": "set_contract_resume_point_kandev",
+    "description": "Set the one place where the next agent continues. Replaces the earlier resume point.",
+    "input_schema": {
+      "properties": {
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "resume_point": {
+          "description": "The next concrete action, with file paths or increment IDs.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "resume_point"
       ],
       "type": "object"
     }
@@ -15507,6 +16632,36 @@
   },
   {
     "surface": "kanban-task+gitlab",
+    "name": "update_review_finding_kandev",
+    "description": "Resolve or dismiss an addressed review finding on this task. Use only after implementing and verifying the fix (or explicitly deciding it is not actionable). The disposition is recorded in conduct history. task_id defaults to the current task and may target another task within your reach.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "The review finding ID to update.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Set resolved when the fix is verified, or dismissed when the finding is explicitly not actionable.",
+          "enum": [
+            "resolved",
+            "dismissed"
+          ],
+          "type": "string"
+        },
+        "task_id": {
+          "description": "The task ID that owns the finding. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+gitlab",
     "name": "update_task_change_request_automation_kandev",
     "description": "Update automation switches for one linked change request or for explicitly selected providers on the current task. Task prompts are provider-scoped and task-level; association targets cannot set a prompt. The task is bound to the calling session and is not a tool argument.",
     "input_schema": {
@@ -15612,7 +16767,7 @@
   {
     "surface": "kanban-task+gitlab",
     "name": "write_task_document_kandev",
-    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here.",
+    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here. Writing type handoff makes that document the task's current\nhandoff and marks the earlier one superseded. The key task-contract is read-only.",
     "input_schema": {
       "properties": {
         "content": {
@@ -15632,7 +16787,7 @@
           "type": "string"
         },
         "type": {
-          "description": "Optional document type (plan, spec, notes, review, spike, custom); defaults to 'custom'.",
+          "description": "Optional document type (plan, spec, notes, review, spike, handoff, custom); defaults to 'custom'.",
           "type": "string"
         }
       },
@@ -15679,6 +16834,40 @@
         }
       },
       "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+parent-question",
+    "name": "add_contract_constraint_kandev",
+    "description": "Record a rule the user stated. With message_id, text must be an exact quote from that user message. Without it the rule is stored as unverified until the user confirms it in the web UI.",
+    "input_schema": {
+      "properties": {
+        "claimed_source": {
+          "description": "Where the text came from when no message_id exists, for example opencode:msg_123.",
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "message_id": {
+          "description": "Kandev message the user sent to this task.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The user's words, quoted exactly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "text"
+      ],
       "type": "object"
     }
   },
@@ -16338,6 +17527,32 @@
   },
   {
     "surface": "kanban-task+parent-question",
+    "name": "file_review_finding_issue_kandev",
+    "description": "Open one GitHub issue, labelled agent-filed, for a finding published with plan_scope=out_of_plan. Refused for findings about security, data loss or production safety: ask the user about those. Returns the existing issue when the finding was already filed. If you have room tools and thread_post is not empty, post that text with room_post in your task's thread, which room_enter lists under open_threads.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "Finding ID returned by publish_review_findings_kandev.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why this is outside the plan and still worth tracking.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Task that owns the finding. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+parent-question",
     "name": "get_agent_profile_utilization_kandev",
     "description": "Read remaining subscription quota for up to 50 agent profiles before starting work. Provider errors are per-profile; one unavailable profile never fails the batch.",
     "input_schema": {
@@ -16405,6 +17620,21 @@
       "properties": {
         "task_id": {
           "description": "Optional task ID. Defaults to your current task when omitted.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+parent-question",
+    "name": "get_task_contract_kandev",
+    "description": "Read the task contract: the objective, the user's constraints quoted from their messages, what is authorized (commit, push, production, heavy tests, network) and the current plan state. A kind that is not listed as allowed is not authorized.",
+    "input_schema": {
+      "properties": {
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
           "type": "string"
         }
       },
@@ -16684,6 +17914,10 @@
     "description": "List documents for a task (key + title + author + size; no content).\nAllowed for the current task itself, the current task's ancestors/descendants in the same workspace,\nand siblings sharing a non-empty parent. Returns access_denied for unrelated tasks.",
     "input_schema": {
       "properties": {
+        "include_superseded": {
+          "description": "Include handoffs that a newer one replaced. Defaults to false; superseded_hidden counts them.",
+          "type": "boolean"
+        },
         "task_id": {
           "description": "Target task to list documents for. Defaults to the current task.",
           "type": "string"
@@ -16945,7 +18179,7 @@
     "input_schema": {
       "properties": {
         "findings": {
-          "description": "Findings to publish, each anchored to a file and line range.",
+          "description": "Findings to publish, each anchored to a file and line range. Required unless verdict is pass.",
           "items": {
             "properties": {
               "body": {
@@ -16967,6 +18201,14 @@
               "line_end": {
                 "description": "Optional 1-based end line. Use it only when the finding genuinely spans a range.",
                 "type": "integer"
+              },
+              "plan_scope": {
+                "description": "out_of_plan when the approved plan does not cover the problem. Default in_plan.",
+                "enum": [
+                  "in_plan",
+                  "out_of_plan"
+                ],
+                "type": "string"
               },
               "repo": {
                 "description": "Optional repository name; required only in a multi-repository task.",
@@ -17010,10 +18252,98 @@
         "task_id": {
           "description": "The task ID to attach the findings to. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
           "type": "string"
+        },
+        "verdict": {
+          "description": "Your decision on this review round. pass needs your own evidence for every critical_path criterion, recorded in this session. changes_requested needs findings; after two of them the user decides how to go on. Omit it when you only publish findings.",
+          "enum": [
+            "pass",
+            "changes_requested"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+parent-question",
+    "name": "reconcile_handoff_kandev",
+    "description": "State that the current handoff still holds for the latest plan revision, after checking it against that plan. Clears handoff_stale. If the handoff no longer holds, write a new one instead.",
+    "input_schema": {
+      "properties": {
+        "document_key": {
+          "description": "Key of the current handoff document.",
+          "type": "string"
+        },
+        "plan_revision": {
+          "description": "The latest plan revision, which you checked the handoff against.",
+          "type": "number"
+        },
+        "summary": {
+          "description": "What changed in the plan and why the handoff still holds. Appended to the handoff.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
         }
       },
       "required": [
-        "findings"
+        "document_key",
+        "plan_revision",
+        "summary"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+parent-question",
+    "name": "record_contract_authorization_kandev",
+    "description": "Record that the user allowed or denied one kind of action. Cite the message in which they said so. A new record replaces the earlier one for that kind.",
+    "input_schema": {
+      "properties": {
+        "decision": {
+          "description": "What the user decided.",
+          "enum": [
+            "allowed",
+            "denied"
+          ],
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "kind": {
+          "description": "Kind of action.",
+          "enum": [
+            "commit",
+            "push",
+            "production",
+            "heavy_tests",
+            "network"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "description": "Limits the user set, for example one repository or command.",
+          "type": "string"
+        },
+        "source_id": {
+          "description": "ID of the user message that decides it.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "kind",
+        "decision",
+        "source_id"
       ],
       "type": "object"
     }
@@ -17160,6 +18490,32 @@
       },
       "required": [
         "session_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+parent-question",
+    "name": "set_contract_resume_point_kandev",
+    "description": "Set the one place where the next agent continues. Replaces the earlier resume point.",
+    "input_schema": {
+      "properties": {
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "resume_point": {
+          "description": "The next concrete action, with file paths or increment IDs.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "resume_point"
       ],
       "type": "object"
     }
@@ -17339,6 +18695,36 @@
   },
   {
     "surface": "kanban-task+parent-question",
+    "name": "update_review_finding_kandev",
+    "description": "Resolve or dismiss an addressed review finding on this task. Use only after implementing and verifying the fix (or explicitly deciding it is not actionable). The disposition is recorded in conduct history. task_id defaults to the current task and may target another task within your reach.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "The review finding ID to update.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Set resolved when the fix is verified, or dismissed when the finding is explicitly not actionable.",
+          "enum": [
+            "resolved",
+            "dismissed"
+          ],
+          "type": "string"
+        },
+        "task_id": {
+          "description": "The task ID that owns the finding. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+parent-question",
     "name": "update_task_kandev",
     "description": "Update an existing task.",
     "input_schema": {
@@ -17434,7 +18820,7 @@
   {
     "surface": "kanban-task+parent-question",
     "name": "write_task_document_kandev",
-    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here.",
+    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here. Writing type handoff makes that document the task's current\nhandoff and marks the earlier one superseded. The key task-contract is read-only.",
     "input_schema": {
       "properties": {
         "content": {
@@ -17454,7 +18840,7 @@
           "type": "string"
         },
         "type": {
-          "description": "Optional document type (plan, spec, notes, review, spike, custom); defaults to 'custom'.",
+          "description": "Optional document type (plan, spec, notes, review, spike, handoff, custom); defaults to 'custom'.",
           "type": "string"
         }
       },
@@ -17501,6 +18887,40 @@
         }
       },
       "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+task-title",
+    "name": "add_contract_constraint_kandev",
+    "description": "Record a rule the user stated. With message_id, text must be an exact quote from that user message. Without it the rule is stored as unverified until the user confirms it in the web UI.",
+    "input_schema": {
+      "properties": {
+        "claimed_source": {
+          "description": "Where the text came from when no message_id exists, for example opencode:msg_123.",
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "message_id": {
+          "description": "Kandev message the user sent to this task.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The user's words, quoted exactly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "text"
+      ],
       "type": "object"
     }
   },
@@ -18082,6 +19502,32 @@
   },
   {
     "surface": "kanban-task+task-title",
+    "name": "file_review_finding_issue_kandev",
+    "description": "Open one GitHub issue, labelled agent-filed, for a finding published with plan_scope=out_of_plan. Refused for findings about security, data loss or production safety: ask the user about those. Returns the existing issue when the finding was already filed. If you have room tools and thread_post is not empty, post that text with room_post in your task's thread, which room_enter lists under open_threads.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "Finding ID returned by publish_review_findings_kandev.",
+          "type": "string"
+        },
+        "reason": {
+          "description": "Why this is outside the plan and still worth tracking.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Task that owns the finding. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "reason"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+task-title",
     "name": "get_agent_profile_utilization_kandev",
     "description": "Read remaining subscription quota for up to 50 agent profiles before starting work. Provider errors are per-profile; one unavailable profile never fails the batch.",
     "input_schema": {
@@ -18149,6 +19595,21 @@
       "properties": {
         "task_id": {
           "description": "Optional task ID. Defaults to your current task when omitted.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+task-title",
+    "name": "get_task_contract_kandev",
+    "description": "Read the task contract: the objective, the user's constraints quoted from their messages, what is authorized (commit, push, production, heavy tests, network) and the current plan state. A kind that is not listed as allowed is not authorized.",
+    "input_schema": {
+      "properties": {
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
           "type": "string"
         }
       },
@@ -18428,6 +19889,10 @@
     "description": "List documents for a task (key + title + author + size; no content).\nAllowed for the current task itself, the current task's ancestors/descendants in the same workspace,\nand siblings sharing a non-empty parent. Returns access_denied for unrelated tasks.",
     "input_schema": {
       "properties": {
+        "include_superseded": {
+          "description": "Include handoffs that a newer one replaced. Defaults to false; superseded_hidden counts them.",
+          "type": "boolean"
+        },
         "task_id": {
           "description": "Target task to list documents for. Defaults to the current task.",
           "type": "string"
@@ -18689,7 +20154,7 @@
     "input_schema": {
       "properties": {
         "findings": {
-          "description": "Findings to publish, each anchored to a file and line range.",
+          "description": "Findings to publish, each anchored to a file and line range. Required unless verdict is pass.",
           "items": {
             "properties": {
               "body": {
@@ -18711,6 +20176,14 @@
               "line_end": {
                 "description": "Optional 1-based end line. Use it only when the finding genuinely spans a range.",
                 "type": "integer"
+              },
+              "plan_scope": {
+                "description": "out_of_plan when the approved plan does not cover the problem. Default in_plan.",
+                "enum": [
+                  "in_plan",
+                  "out_of_plan"
+                ],
+                "type": "string"
               },
               "repo": {
                 "description": "Optional repository name; required only in a multi-repository task.",
@@ -18754,10 +20227,98 @@
         "task_id": {
           "description": "The task ID to attach the findings to. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
           "type": "string"
+        },
+        "verdict": {
+          "description": "Your decision on this review round. pass needs your own evidence for every critical_path criterion, recorded in this session. changes_requested needs findings; after two of them the user decides how to go on. Omit it when you only publish findings.",
+          "enum": [
+            "pass",
+            "changes_requested"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+task-title",
+    "name": "reconcile_handoff_kandev",
+    "description": "State that the current handoff still holds for the latest plan revision, after checking it against that plan. Clears handoff_stale. If the handoff no longer holds, write a new one instead.",
+    "input_schema": {
+      "properties": {
+        "document_key": {
+          "description": "Key of the current handoff document.",
+          "type": "string"
+        },
+        "plan_revision": {
+          "description": "The latest plan revision, which you checked the handoff against.",
+          "type": "number"
+        },
+        "summary": {
+          "description": "What changed in the plan and why the handoff still holds. Appended to the handoff.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
         }
       },
       "required": [
-        "findings"
+        "document_key",
+        "plan_revision",
+        "summary"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+task-title",
+    "name": "record_contract_authorization_kandev",
+    "description": "Record that the user allowed or denied one kind of action. Cite the message in which they said so. A new record replaces the earlier one for that kind.",
+    "input_schema": {
+      "properties": {
+        "decision": {
+          "description": "What the user decided.",
+          "enum": [
+            "allowed",
+            "denied"
+          ],
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "kind": {
+          "description": "Kind of action.",
+          "enum": [
+            "commit",
+            "push",
+            "production",
+            "heavy_tests",
+            "network"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "description": "Limits the user set, for example one repository or command.",
+          "type": "string"
+        },
+        "source_id": {
+          "description": "ID of the user message that decides it.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "kind",
+        "decision",
+        "source_id"
       ],
       "type": "object"
     }
@@ -18904,6 +20465,32 @@
       },
       "required": [
         "session_id"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+task-title",
+    "name": "set_contract_resume_point_kandev",
+    "description": "Set the one place where the next agent continues. Replaces the earlier resume point.",
+    "input_schema": {
+      "properties": {
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "resume_point": {
+          "description": "The next concrete action, with file paths or increment IDs.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "resume_point"
       ],
       "type": "object"
     }
@@ -19100,6 +20687,36 @@
   },
   {
     "surface": "kanban-task+task-title",
+    "name": "update_review_finding_kandev",
+    "description": "Resolve or dismiss an addressed review finding on this task. Use only after implementing and verifying the fix (or explicitly deciding it is not actionable). The disposition is recorded in conduct history. task_id defaults to the current task and may target another task within your reach.",
+    "input_schema": {
+      "properties": {
+        "finding_id": {
+          "description": "The review finding ID to update.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Set resolved when the fix is verified, or dismissed when the finding is explicitly not actionable.",
+          "enum": [
+            "resolved",
+            "dismissed"
+          ],
+          "type": "string"
+        },
+        "task_id": {
+          "description": "The task ID that owns the finding. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "finding_id",
+        "status"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "kanban-task+task-title",
     "name": "update_task_kandev",
     "description": "Update an existing task.",
     "input_schema": {
@@ -19195,7 +20812,7 @@
   {
     "surface": "kanban-task+task-title",
     "name": "write_task_document_kandev",
-    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here.",
+    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here. Writing type handoff makes that document the task's current\nhandoff and marks the earlier one superseded. The key task-contract is read-only.",
     "input_schema": {
       "properties": {
         "content": {
@@ -19215,13 +20832,47 @@
           "type": "string"
         },
         "type": {
-          "description": "Optional document type (plan, spec, notes, review, spike, custom); defaults to 'custom'.",
+          "description": "Optional document type (plan, spec, notes, review, spike, handoff, custom); defaults to 'custom'.",
           "type": "string"
         }
       },
       "required": [
         "document_key",
         "content"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "office-task",
+    "name": "add_contract_constraint_kandev",
+    "description": "Record a rule the user stated. With message_id, text must be an exact quote from that user message. Without it the rule is stored as unverified until the user confirms it in the web UI.",
+    "input_schema": {
+      "properties": {
+        "claimed_source": {
+          "description": "Where the text came from when no message_id exists, for example opencode:msg_123.",
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "message_id": {
+          "description": "Kandev message the user sent to this task.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The user's words, quoted exactly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "text"
       ],
       "type": "object"
     }
@@ -19477,6 +21128,21 @@
   },
   {
     "surface": "office-task",
+    "name": "get_task_contract_kandev",
+    "description": "Read the task contract: the objective, the user's constraints quoted from their messages, what is authorized (commit, push, production, heavy tests, network) and the current plan state. A kind that is not listed as allowed is not authorized.",
+    "input_schema": {
+      "properties": {
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "office-task",
     "name": "get_task_document_kandev",
     "description": "Fetch a single task document (with content). Same access rules as list_task_documents_kandev:\nself, ancestors, descendants in the same workspace, or siblings with a shared non-empty parent.",
     "input_schema": {
@@ -19573,6 +21239,10 @@
     "description": "List documents for a task (key + title + author + size; no content).\nAllowed for the current task itself, the current task's ancestors/descendants in the same workspace,\nand siblings sharing a non-empty parent. Returns access_denied for unrelated tasks.",
     "input_schema": {
       "properties": {
+        "include_superseded": {
+          "description": "Include handoffs that a newer one replaced. Defaults to false; superseded_hidden counts them.",
+          "type": "boolean"
+        },
         "task_id": {
           "description": "Target task to list documents for. Defaults to the current task.",
           "type": "string"
@@ -19605,6 +21275,88 @@
         }
       },
       "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "office-task",
+    "name": "reconcile_handoff_kandev",
+    "description": "State that the current handoff still holds for the latest plan revision, after checking it against that plan. Clears handoff_stale. If the handoff no longer holds, write a new one instead.",
+    "input_schema": {
+      "properties": {
+        "document_key": {
+          "description": "Key of the current handoff document.",
+          "type": "string"
+        },
+        "plan_revision": {
+          "description": "The latest plan revision, which you checked the handoff against.",
+          "type": "number"
+        },
+        "summary": {
+          "description": "What changed in the plan and why the handoff still holds. Appended to the handoff.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_key",
+        "plan_revision",
+        "summary"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "office-task",
+    "name": "record_contract_authorization_kandev",
+    "description": "Record that the user allowed or denied one kind of action. Cite the message in which they said so. A new record replaces the earlier one for that kind.",
+    "input_schema": {
+      "properties": {
+        "decision": {
+          "description": "What the user decided.",
+          "enum": [
+            "allowed",
+            "denied"
+          ],
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "kind": {
+          "description": "Kind of action.",
+          "enum": [
+            "commit",
+            "push",
+            "production",
+            "heavy_tests",
+            "network"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "description": "Limits the user set, for example one repository or command.",
+          "type": "string"
+        },
+        "source_id": {
+          "description": "ID of the user message that decides it.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "kind",
+        "decision",
+        "source_id"
+      ],
       "type": "object"
     }
   },
@@ -19681,6 +21433,32 @@
         "revision_id",
         "expected_version",
         "expected_revision_version"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "office-task",
+    "name": "set_contract_resume_point_kandev",
+    "description": "Set the one place where the next agent continues. Replaces the earlier resume point.",
+    "input_schema": {
+      "properties": {
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "resume_point": {
+          "description": "The next concrete action, with file paths or increment IDs.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "resume_point"
       ],
       "type": "object"
     }
@@ -19822,7 +21600,7 @@
   {
     "surface": "office-task",
     "name": "write_task_document_kandev",
-    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here.",
+    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here. Writing type handoff makes that document the task's current\nhandoff and marks the earlier one superseded. The key task-contract is read-only.",
     "input_schema": {
       "properties": {
         "content": {
@@ -19842,13 +21620,47 @@
           "type": "string"
         },
         "type": {
-          "description": "Optional document type (plan, spec, notes, review, spike, custom); defaults to 'custom'.",
+          "description": "Optional document type (plan, spec, notes, review, spike, handoff, custom); defaults to 'custom'.",
           "type": "string"
         }
       },
       "required": [
         "document_key",
         "content"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "office-task+delegated-approvals",
+    "name": "add_contract_constraint_kandev",
+    "description": "Record a rule the user stated. With message_id, text must be an exact quote from that user message. Without it the rule is stored as unverified until the user confirms it in the web UI.",
+    "input_schema": {
+      "properties": {
+        "claimed_source": {
+          "description": "Where the text came from when no message_id exists, for example opencode:msg_123.",
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "message_id": {
+          "description": "Kandev message the user sent to this task.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        },
+        "text": {
+          "description": "The user's words, quoted exactly.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "text"
       ],
       "type": "object"
     }
@@ -20140,6 +21952,21 @@
   },
   {
     "surface": "office-task+delegated-approvals",
+    "name": "get_task_contract_kandev",
+    "description": "Read the task contract: the objective, the user's constraints quoted from their messages, what is authorized (commit, push, production, heavy tests, network) and the current plan state. A kind that is not listed as allowed is not authorized.",
+    "input_schema": {
+      "properties": {
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "office-task+delegated-approvals",
     "name": "get_task_document_kandev",
     "description": "Fetch a single task document (with content). Same access rules as list_task_documents_kandev:\nself, ancestors, descendants in the same workspace, or siblings with a shared non-empty parent.",
     "input_schema": {
@@ -20246,6 +22073,10 @@
     "description": "List documents for a task (key + title + author + size; no content).\nAllowed for the current task itself, the current task's ancestors/descendants in the same workspace,\nand siblings sharing a non-empty parent. Returns access_denied for unrelated tasks.",
     "input_schema": {
       "properties": {
+        "include_superseded": {
+          "description": "Include handoffs that a newer one replaced. Defaults to false; superseded_hidden counts them.",
+          "type": "boolean"
+        },
         "task_id": {
           "description": "Target task to list documents for. Defaults to the current task.",
           "type": "string"
@@ -20278,6 +22109,88 @@
         }
       },
       "required": [],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "office-task+delegated-approvals",
+    "name": "reconcile_handoff_kandev",
+    "description": "State that the current handoff still holds for the latest plan revision, after checking it against that plan. Clears handoff_stale. If the handoff no longer holds, write a new one instead.",
+    "input_schema": {
+      "properties": {
+        "document_key": {
+          "description": "Key of the current handoff document.",
+          "type": "string"
+        },
+        "plan_revision": {
+          "description": "The latest plan revision, which you checked the handoff against.",
+          "type": "number"
+        },
+        "summary": {
+          "description": "What changed in the plan and why the handoff still holds. Appended to the handoff.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "document_key",
+        "plan_revision",
+        "summary"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "office-task+delegated-approvals",
+    "name": "record_contract_authorization_kandev",
+    "description": "Record that the user allowed or denied one kind of action. Cite the message in which they said so. A new record replaces the earlier one for that kind.",
+    "input_schema": {
+      "properties": {
+        "decision": {
+          "description": "What the user decided.",
+          "enum": [
+            "allowed",
+            "denied"
+          ],
+          "type": "string"
+        },
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "kind": {
+          "description": "Kind of action.",
+          "enum": [
+            "commit",
+            "push",
+            "production",
+            "heavy_tests",
+            "network"
+          ],
+          "type": "string"
+        },
+        "scope": {
+          "description": "Limits the user set, for example one repository or command.",
+          "type": "string"
+        },
+        "source_id": {
+          "description": "ID of the user message that decides it.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "kind",
+        "decision",
+        "source_id"
+      ],
       "type": "object"
     }
   },
@@ -20354,6 +22267,32 @@
         "revision_id",
         "expected_version",
         "expected_revision_version"
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "surface": "office-task+delegated-approvals",
+    "name": "set_contract_resume_point_kandev",
+    "description": "Set the one place where the next agent continues. Replaces the earlier resume point.",
+    "input_schema": {
+      "properties": {
+        "expected_revision": {
+          "description": "Contract revision you read; 0 when none is stored yet. A different current revision returns contract_conflict.",
+          "type": "number"
+        },
+        "resume_point": {
+          "description": "The next concrete action, with file paths or increment IDs.",
+          "type": "string"
+        },
+        "task_id": {
+          "description": "Target task. Defaults to the current task.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "expected_revision",
+        "resume_point"
       ],
       "type": "object"
     }
@@ -20495,7 +22434,7 @@
   {
     "surface": "office-task+delegated-approvals",
     "name": "write_task_document_kandev",
-    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here.",
+    "description": "Create or update a document on a target task. Allowed for the current task itself or any\nancestor (child→parent coordination writes). Sibling and descendant writes are denied — publish\ncoordination docs to the shared parent. Custom document keys are first-class; plan, spec, spike, notes, review,\nand handoff are conventions. Reusing an existing document_key replaces that document (prior\ncontent is kept as revisions); use a new key (e.g. 'spike-2', 'notes-perf') for a separate document of\nthe same type. Investigation/spike reports use document_key 'spike' with type 'spike'; the implementation\nplan belongs to the task-plan tools, not here. Writing type handoff makes that document the task's current\nhandoff and marks the earlier one superseded. The key task-contract is read-only.",
     "input_schema": {
       "properties": {
         "content": {
@@ -20515,7 +22454,7 @@
           "type": "string"
         },
         "type": {
-          "description": "Optional document type (plan, spec, notes, review, spike, custom); defaults to 'custom'.",
+          "description": "Optional document type (plan, spec, notes, review, spike, handoff, custom); defaults to 'custom'.",
           "type": "string"
         }
       },

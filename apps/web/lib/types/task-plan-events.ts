@@ -21,6 +21,7 @@ export type TaskPlanRevisionEventPayload = {
   title: string;
   author_kind: "agent" | "user";
   author_name: string;
+  author_session_id?: string;
   content_length?: number;
   revert_of_revision_id?: string | null;
   workflow_step_id?: string;

@@ -44,6 +44,7 @@ type KanbanTaskShellProps = {
   urlMode?: string;
   documentReferenceId?: string;
   documentReferenceSessionId?: string;
+  documentHeading?: string;
   messageReferenceId?: string;
   messageReferenceSessionId?: string;
   surface?: AppSurface;
@@ -63,6 +64,7 @@ export function KanbanTaskShell({
   urlMode,
   documentReferenceId,
   documentReferenceSessionId,
+  documentHeading,
   messageReferenceId,
   messageReferenceSessionId,
   surface = "task",
@@ -90,6 +92,7 @@ export function KanbanTaskShell({
       initialLayout={initialLayout}
       documentReferenceId={documentReferenceId}
       documentReferenceSessionId={documentReferenceSessionId}
+      documentHeading={documentHeading}
       messageReferenceId={messageReferenceId}
       messageReferenceSessionId={messageReferenceSessionId}
       officeTaskHref={showOfficeLink ? `/office/tasks/${taskId}` : null}

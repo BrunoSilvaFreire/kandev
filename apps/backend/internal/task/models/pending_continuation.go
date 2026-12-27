@@ -1,3 +1,9 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: the stored record of a paused step entry, with its cases and reasons.
+// Caveats: a new reason also needs the web type in http-agents.ts and text in
+// continuation-recovery-card.tsx.
+
 package models
 
 // Continuation cases recorded on a PendingContinuation. They name which
@@ -9,6 +15,9 @@ const (
 	// PendingContinuationCaseManual is a handoff requested explicitly on a move
 	// entry that failed to extract or apply.
 	PendingContinuationCaseManual = "manual"
+	// PendingContinuationCaseStepReset is a step that resets the context on
+	// entry. It has no handoff: a retry resets and then enters the step.
+	PendingContinuationCaseStepReset = "step_reset"
 )
 
 // Why an automatic continuation paused.
@@ -16,6 +25,9 @@ const (
 	PendingContinuationReasonExtractionFailed   = "extraction_failed"
 	PendingContinuationReasonResetFailed        = "reset_failed"
 	PendingContinuationReasonNoAvailableProfile = "no_available_profile"
+	// PendingContinuationReasonRecoveryRequired means an open recovery block
+	// stopped the handoff before the context was reset.
+	PendingContinuationReasonRecoveryRequired = "recovery_required"
 )
 
 // PendingContinuation is the single-slot, server-owned record of an automatic

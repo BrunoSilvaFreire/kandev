@@ -2,6 +2,7 @@ package move
 
 import (
 	"errors"
+	"fmt"
 )
 
 // Stable classification sentinels for move validation. Error messages never
@@ -17,9 +18,9 @@ var (
 	// models.StepRunsOnEntry). Such a step cannot receive a one-shot hand-off,
 	// so the caller must move without options and record the instruction
 	// elsewhere.
-	ErrConflictingEntryRecipient     = errors.New("workflow move entry options choose both a session and a new session")
-	ErrHandoffWithoutDelivery        = errors.New("workflow move handoff has nothing to deliver")
-	ErrRecipientSessionUnavailable   = errors.New("workflow move recipient session is not available")
+	ErrConflictingEntryRecipient    = errors.New("workflow move entry options choose both a session and a new session")
+	ErrHandoffWithoutDelivery       = errors.New("workflow move handoff has nothing to deliver")
+	ErrRecipientSessionUnavailable  = errors.New("workflow move recipient session is not available")
 	ErrEntryTargetIsManual          = errors.New("the target workflow step does not start an agent on entry; omit prompt/entry_options and record the instruction in the task description or plan")
 	ErrMoveConflict                 = errors.New("another workflow move is already pending")
 	ErrPermanentPendingMoveMismatch = errors.New("pending workflow move is permanently invalid")
@@ -63,7 +64,10 @@ func (EntryOptionsNotAllowedError) Unwrap() error {
 // rather than an internal fault. It keeps the transport mappings (WS, HTTP,
 // MCP, transition failure) in one place as new option rules are added.
 func IsEntryOptionValidationError(err error) bool {
+	var stale *HandoffStaleError
 	switch {
+	case errors.As(err, &stale):
+		return true
 	case errors.Is(err, ErrConflictingInstructions),
 		errors.Is(err, ErrEntryOptionsRequireStepChange),
 		errors.Is(err, ErrEntryOptionsUnsupported),
@@ -76,4 +80,17 @@ func IsEntryOptionValidationError(err error) bool {
 	default:
 		return false
 	}
+}
+
+// HandoffStaleError refuses to start work from a handoff that was written for
+// an older plan revision.
+type HandoffStaleError struct {
+	Key             string
+	HandoffRevision int
+	PlanRevision    int
+}
+
+func (e *HandoffStaleError) Error() string {
+	return fmt.Sprintf("handoff_stale: handoff=%d plan=%d. Write a new handoff, or call reconcile_handoff_kandev for %s.",
+		e.HandoffRevision, e.PlanRevision, e.Key)
 }

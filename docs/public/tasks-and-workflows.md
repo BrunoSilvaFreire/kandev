@@ -1221,7 +1221,7 @@ Regular tasks have one shared Markdown plan, not a collection of named documents
 1. In the task workbench, select **Add panel (+) → Plan**.
 2. Write the plan or let an agent write it through task MCP.
 3. Edit it directly. The panel autosaves after 1.5 seconds.
-4. Use plan history to preview, compare, or restore a revision. Restore creates a new revision and keeps earlier history.
+4. Use plan history to preview, compare, or restore a revision. **Compare revisions** in the Plan toolbar opens the current and previous saved revisions with a switchable older revision, unified or split layout, and changed words highlighted within paired lines. Restore creates a new revision and keeps earlier history.
 5. Select plan text to add feedback. Comments appear above every session composer.
    - **Send** includes visible comments in a message to the selected session.
    - **Run** sends only that comment in plan mode to the task's primary session.
@@ -1256,6 +1256,37 @@ to detect intervening edits. Omit both range arguments to read the whole plan;
 never use a fragment as a replacement document. See
 [Read only the relevant part of a plan](automation-and-mcp.md#read-only-the-relevant-part-of-a-plan)
 for bounds, pagination, and a fragment-edit example.
+
+### Browse documents and link to a section
+
+The **Documents** panel lists the task plan and its task documents. Search
+current saved text or metadata, combine type, revision state, source session and
+author filters, and sort the results. Each row shows the title and revision,
+readable type, status and author badges, relative created and updated times, and
+a source session link when the producing session is authorized. Open Documents
+and Review refresh after a document is saved, published or deleted while keeping
+your current search and filters. Plan history and document revision history
+offer the same metadata search, filters, sorting and status badges.
+
+When a plan or design refers to a specific section of another task document,
+link that section instead of only the document root. Use the task tools to get
+the actual task, producing session and persisted document IDs, then write a
+Markdown link with the section heading slug:
+
+```markdown
+Use the [technical design's Catalog projection](kandev://task/<task_id>/session/<session_id>/document/<document_id>#catalog-projection) to interpret the document list.
+Failure handling is recorded under [Transaction boundaries](kandev://task/<task_id>/session/<session_id>/document/<document_id>#transaction-boundaries).
+```
+
+The heading slug is the lowercase, hyphenated heading text. Keep meaningful
+headings stable as a section evolves, update links in the same change when a
+heading moves or is renamed, and avoid ordinal or duplicate headings as link
+targets. Following a section link opens the authorized document and focuses the
+heading on desktop and phone. If the heading was removed, the document opens at
+the top with **Section unavailable**. When producing provenance is unavailable,
+use a verified HTTPS repository permalink with a heading fragment when one
+exists, or fall back to the document root link. The shared task context, Plan
+mode and the Role Pipeline Architect guidance teach the same rules.
 
 ### Protect agent plan writes
 

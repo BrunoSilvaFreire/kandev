@@ -18,6 +18,8 @@ export type TaskCompletionEvidence = {
   reference?: string;
 };
 
+export type TaskEvidenceLevel = "focused" | "integration" | "browser" | "live";
+
 export type TaskCompletionCriterion = {
   id: string;
   description: string;
@@ -28,6 +30,12 @@ export type TaskCompletionCriterion = {
   verifier_kind?: string;
   verifier_id?: string;
   verified_at?: string | null;
+  required_level?: TaskEvidenceLevel;
+  critical_path?: boolean;
+  state?: "verified" | "waived" | "unverified" | "evidence_stale";
+  /** The user message or approval that waived the criterion. */
+  waived_by_source?: string;
+  waived_at?: string | null;
 };
 
 export type TaskCompletionBlocker = {
@@ -66,6 +74,8 @@ export type TaskCompletionCriterionInput = {
   id: string;
   description: string;
   evidence_subject: Pick<TaskCompletionEvidenceSubject, "kind" | "id">;
+  required_level?: TaskEvidenceLevel;
+  critical_path?: boolean;
 };
 
 export type SetTaskCompletionCriteriaRequest = {

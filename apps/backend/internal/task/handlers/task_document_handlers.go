@@ -4,35 +4,182 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/kandev/kandev/internal/authz"
 	"github.com/kandev/kandev/internal/task/dto"
 	"github.com/kandev/kandev/internal/task/models"
-	"github.com/kandev/kandev/internal/task/planws"
 	"github.com/kandev/kandev/internal/task/service"
 	ws "github.com/kandev/kandev/pkg/websocket"
 )
 
+const maxCatalogQueryRunes = 256
+
+type taskDocumentCatalogRequest struct {
+	TaskID string `json:"task_id"`
+	Query  string `json:"query,omitempty"`
+}
+
+type taskDocumentCatalogResponse struct {
+	Groups           []dto.TaskDocumentCatalogGroupDTO `json:"groups"`
+	ContentMatchKeys *[]string                         `json:"content_match_keys,omitempty"`
+}
+
+// documentSessionResolver memoizes scoped session reads for one catalog or
+// document request so repeated rows from the same source session share one
+// authorization lookup.
+type documentSessionResolver struct {
+	ctx      context.Context
+	service  *service.Service
+	sessions map[string]*models.TaskSession
+}
+
+func newDocumentSessionResolver(ctx context.Context, svc *service.Service) *documentSessionResolver {
+	return &documentSessionResolver{ctx: ctx, service: svc, sessions: make(map[string]*models.TaskSession)}
+}
+
+func (r *documentSessionResolver) session(sessionID string) *models.TaskSession {
+	if r.service == nil || sessionID == "" {
+		return nil
+	}
+	if cached, ok := r.sessions[sessionID]; ok {
+		return cached
+	}
+	session, err := r.service.GetTaskSession(r.ctx, sessionID)
+	if err != nil || session == nil {
+		r.sessions[sessionID] = nil
+		return nil
+	}
+	r.sessions[sessionID] = session
+	return session
+}
+
+func (r *documentSessionResolver) projectEntry(entry *service.DocumentCatalogEntry) {
+	if entry.SourceSessionID == nil {
+		entry.SourceTaskID = nil
+		return
+	}
+	session := r.session(*entry.SourceSessionID)
+	if session == nil || session.TaskID == "" {
+		entry.SourceTaskID = nil
+		return
+	}
+	if entry.IsPlan {
+		// Plan rows derive the producing task from the recorded session row,
+		// never from the viewed task or current session.
+		taskID := session.TaskID
+		entry.SourceTaskID = &taskID
+		return
+	}
+	if entry.SourceTaskID == nil || *entry.SourceTaskID != session.TaskID {
+		entry.SourceTaskID = nil
+	}
+}
+
+func (r *documentSessionResolver) projectDetail(detail *dto.TaskDocumentDetailDTO, isPlan bool) {
+	if detail.SourceSessionID == nil {
+		detail.SourceTaskID = nil
+		return
+	}
+	session := r.session(*detail.SourceSessionID)
+	if session == nil || session.TaskID == "" {
+		detail.SourceTaskID = nil
+		return
+	}
+	if isPlan {
+		taskID := session.TaskID
+		detail.SourceTaskID = &taskID
+		return
+	}
+	if detail.SourceTaskID == nil || *detail.SourceTaskID != session.TaskID {
+		detail.SourceTaskID = nil
+	}
+}
+
+func (r *documentSessionResolver) projectRevision(rev *dto.TaskDocumentRevisionDTO, isPlan bool) {
+	if rev == nil {
+		return
+	}
+	if rev.SourceSessionID == nil {
+		rev.SourceTaskID = nil
+		return
+	}
+	session := r.session(*rev.SourceSessionID)
+	if session == nil || session.TaskID == "" {
+		rev.SourceTaskID = nil
+		return
+	}
+	if isPlan {
+		taskID := session.TaskID
+		rev.SourceTaskID = &taskID
+		return
+	}
+	if rev.SourceTaskID == nil || *rev.SourceTaskID != session.TaskID {
+		rev.SourceTaskID = nil
+	}
+}
+
+func (h *TaskHandlers) authorizeDocumentTask(ctx context.Context, taskID string) bool {
+	if h.service == nil {
+		return false
+	}
+	if err := h.service.AuthorizeTaskScope(ctx, taskID, authz.ScopeWorkspaceRead); err != nil {
+		return false
+	}
+	task, err := h.service.GetTask(ctx, taskID)
+	return err == nil && task != nil
+}
+
 // wsListTaskDocumentsCatalog returns the metadata-only merged catalog of the
 // authoritative Plan and general task documents, grouped by the producing
-// session of each entry's latest revision.
+// session of each entry's latest revision. A nonempty query also returns the
+// keys whose current saved head body contains the literal query.
 func (h *TaskHandlers) wsListTaskDocumentsCatalog(ctx context.Context, msg *ws.Message) (*ws.Message, error) {
-	var req planws.TaskIDRequest
+	var req taskDocumentCatalogRequest
 	if err := json.Unmarshal(msg.Payload, &req); err != nil {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeBadRequest, "Invalid payload: "+err.Error(), nil)
+	}
+	if req.TaskID == "" {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
+	}
+	query := strings.TrimSpace(req.Query)
+	if utf8.RuneCountInString(query) > maxCatalogQueryRunes {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "query must be at most 256 characters", nil)
+	}
+	if !h.authorizeDocumentTask(ctx, req.TaskID) {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Task documents unavailable", nil)
 	}
 	if h.documentCatalog == nil {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "document catalog is unavailable", nil)
 	}
-	groups, err := h.documentCatalog.CatalogGrouped(ctx, req.TaskID)
+	result, err := h.documentCatalog.CatalogWithOptions(ctx, req.TaskID, service.DocumentCatalogOptions{Query: query})
 	if err != nil {
 		return documentError(msg, err, "Failed to list task documents")
 	}
-	out := make([]dto.TaskDocumentCatalogGroupDTO, 0, len(groups))
-	for _, group := range groups {
-		out = append(out, dto.DocumentCatalogGroupFromService(group))
+	resolver := newDocumentSessionResolver(ctx, h.service)
+	groups := make([]dto.TaskDocumentCatalogGroupDTO, 0, len(result.Groups))
+	for _, group := range result.Groups {
+		entries := make([]service.DocumentCatalogEntry, len(group.Entries))
+		copy(entries, group.Entries)
+		for i := range entries {
+			resolver.projectEntry(&entries[i])
+		}
+		groups = append(groups, dto.DocumentCatalogGroupFromService(service.DocumentCatalogGroup{
+			SessionID: group.SessionID,
+			Entries:   entries,
+		}))
 	}
-	return ws.NewResponse(msg.ID, msg.Action, map[string]interface{}{"groups": out})
+	resp := taskDocumentCatalogResponse{Groups: groups}
+	if query != "" {
+		keys := result.ContentMatchKeys
+		if keys == nil {
+			keys = []string{}
+		}
+		resp.ContentMatchKeys = &keys
+	}
+	return ws.NewResponse(msg.ID, msg.Action, resp)
 }
 
 func (h *TaskHandlers) wsResolveTaskDocumentReference(ctx context.Context, msg *ws.Message) (*ws.Message, error) {
@@ -58,6 +205,182 @@ func (h *TaskHandlers) wsResolveTaskDocumentReference(ctx context.Context, msg *
 	return ws.NewResponse(msg.ID, msg.Action, map[string]string{"key": key, "title": title})
 }
 
+type taskDocumentSourceMessageRequest struct {
+	TaskID         string `json:"task_id"`
+	Key            string `json:"key"`
+	RevisionID     string `json:"revision_id,omitempty"`
+	RevisionNumber int    `json:"revision_number,omitempty"`
+}
+
+type artifactSourceRevision struct {
+	SessionID    string
+	SourceTaskID string
+	TargetTaskID string
+	PublishedAt  time.Time
+}
+
+// wsResolveTaskDocumentSourceMessage locates the producing session's tool
+// invocation that published a saved document or plan revision. Authorization
+// covers both the viewed task and the recorded source session; unavailable or
+// mismatched provenance stays indistinguishable from a missing message.
+func (h *TaskHandlers) wsResolveTaskDocumentSourceMessage(ctx context.Context, msg *ws.Message) (*ws.Message, error) {
+	var req taskDocumentSourceMessageRequest
+	if err := json.Unmarshal(msg.Payload, &req); err != nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeBadRequest, "Invalid payload: "+err.Error(), nil)
+	}
+	if req.TaskID == "" {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
+	}
+	if req.Key == "" {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "key is required", nil)
+	}
+	if h.service == nil || h.service.AuthorizeTaskScope(ctx, req.TaskID, authz.ScopeWorkspaceRead) != nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Task documents unavailable", nil)
+	}
+	isPlan := req.Key == service.PlanDocumentKey
+	rev, err := h.resolveArtifactSourceRevision(ctx, req, isPlan)
+	if err != nil {
+		return sourceMessageError(msg, err)
+	}
+	session, err := h.service.GetTaskSession(ctx, rev.SessionID)
+	if err != nil || session == nil || session.TaskID == "" {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Source message unavailable", nil)
+	}
+	if rev.SourceTaskID != "" && session.TaskID != rev.SourceTaskID {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Source message unavailable", nil)
+	}
+	message, err := h.service.ResolveArtifactPublishMessage(ctx, service.ArtifactPublishMessageRequest{
+		SessionID:     session.ID,
+		SessionTaskID: session.TaskID,
+		TargetTaskID:  rev.TargetTaskID,
+		DocumentKey:   req.Key,
+		IsPlan:        isPlan,
+		PublishedAt:   rev.PublishedAt,
+	})
+	if err != nil {
+		return sourceMessageError(msg, err)
+	}
+	return ws.NewResponse(msg.ID, msg.Action, map[string]string{
+		"message_id": message.ID,
+		"session_id": session.ID,
+		"task_id":    session.TaskID,
+	})
+}
+
+func (h *TaskHandlers) resolveArtifactSourceRevision(
+	ctx context.Context,
+	req taskDocumentSourceMessageRequest,
+	isPlan bool,
+) (artifactSourceRevision, error) {
+	if isPlan {
+		return h.resolvePlanSourceRevision(ctx, req)
+	}
+	return h.resolveDocumentSourceRevision(ctx, req)
+}
+
+func (h *TaskHandlers) resolvePlanSourceRevision(
+	ctx context.Context,
+	req taskDocumentSourceMessageRequest,
+) (artifactSourceRevision, error) {
+	if h.planService == nil {
+		return artifactSourceRevision{}, service.ErrRevisionNotFound
+	}
+	var (
+		rev *models.TaskPlanRevision
+		err error
+	)
+	switch {
+	case req.RevisionID != "":
+		rev, err = h.planService.GetRevision(ctx, req.RevisionID)
+		if err == nil && rev != nil && rev.TaskID != req.TaskID {
+			return artifactSourceRevision{}, service.ErrRevisionNotFound
+		}
+	case req.RevisionNumber > 0:
+		rev, err = h.findPlanRevisionByNumber(ctx, req.TaskID, req.RevisionNumber)
+	default:
+		rev, err = h.planService.GetLatestRevision(ctx, req.TaskID)
+	}
+	if err != nil || rev == nil || rev.AuthorSessionID == "" {
+		if err != nil {
+			return artifactSourceRevision{}, err
+		}
+		return artifactSourceRevision{}, service.ErrArtifactSourceMessageNotFound
+	}
+	return artifactSourceRevision{
+		SessionID:    rev.AuthorSessionID,
+		TargetTaskID: rev.TaskID,
+		PublishedAt:  rev.UpdatedAt,
+	}, nil
+}
+
+func (h *TaskHandlers) findPlanRevisionByNumber(
+	ctx context.Context,
+	taskID string,
+	number int,
+) (*models.TaskPlanRevision, error) {
+	revisions, err := h.planService.ListRevisions(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	for _, rev := range revisions {
+		if rev != nil && rev.RevisionNumber == number {
+			return rev, nil
+		}
+	}
+	return nil, service.ErrRevisionNotFound
+}
+
+func (h *TaskHandlers) resolveDocumentSourceRevision(
+	ctx context.Context,
+	req taskDocumentSourceMessageRequest,
+) (artifactSourceRevision, error) {
+	if h.documentService == nil {
+		return artifactSourceRevision{}, service.ErrDocumentNotFound
+	}
+	var (
+		rev *models.TaskDocumentRevision
+		err error
+	)
+	switch {
+	case req.RevisionID != "":
+		rev, err = h.documentService.GetRevision(ctx, req.TaskID, req.Key, req.RevisionID)
+	case req.RevisionNumber > 0:
+		rev, err = h.documentService.GetRevisionByNumber(ctx, req.TaskID, req.Key, req.RevisionNumber)
+	default:
+		rev, err = h.documentService.GetLatestDocumentRevision(ctx, req.TaskID, req.Key)
+	}
+	if err != nil || rev == nil {
+		if err != nil {
+			return artifactSourceRevision{}, err
+		}
+		return artifactSourceRevision{}, service.ErrDocumentNotFound
+	}
+	if rev.SourceSessionID == nil || *rev.SourceSessionID == "" ||
+		rev.SourceTaskID == nil || *rev.SourceTaskID == "" {
+		return artifactSourceRevision{}, service.ErrArtifactSourceMessageNotFound
+	}
+	return artifactSourceRevision{
+		SessionID:    *rev.SourceSessionID,
+		SourceTaskID: *rev.SourceTaskID,
+		TargetTaskID: rev.TaskID,
+		PublishedAt:  rev.UpdatedAt,
+	}, nil
+}
+
+func sourceMessageError(msg *ws.Message, err error) (*ws.Message, error) {
+	switch {
+	case errors.Is(err, service.ErrArtifactSourceMessageNotFound),
+		errors.Is(err, service.ErrDocumentNotFound),
+		errors.Is(err, service.ErrRevisionNotFound),
+		errors.Is(err, service.ErrTaskIDRequired),
+		errors.Is(err, service.ErrDocumentTaskRequired),
+		errors.Is(err, service.ErrDocumentKeyRequired):
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Source message unavailable", nil)
+	default:
+		return documentError(msg, err, "Failed to resolve source message")
+	}
+}
+
 // wsGetTaskDocument returns a selected document's content plus the latest
 // revision's provenance. The synthetic Plan key resolves through the plan
 // service so the Plan panel keeps one authoritative source.
@@ -74,6 +397,9 @@ func (h *TaskHandlers) wsGetTaskDocument(ctx context.Context, msg *ws.Message) (
 	}
 	if req.Key == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "key is required", nil)
+	}
+	if h.service == nil || h.service.AuthorizeTaskScope(ctx, req.TaskID, authz.ScopeWorkspaceRead) != nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Task documents unavailable", nil)
 	}
 
 	if req.Key == service.PlanDocumentKey {
@@ -93,7 +419,10 @@ func (h *TaskHandlers) wsGetTaskDocument(ctx context.Context, msg *ws.Message) (
 	if err != nil {
 		return documentError(msg, err, "Failed to get task document")
 	}
-	return ws.NewResponse(msg.ID, msg.Action, dto.DocumentDetailFromModels(doc, latest))
+	detail := dto.DocumentDetailFromModels(doc, latest)
+	resolver := newDocumentSessionResolver(ctx, h.service)
+	resolver.projectDetail(&detail, false)
+	return ws.NewResponse(msg.ID, msg.Action, detail)
 }
 
 func (h *TaskHandlers) taskDocumentPlanDetail(ctx context.Context, msg *ws.Message, taskID string) (*ws.Message, error) {
@@ -107,28 +436,20 @@ func (h *TaskHandlers) taskDocumentPlanDetail(ctx context.Context, msg *ws.Messa
 	if plan == nil {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Plan not found", nil)
 	}
-	revisions, err := h.planService.ListRevisions(ctx, taskID)
+	latest, err := h.planService.GetLatestRevision(ctx, taskID)
 	if err != nil {
 		return documentError(msg, err, "Failed to get task plan")
 	}
-	var latest *models.TaskPlanRevision
-	if len(revisions) > 0 {
-		latest = revisions[0]
-	}
-	return ws.NewResponse(msg.ID, msg.Action, dto.PlanDetailFromModel(plan, latest))
+	detail := dto.PlanDetailFromModel(plan, latest)
+	resolver := newDocumentSessionResolver(ctx, h.service)
+	resolver.projectDetail(&detail, true)
+	return ws.NewResponse(msg.ID, msg.Action, detail)
 }
 
 // latestDocumentRevision returns the newest revision for a general document,
 // or nil when none exist.
 func (h *TaskHandlers) latestDocumentRevision(ctx context.Context, taskID, key string) (*models.TaskDocumentRevision, error) {
-	revisions, err := h.documentService.ListRevisions(ctx, taskID, key, 1)
-	if err != nil {
-		return nil, err
-	}
-	if len(revisions) == 0 {
-		return nil, nil
-	}
-	return revisions[0], nil
+	return h.documentService.GetLatestDocumentRevision(ctx, taskID, key)
 }
 
 // wsListTaskDocumentRevisions returns one bounded, cursor-paginated page of
@@ -151,6 +472,9 @@ func (h *TaskHandlers) wsListTaskDocumentRevisions(ctx context.Context, msg *ws.
 	if req.Key == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "key is required", nil)
 	}
+	if h.service == nil || h.service.AuthorizeTaskScope(ctx, req.TaskID, authz.ScopeWorkspaceRead) != nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, "Task documents unavailable", nil)
+	}
 	limit := service.NormalizeDocumentRevisionPageSize(req.Limit)
 	if req.Key == service.PlanDocumentKey {
 		return h.taskDocumentPlanRevisions(ctx, msg, req.TaskID, req.BeforeRevision, limit)
@@ -162,9 +486,12 @@ func (h *TaskHandlers) wsListTaskDocumentRevisions(ctx context.Context, msg *ws.
 	if err != nil {
 		return documentError(msg, err, "Failed to list task document revisions")
 	}
+	resolver := newDocumentSessionResolver(ctx, h.service)
 	out := make([]*dto.TaskDocumentRevisionDTO, 0, len(revisions))
 	for _, rev := range revisions {
-		out = append(out, dto.TaskDocumentRevisionFromModel(rev, false))
+		item := dto.TaskDocumentRevisionFromModel(rev, false)
+		resolver.projectRevision(item, false)
+		out = append(out, item)
 	}
 	return ws.NewResponse(msg.ID, msg.Action, map[string]interface{}{"revisions": out})
 }
@@ -189,9 +516,12 @@ func (h *TaskHandlers) taskDocumentPlanRevisions(ctx context.Context, msg *ws.Me
 			break
 		}
 	}
+	resolver := newDocumentSessionResolver(ctx, h.service)
 	out := make([]*dto.TaskDocumentRevisionDTO, 0, len(page))
 	for _, rev := range page {
-		out = append(out, dto.TaskDocumentRevisionFromPlanRevision(rev, false))
+		item := dto.TaskDocumentRevisionFromPlanRevision(rev, false)
+		resolver.projectRevision(item, true)
+		out = append(out, item)
 	}
 	return ws.NewResponse(msg.ID, msg.Action, map[string]interface{}{"revisions": out})
 }

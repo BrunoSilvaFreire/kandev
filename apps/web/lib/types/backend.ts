@@ -509,6 +509,10 @@ export type BackendMessageMap = SessionBackendMessageMap &
       TaskPlanRevisionEventPayload
     >;
     "task.plan.reverted": BackendMessage<"task.plan.reverted", TaskPlanRevisionEventPayload>;
+    "task.document.changed": BackendMessage<
+      "task.document.changed",
+      { task_id: string; document_key: string }
+    >;
     "agent.updated": BackendMessage<"agent.updated", AgentUpdatePayload>;
     "agent.settings.updated": BackendMessage<"agent.settings.updated", AgentSettingsUpdatedPayload>;
     "agent.profile.mcp_config.updated": BackendMessage<

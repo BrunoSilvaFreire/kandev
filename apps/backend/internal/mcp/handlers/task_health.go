@@ -1,3 +1,10 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: MCP tools for task health, profile utilization and resuming a session
+// with a handoff.
+// Connections: recovery blocks are added by task_health_recovery.go.
+// Caveats: error codes match the HTTP route in task/handlers/message_handlers.go.
+
 package handlers
 
 import (
@@ -292,6 +299,8 @@ func (h *Handlers) resumeHandoffErrorResponse(ctx context.Context, msg *ws.Messa
 	case errors.Is(err, orchestrator.ErrSessionNotEligible):
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "not_eligible",
 			map[string]interface{}{"error_code": "not_eligible"})
+	case errors.Is(err, orchestrator.ErrSessionRecoveryRequired):
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeConflict, recoveryRequiredCode, recoveryRequiredDetails(err))
 	case errors.Is(err, orchestrator.ErrInvalidHandoffRequest):
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "invalid_request",
 			map[string]interface{}{"error_code": "invalid_request"})
@@ -317,6 +326,9 @@ type taskHealthSession struct {
 	AgentProfileID string                             `json:"agent_profile_id,omitempty"`
 	LastActivityAt string                             `json:"last_activity_at,omitempty"`
 	Cache          *orchestrator.SessionCacheEstimate `json:"cache,omitempty"`
+	RecoveryBlocks []taskHealthRecoveryBlock          `json:"recovery_blocks,omitempty"`
+	// RecoveryBlocksUnknown means the lookup failed, so an absent list proves nothing.
+	RecoveryBlocksUnknown bool `json:"recovery_blocks_unknown,omitempty"`
 }
 
 type taskHealthPendingQuestion struct {
@@ -404,6 +416,7 @@ func (h *Handlers) taskHealthSessions(ctx context.Context, taskID string) []task
 			estimate := h.sessionHandoffResumer.SessionCacheEstimate(ctx, session.ID)
 			view.Cache = &estimate
 		}
+		h.addRecoveryBlocks(ctx, session, &view)
 		views = append(views, view)
 	}
 	return views

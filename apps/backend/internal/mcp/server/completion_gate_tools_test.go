@@ -313,7 +313,7 @@ func TestCompletionGateA2SetRefusesAbsentIntent(t *testing.T) {
 			// The tool renders the backend message behind its error-code prefix;
 			// the shared conflict wording is the acceptance body.
 			require.Equal(t,
-				"backend error [CONFLICT]: task completion criteria conflict: expected_revision is stale",
+				"backend error [CONFLICT]: task completion criteria conflict: criteria already exist; set replacement_intent=true to replace them; current_revision=1 changed_criteria=none",
 				firstText(t, result))
 
 			gate := journey.requireGateRevision(t, 1)
@@ -371,7 +371,7 @@ func TestCompletionGateA4EnrollRefusesAbsentIntent(t *testing.T) {
 				require.Equal(t, false, journey.backend.lastPayload["replacement_intent"])
 			}
 			require.Equal(t,
-				"backend error [CONFLICT]: task completion criteria conflict: expected_revision is stale",
+				"backend error [CONFLICT]: task completion criteria conflict: criteria already exist; set replacement_intent=true to replace them; current_revision=1 changed_criteria=none",
 				firstText(t, result))
 
 			gate := journey.requireGateRevision(t, 1)
@@ -487,7 +487,8 @@ func TestCompletionGateMissingRevisionAuditedAndSurfacedInBoardResource(t *testi
 	journey := newCompletionGateJourney(t, completionGateJourneyOptions{})
 
 	// Calling verify_task_completion_criterion_kandev without expected_revision must
-	// still reach the backend handler and append gate_write_missing_revision.
+	// still reach the backend handler, which answers with the revision to send. The
+	// correction is not a conduct event.
 	res := callTool(t, journey.server, "verify_task_completion_criterion_kandev", map[string]interface{}{
 		"criterion_id": gateFixtureCriterionID,
 		"evidence": map[string]interface{}{
@@ -497,12 +498,19 @@ func TestCompletionGateMissingRevisionAuditedAndSurfacedInBoardResource(t *testi
 		},
 	})
 	require.True(t, res.IsError)
-	require.Contains(t, firstText(t, res), "expected_revision is required")
+	require.Contains(t, firstText(t, res), "expected_revision is required; current_revision=1")
+
+	// Evidence that was not run is recorded, and the digest projects it.
+	res = callTool(t, journey.server, "verify_task_completion_criterion_kandev", map[string]interface{}{
+		"criterion_id": gateFixtureCriterionID, "expected_revision": 1,
+		"evidence": map[string]interface{}{"summary": "Skipped", "command": "go test ./...", "outcome": "not_run"},
+	})
+	require.True(t, res.IsError)
 
 	events, err := journey.repo.ListConductEvents(context.Background(), gateFixtureTaskID, 10)
 	require.NoError(t, err)
 	require.Len(t, events, 1)
-	require.Equal(t, models.ConductKindGateWriteMissingRevision, events[0].Kind)
+	require.Equal(t, models.ConductKindEvidenceNotRun, events[0].Kind)
 
 	// Producer board digest (tasks://board) projects the same conduct event.
 	contents, err := journey.server.readBoardResource(context.Background(), "tasks://board")
@@ -512,7 +520,8 @@ func TestCompletionGateMissingRevisionAuditedAndSurfacedInBoardResource(t *testi
 	require.NoError(t, json.Unmarshal([]byte(contents[0].(mcpsdk.TextResourceContents).Text), &board))
 	require.Len(t, board.Tasks, 1)
 	require.Len(t, board.Tasks[0].ConductEvents, 1)
-	require.Equal(t, models.ConductKindGateWriteMissingRevision, board.Tasks[0].ConductEvents[0].Kind)
+	require.Equal(t, models.ConductKindEvidenceNotRun, board.Tasks[0].ConductEvents[0].Kind)
+	require.Equal(t, models.ConductClassTelemetry, board.Tasks[0].ConductEvents[0].Class)
 }
 
 func TestOpenItemsAndDelegationRefusalSurfacedInTaskHealthAndBoardResource(t *testing.T) {

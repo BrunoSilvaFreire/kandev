@@ -1217,6 +1217,24 @@ func TestGetTaskPlan_FallsBackToBoundTask(t *testing.T) {
 // rejected (not redirected) when out of reach. LLMs read the tool description
 // first to decide whether cross-task addressing is possible, so this coverage
 // spans plan, walkthrough, and review tools uniformly (not just plan).
+func TestUpdateReviewFinding_ForwardsTaskFindingStatusAndSession(t *testing.T) {
+	backend := &testBackend{response: map[string]interface{}{"finding": map[string]interface{}{"id": "finding-1", "status": "resolved"}}}
+	s := newTaskModeServer(t, backend, "task-A")
+
+	result := callTool(t, s, "update_review_finding_kandev", map[string]interface{}{
+		"finding_id": "finding-1",
+		"status":     "resolved",
+	})
+	assert.False(t, result.IsError)
+	assert.Equal(t, ws.ActionMCPUpdateReviewFinding, backend.lastAction)
+	payload, ok := backend.lastPayload.(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "task-A", payload["task_id"])
+	assert.Equal(t, "test-session", payload["session_id"])
+	assert.Equal(t, "finding-1", payload["finding_id"])
+	assert.Equal(t, "resolved", payload["status"])
+}
+
 func TestPlanTools_DescriptionsDocumentCrossTaskBehavior(t *testing.T) {
 	s := newTaskModeServer(t, &testBackend{}, "task-A")
 	tools := s.mcpServer.ListTools()
@@ -1230,6 +1248,7 @@ func TestPlanTools_DescriptionsDocumentCrossTaskBehavior(t *testing.T) {
 		"get_walkthrough_kandev",
 		"delete_walkthrough_kandev",
 		"publish_review_findings_kandev",
+		"update_review_finding_kandev",
 	} {
 		tool, ok := tools[name]
 		require.True(t, ok, "tool %q must be registered", name)
@@ -1256,6 +1275,7 @@ func TestTaskScopedTools_TaskIDIsOptional(t *testing.T) {
 		"get_walkthrough_kandev",
 		"delete_walkthrough_kandev",
 		"publish_review_findings_kandev",
+		"update_review_finding_kandev",
 	} {
 		tool, ok := tools[name]
 		require.True(t, ok, "tool %q must be registered", name)

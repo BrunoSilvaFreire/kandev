@@ -1,3 +1,9 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: store session conversations (generations) and their recovery blocks.
+// Caveats: work is refused only for a block of the current generation. Listing by
+// session is for reporting.
+
 package sqlite
 
 import (
@@ -582,6 +588,30 @@ func (r *Repository) ListOpenSessionRecoveryBlocks(
 	if err != nil {
 		return nil, err
 	}
+	return scanSessionRecoveryBlocks(rows)
+}
+
+// ListOpenSessionRecoveryBlocksBySession returns the open blocks of every
+// conversation the session has had, oldest first. Use it for reporting only:
+// admission looks at the current conversation.
+func (r *Repository) ListOpenSessionRecoveryBlocksBySession(
+	ctx context.Context,
+	sessionID string,
+) ([]*models.SessionRecoveryBlock, error) {
+	rows, err := r.ro.QueryxContext(ctx, r.ro.Rebind(`
+		SELECT id, session_id, incarnation_id, expected_generation, reason, state,
+		       consumer_reference, delivery_submission_id, delivery_stream_id, delivery_sequence,
+		       delivery_turn_id, delivery_outcome, authorized_action, created_at, updated_at, resolved_at
+		FROM session_recovery_blocks
+		WHERE session_id = ? AND state = ?
+		ORDER BY created_at, id`), sessionID, models.RecoveryBlockOpen)
+	if err != nil {
+		return nil, err
+	}
+	return scanSessionRecoveryBlocks(rows)
+}
+
+func scanSessionRecoveryBlocks(rows *sqlx.Rows) ([]*models.SessionRecoveryBlock, error) {
 	defer func() { _ = rows.Close() }()
 	blocks := make([]*models.SessionRecoveryBlock, 0)
 	for rows.Next() {

@@ -631,9 +631,30 @@ current task, its ancestors, descendants in the same workspace, and siblings
 sharing a parent, but may only write to itself or an ancestor. Document writes
 never modify the task plan; rapid same-author writes coalesce into one revision.
 
-Task documents are listed in the task's Plan panel below the plan. A document of
-type `spike` renders with a `SPIKE` badge, so a cheap investigation step can
-leave a report the planning step and the human approval gate both read.
+A document of type `handoff` is stamped with the current plan revision and marks
+the task's previous handoff superseded. `list_task_documents_kandev` hides
+superseded handoffs unless `include_superseded` is true. A move or
+`step_complete_kandev` handoff that names a handoff older than the latest plan
+revision is refused with `handoff_stale: handoff=<a> plan=<b>`. Write the handoff
+again, or call `reconcile_handoff_kandev` to state that it still holds.
+
+The read-only document `task-contract` holds the objective, the user's
+constraints, authorizations and the live plan state. `get_task_contract_kandev`
+reads it. `add_contract_constraint_kandev` stores a constraint quoted exactly
+from a message the user sent; without a message it stays unverified until the
+user confirms it in the web UI. `record_contract_authorization_kandev` records
+whether the user allowed `commit`, `push`, `production`, `heavy_tests` or
+`network`; a kind without a record is not authorized. Contract writes take the
+`expected_revision` they were based on. A task with a contract gets it at the
+start of step, resume and handover prompts.
+
+Task documents are listed in the task's Plan panel below the plan and in the
+**Documents** panel. A document of type `spike` renders with a `SPIKE` badge, so
+a cheap investigation step can leave a report the planning step and the human
+approval gate both read. The Documents catalog searches current saved text and
+metadata, and supports type, revision-state, source-session and author filters
+with sorting. Open Documents and Review refresh after a save, publication or
+delete while keeping your current search and filters.
 
 Writing to an existing `document_key` replaces that document and keeps its
 history as revisions; use a new key (for example `spike-2`) for a separate
@@ -641,6 +662,25 @@ document of the same type. To supersede a task plan without merging into the
 previous revision, pass `new_revision: true` to `update_task_plan_kandev`: the
 write always appends a revision, so the earlier plan stays readable through
 `get_task_plan_revision_kandev`.
+
+When a plan or technical design refers to a specific section of another task
+document, use a clickable Markdown reference with the persisted provenance and
+the section heading slug:
+
+```markdown
+Use the [technical design's Catalog projection](kandev://task/<task_id>/session/<session_id>/document/<document_id>#catalog-projection) to interpret the document list.
+Failure handling is recorded under [Transaction boundaries](kandev://task/<task_id>/session/<session_id>/document/<document_id>#transaction-boundaries).
+```
+
+Use the actual task, producing session and persisted document IDs returned by
+the task tools, link the document root once for discovery, and keep meaningful
+heading text stable so its slug stays valid. If a heading moves or is renamed,
+update every link to it in the same change. Avoid ordinal headings and duplicate
+headings as link targets. If producing provenance is unavailable, use a verified
+HTTPS repository permalink with a heading fragment when one exists; a root link
+is the fallback when no section URL is available. Section links open the
+authorized document and focus the heading on desktop and phone; a removed
+heading shows **Section unavailable** instead of opening another target.
 
 ### Native rich output
 
@@ -1199,6 +1239,38 @@ snooze, or restore one inbox item with `manage_inbox_item_kandev`:
 or `24h` (default `4h`). Restore is idempotent. The tool uses the same
 authorization, per-user sidecar, and durations as the web Inbox.
 
+### Evidence, review verdicts, and follow-up issues
+
+A completion criterion can carry a `required_level` (`focused`, `integration`,
+`browser`, or `live`; default `focused`) and a `critical_path` flag. Set both with
+`set_task_completion_criteria_kandev`. Lowering a level or removing the flag
+weakens the criterion and needs human confirmation.
+
+`verify_task_completion_criterion_kandev` applies these rules:
+
+- Evidence below the required level is refused with `evidence_level_insufficient`.
+- A cited command that this task never ran is refused with
+  `evidence_command_not_observed` and recorded as a breach. Rewording a command
+  that did run is accepted and recorded as telemetry.
+- A user waiver is stored as `waived`, never as verified. The agent must quote a
+  user message exactly and pass its ID in `waived_by_message_id`.
+- A caller without the gate revision can send the `criterion_revision` it read.
+  The write then succeeds if that criterion has not changed since. A real
+  conflict returns `current_revision` and `changed_criteria`.
+
+`publish_review_findings_kandev` accepts a `verdict`. A `pass` is refused with
+`independent_verification_missing` until the reviewer's own session has evidence
+for every critical-path criterion. A second `changes_requested` verdict asks the
+user how to go on and returns `review_round_limit`; no further round starts until
+the user answers.
+
+`file_review_finding_issue_kandev` opens one GitHub issue, labelled
+`agent-filed`, for a finding published with `plan_scope: "out_of_plan"`. It is
+off by default: set `KANDEV_AGENT_FILED_ISSUES=true` to enable it. Blockers and
+findings about security, data loss, or production safety are refused and belong
+with the user. Kandev writes its own record first, so an issue is never opened
+without one.
+
 ### Delegated approvals (experimental)
 
 `features.delegatedApprovals` (`KANDEV_FEATURES_DELEGATED_APPROVALS`) is off in
@@ -1329,6 +1401,7 @@ Office runs use a smaller MCP surface than regular task-mode sessions. Core regi
 - `edit_task_plan_kandev`, `list_task_plan_revisions_kandev`, `get_task_plan_revision_kandev`, and `restore_task_plan_revision_kandev`;
 - `list_related_tasks_kandev`;
 - `list_task_documents_kandev`, `get_task_document_kandev`, and `write_task_document_kandev`;
+- `get_task_contract_kandev`, `add_contract_constraint_kandev`, `record_contract_authorization_kandev`, `set_contract_resume_point_kandev`, and `reconcile_handoff_kandev`;
 - `show_rich_output_kandev`;
 - `transfer_task_kandev` is available only to a server-attested Office CEO session. It applies the atomic, audited transfer contract above.
 - `step_complete_kandev`, per ADR 0015: Kandev includes its completion instruction, and acts on its signal, only on Office steps whose auto-advance action explicitly requires that signal (office-default's `work` step is one such step).

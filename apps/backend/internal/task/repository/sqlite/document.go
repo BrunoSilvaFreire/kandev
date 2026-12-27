@@ -43,12 +43,14 @@ func (r *Repository) GetDocument(ctx context.Context, taskID, key string) (*mode
 	doc := &models.TaskDocument{}
 	err := r.ro.QueryRowContext(ctx, r.ro.Rebind(`
 		SELECT id, task_id, key, type, title, content, author_kind, author_name,
-		       filename, mime_type, size_bytes, disk_path, created_at, updated_at
+		       filename, mime_type, size_bytes, disk_path, created_at, updated_at,
+		       plan_revision, reconciled_plan_revision, contract_revision, superseded_by
 		FROM task_documents WHERE task_id = ? AND key = ?
 	`), taskID, key).Scan(
 		&doc.ID, &doc.TaskID, &doc.Key, &doc.Type, &doc.Title, &doc.Content,
 		&doc.AuthorKind, &doc.AuthorName, &doc.Filename, &doc.MimeType,
 		&doc.SizeBytes, &doc.DiskPath, &doc.CreatedAt, &doc.UpdatedAt,
+		&doc.PlanRevision, &doc.ReconciledPlanRevision, &doc.ContractRevision, &doc.SupersededBy,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -99,7 +101,8 @@ func (r *Repository) DeleteDocument(ctx context.Context, taskID, key string) err
 func (r *Repository) ListDocuments(ctx context.Context, taskID string) ([]*models.TaskDocument, error) {
 	rows, err := r.ro.QueryContext(ctx, r.ro.Rebind(`
 		SELECT id, task_id, key, type, title, content, author_kind, author_name,
-		       filename, mime_type, size_bytes, disk_path, created_at, updated_at
+		       filename, mime_type, size_bytes, disk_path, created_at, updated_at,
+		       plan_revision, reconciled_plan_revision, contract_revision, superseded_by
 		FROM task_documents WHERE task_id = ? ORDER BY key
 	`), taskID)
 	if err != nil {
@@ -114,6 +117,7 @@ func (r *Repository) ListDocuments(ctx context.Context, taskID string) ([]*model
 			&doc.ID, &doc.TaskID, &doc.Key, &doc.Type, &doc.Title, &doc.Content,
 			&doc.AuthorKind, &doc.AuthorName, &doc.Filename, &doc.MimeType,
 			&doc.SizeBytes, &doc.DiskPath, &doc.CreatedAt, &doc.UpdatedAt,
+			&doc.PlanRevision, &doc.ReconciledPlanRevision, &doc.ContractRevision, &doc.SupersededBy,
 		); err != nil {
 			return nil, fmt.Errorf("scan document: %w", err)
 		}
@@ -261,7 +265,13 @@ func (r *Repository) WriteDocumentRevision(
 	coalesceLatestID *string,
 ) error {
 	upsertHead := func(ctx context.Context, tx *sqlx.Tx, now time.Time) error {
-		return upsertDocumentHead(ctx, tx, r.db, head, now)
+		if err := upsertDocumentHead(ctx, tx, r.db, head, now); err != nil {
+			return err
+		}
+		if head.Type != models.DocumentTypeHandoff {
+			return nil
+		}
+		return stampHandoffInTx(ctx, tx, head.TaskID, head.Key, now)
 	}
 	merge := func(ctx context.Context, tx *sqlx.Tx, id string, now time.Time) error {
 		return mergeDocRevisionInTx(ctx, tx, r.db, rev, id, now)

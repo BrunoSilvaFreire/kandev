@@ -51,6 +51,7 @@ func (s *Server) registerCoreTools() {
 		{tasks, (*Server).registerRelatedTasksTool},
 		{tasks, (*Server).registerStepCompleteTool},
 		{tasks, (*Server).registerTaskDocumentTools},
+		{tasks, (*Server).registerTaskContractTools},
 	}
 	for _, group := range groups {
 		if slices.Contains(group.surfaces, s.profile.Surface) {

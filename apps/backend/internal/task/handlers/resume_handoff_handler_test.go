@@ -1,3 +1,7 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: check the resume and draft handoff routes and their error codes.
+
 package handlers
 
 import (
@@ -182,6 +186,13 @@ func TestHttpResumeWithHandoff_ErrorCodes(t *testing.T) {
 			wantStatus: http.StatusInternalServerError,
 			wantError:  "extraction_failed",
 			wantCode:   "extraction_failed",
+		},
+		{
+			name:       "recovery required",
+			err:        fmt.Errorf("blocked: %w", orchestrator.ErrSessionRecoveryRequired),
+			wantStatus: http.StatusConflict,
+			wantError:  "recovery_required",
+			wantCode:   "recovery_required",
 		},
 		{
 			name:       "context reset failed",

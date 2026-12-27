@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/kandev/kandev/internal/mcp/scope"
 	"github.com/kandev/kandev/internal/review"
 	"github.com/kandev/kandev/internal/task/models"
 	"github.com/kandev/kandev/internal/task/service"
@@ -289,6 +290,108 @@ func TestHandleUpdateReviewFinding(t *testing.T) {
 		resp, err := h.handleUpdateReviewFinding(context.Background(), blank)
 		require.NoError(t, err)
 		assertWSError(t, resp, ws.ErrorCodeValidation)
+	})
+}
+
+func TestHandleMCPUpdateReviewFinding(t *testing.T) {
+	h, reviewSvc, _ := newReviewHandlers(t)
+	seedReviewHandlerTask(t, h, "task-agent-upd")
+	seedReviewHandlerTask(t, h, "task-other")
+	_, findings, err := reviewSvc.PublishFindings(context.Background(), service.PublishFindingsRequest{
+		TaskID: "task-agent-upd",
+		Findings: []service.ReviewFindingInput{{
+			FilePath: "a.go", StartLine: 1, EndLine: 1, Severity: "blocker",
+			Category: "correctness", Title: "Unresolved blocker", Body: "b",
+		}},
+	})
+	require.NoError(t, err)
+	ctx := scope.WithPrincipal(context.Background(), scope.Principal{CallerSessionID: "sess-agent"})
+
+	msg := makeWSMessage(t, ws.ActionMCPUpdateReviewFinding, map[string]interface{}{
+		"task_id": "task-agent-upd", "session_id": "sess-agent",
+		"finding_id": findings[0].ID, "status": "resolved",
+	})
+	resp, err := h.handleMCPUpdateReviewFinding(ctx, msg)
+	require.NoError(t, err)
+	requireWSSuccess(t, resp)
+	updated, err := reviewSvc.GetTaskReview(context.Background(), "task-agent-upd")
+	require.NoError(t, err)
+	require.Equal(t, models.ReviewFindingResolved, updated.Findings[0].Status)
+	events, err := h.taskRepo.(interface {
+		ListConductEvents(context.Context, string, int) ([]*models.ConductEvent, error)
+	}).ListConductEvents(context.Background(), "task-agent-upd", 10)
+	require.NoError(t, err)
+	require.NotEmpty(t, events)
+	require.Equal(t, models.ConductKindReviewFindingResolved, events[0].Kind)
+	require.Equal(t, "sess-agent", events[0].Actor)
+	require.Contains(t, events[0].Detail, findings[0].ID)
+
+	t.Run("dismiss records its own conduct kind", func(t *testing.T) {
+		_, otherFindings, err := reviewSvc.PublishFindings(context.Background(), service.PublishFindingsRequest{
+			TaskID: "task-agent-upd",
+			Findings: []service.ReviewFindingInput{{
+				FilePath: "b.go", StartLine: 1, EndLine: 1, Severity: "minor",
+				Category: "style", Title: "Not actionable", Body: "b",
+			}},
+		})
+		require.NoError(t, err)
+		msg := makeWSMessage(t, ws.ActionMCPUpdateReviewFinding, map[string]interface{}{
+			"task_id": "task-agent-upd", "session_id": "sess-agent",
+			"finding_id": otherFindings[0].ID, "status": "dismissed",
+		})
+		resp, err := h.handleMCPUpdateReviewFinding(ctx, msg)
+		require.NoError(t, err)
+		requireWSSuccess(t, resp)
+		events, err := h.taskRepo.(interface {
+			ListConductEvents(context.Context, string, int) ([]*models.ConductEvent, error)
+		}).ListConductEvents(context.Background(), "task-agent-upd", 10)
+		require.NoError(t, err)
+		require.NotEmpty(t, events)
+		require.Equal(t, models.ConductKindReviewFindingDismissed, events[0].Kind)
+	})
+
+	t.Run("finding from another task is rejected", func(t *testing.T) {
+		_, otherTaskFindings, err := reviewSvc.PublishFindings(context.Background(), service.PublishFindingsRequest{
+			TaskID: "task-other",
+			Findings: []service.ReviewFindingInput{{
+				FilePath: "c.go", StartLine: 1, EndLine: 1, Severity: "minor",
+				Category: "style", Title: "Other task finding", Body: "b",
+			}},
+		})
+		require.NoError(t, err)
+		msg := makeWSMessage(t, ws.ActionMCPUpdateReviewFinding, map[string]interface{}{
+			"task_id": "task-agent-upd", "finding_id": otherTaskFindings[0].ID, "status": "resolved",
+		})
+		resp, err := h.handleMCPUpdateReviewFinding(context.Background(), msg)
+		require.NoError(t, err)
+		assertWSError(t, resp, ws.ErrorCodeNotFound)
+		review, err := reviewSvc.GetTaskReview(context.Background(), "task-other")
+		require.NoError(t, err)
+		require.Equal(t, models.ReviewFindingOpen, review.Findings[0].Status)
+	})
+
+	t.Run("open status is not agent-writable", func(t *testing.T) {
+		msg := makeWSMessage(t, ws.ActionMCPUpdateReviewFinding, map[string]interface{}{
+			"task_id": "task-agent-upd", "finding_id": findings[0].ID, "status": "open",
+		})
+		resp, err := h.handleMCPUpdateReviewFinding(context.Background(), msg)
+		require.NoError(t, err)
+		assertWSError(t, resp, ws.ErrorCodeValidation)
+	})
+
+	t.Run("missing task, finding or status is rejected", func(t *testing.T) {
+		for name, payload := range map[string]map[string]interface{}{
+			"missing task":    {"finding_id": findings[0].ID, "status": "resolved"},
+			"missing finding": {"task_id": "task-agent-upd", "status": "resolved"},
+			"missing status":  {"task_id": "task-agent-upd", "finding_id": findings[0].ID},
+		} {
+			t.Run(name, func(t *testing.T) {
+				msg := makeWSMessage(t, ws.ActionMCPUpdateReviewFinding, payload)
+				resp, err := h.handleMCPUpdateReviewFinding(context.Background(), msg)
+				require.NoError(t, err)
+				assertWSError(t, resp, ws.ErrorCodeValidation)
+			})
+		}
 	})
 }
 

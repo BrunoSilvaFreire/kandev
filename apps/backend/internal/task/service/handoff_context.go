@@ -88,7 +88,7 @@ func appendDocsForRef(ctx context.Context, s *HandoffService, ref RelatedTask, o
 	if err != nil {
 		return out
 	}
-	for _, d := range docs {
+	for _, d := range WithoutSuperseded(docs) {
 		out = append(out, v1.DocumentRef{
 			TaskRef:   toV1Ref(ref),
 			Key:       d.Key,

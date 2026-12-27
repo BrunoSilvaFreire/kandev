@@ -56,6 +56,24 @@ describe("resolveSpaRoute", () => {
       simple: "false",
       mode: "advanced",
     });
+    expect(
+      resolveSpaRoute(
+        "/t/task-2",
+        new URLSearchParams(
+          "documentRef=doc-1&documentSourceSession=sess-1&documentHeading=catalog-projection",
+        ),
+      ),
+    ).toEqual({
+      kind: "taskDetail",
+      taskId: "task-2",
+      sessionId: undefined,
+      layout: null,
+      simple: undefined,
+      mode: undefined,
+      documentReferenceId: "doc-1",
+      documentReferenceSessionId: "sess-1",
+      documentHeading: "catalog-projection",
+    });
   });
 
   it("maps first-class SPA surfaces to their route keys", () => {

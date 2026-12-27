@@ -567,6 +567,23 @@ func backendToolError(err error) *mcp.CallToolResult {
 	return result
 }
 
+// backendToolErrorWithMessage puts the backend's message before its details, for
+// refusals whose details alone do not say what went wrong.
+func backendToolErrorWithMessage(err error) *mcp.CallToolResult {
+	result := backendToolError(err)
+	var backendErr *BackendError
+	if !errors.As(err, &backendErr) || backendErr.Details == nil {
+		return result
+	}
+	for _, key := range []string{"message", "error"} {
+		if _, explained := backendErr.Details[key]; explained {
+			return result
+		}
+	}
+	result.Content = append([]mcp.Content{mcp.NewTextContent(err.Error())}, result.Content...)
+	return result
+}
+
 func taskChangeRequestAutomationToolError(err error) *mcp.CallToolResult {
 	return backendToolError(err)
 }
@@ -1887,15 +1904,17 @@ func (s *Server) publishReviewFindingsHandler() server.ToolHandlerFunc {
 			return mcp.NewToolResultError("task_id is required"), nil
 		}
 		findingsRaw, ok := req.GetArguments()["findings"]
-		if !ok {
+		if !ok && req.GetString("verdict", "") == "" {
 			return mcp.NewToolResultError(
 				"findings is required (array of {file, line, severity, category, title, body} objects)"), nil
 		}
 
 		payload := map[string]interface{}{
-			"task_id":  taskID,
-			"summary":  req.GetString("summary", ""),
-			"findings": findingsRaw,
+			"task_id":    taskID,
+			"summary":    req.GetString("summary", ""),
+			"findings":   findingsRaw,
+			"verdict":    req.GetString("verdict", ""),
+			"session_id": s.sessionID,
 		}
 		var result map[string]interface{}
 		if err := s.backend.RequestPayload(ctx, ws.ActionMCPPublishReviewFindings, payload, &result); err != nil {
@@ -1905,6 +1924,48 @@ func (s *Server) publishReviewFindingsHandler() server.ToolHandlerFunc {
 		}
 		data, _ := json.MarshalIndent(result, "", "  ")
 		return mcp.NewToolResultText(fmt.Sprintf("Review findings published:\n%s", string(data))), nil
+	}
+}
+
+func (s *Server) updateReviewFindingHandler() server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		taskID, err := s.resolveTaskID(req)
+		if err != nil {
+			return mcp.NewToolResultError("task_id is required"), nil
+		}
+		findingID := req.GetString("finding_id", "")
+		status := req.GetString("status", "")
+		if findingID == "" {
+			return mcp.NewToolResultError("finding_id is required"), nil
+		}
+		if status == "" {
+			return mcp.NewToolResultError("status is required"), nil
+		}
+		payload := map[string]interface{}{
+			"task_id":    taskID,
+			"session_id": s.sessionID,
+			"finding_id": findingID,
+			"status":     status,
+		}
+		var result map[string]interface{}
+		if err := s.backend.RequestPayload(ctx, ws.ActionMCPUpdateReviewFinding, payload, &result); err != nil {
+			return mcp.NewToolResultError(err.Error()), nil
+		}
+		data, _ := json.MarshalIndent(result, "", "  ")
+		return mcp.NewToolResultText(fmt.Sprintf("Review finding updated:\n%s", string(data))), nil
+	}
+}
+
+func (s *Server) fileReviewFindingIssueHandler() server.ToolHandlerFunc {
+	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		taskID, err := s.resolveTaskID(req)
+		if err != nil {
+			return mcp.NewToolResultError("task_id is required"), nil
+		}
+		return s.forwardToBackend(ctx, ws.ActionMCPFileReviewFindingIssue, map[string]any{
+			"task_id": taskID, "session_id": s.sessionID,
+			"finding_id": req.GetString("finding_id", ""), "reason": req.GetString("reason", ""),
+		})
 	}
 }
 

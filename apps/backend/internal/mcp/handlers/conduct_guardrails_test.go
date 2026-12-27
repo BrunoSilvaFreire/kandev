@@ -30,6 +30,7 @@ func TestVerifyEvidenceRejectsNotRun(t *testing.T) {
 	ctx := context.Background()
 	seedRunningTask(t, repo, "ws-conduct", "wf-conduct", "task-evidence", "sess-evidence", "step-1")
 	seedApprovedPlanRevisionForTask(t, ctx, db, "task-evidence", "rev-conduct-1")
+	seedGoTestRun(t, repo, "task-evidence", "sess-evidence")
 	h := &Handlers{taskSvc: svc, taskRepo: repo, sessionRepo: repo, workflowCtrl: wfCtrl, logger: testLogger(t).WithFields()}
 
 	msg := makeWSMessage(t, ws.ActionMCPSetTaskCompletionCriteria, map[string]interface{}{
@@ -97,6 +98,7 @@ func TestVerifyEvidenceNormalizesWhitespaceAndRejectsEmptyProof(t *testing.T) {
 	ctx := context.Background()
 	seedRunningTask(t, repo, "ws-conduct-norm", "wf-conduct-norm", "task-evidence-norm", "sess-evidence-norm", "step-1")
 	seedApprovedPlanRevisionForTask(t, ctx, db, "task-evidence-norm", "rev-conduct-norm")
+	seedGoTestRun(t, repo, "task-evidence-norm", "sess-evidence-norm")
 	h := &Handlers{taskSvc: svc, taskRepo: repo, sessionRepo: repo, workflowCtrl: wfCtrl, logger: testLogger(t).WithFields()}
 
 	setMsg := makeWSMessage(t, ws.ActionMCPSetTaskCompletionCriteria, map[string]interface{}{
@@ -239,7 +241,7 @@ func TestStepCompleteBlockedByOpenReviewItem(t *testing.T) {
 }
 
 // @covers AC6
-func TestGateWriteMissingAndStaleRevisionConductEventsAndProducerDigest(t *testing.T) {
+func TestGateRevisionCorrectionsAreNotConductAndEvidenceRefusalsReachTheDigest(t *testing.T) {
 	svc, repo, wfCtrl, _, db := newTestTaskServiceWithWorkflowDB(t)
 	ctx := mcpscope.WithPrincipal(context.Background(), mcpscope.Principal{
 		WorkspaceID:     "ws-conduct-a6",
@@ -249,9 +251,10 @@ func TestGateWriteMissingAndStaleRevisionConductEventsAndProducerDigest(t *testi
 	})
 	seedRunningTask(t, repo, "ws-conduct-a6", "wf-conduct-a6", "task-conduct-a6", "auth-session-a6", "step-1")
 	seedApprovedPlanRevisionForTask(t, ctx, db, "task-conduct-a6", "rev-conduct-a6")
+	seedGoTestRun(t, repo, "task-conduct-a6", "auth-session-a6")
 	h := &Handlers{taskSvc: svc, taskRepo: repo, sessionRepo: repo, workflowCtrl: wfCtrl, logger: testLogger(t).WithFields()}
 
-	// 1. Missing expected_revision records gate_write_missing_revision with authenticated actor.
+	// 1. A missing expected_revision is corrected, not recorded.
 	missingRev := makeWSMessage(t, ws.ActionMCPSetTaskCompletionCriteria, map[string]interface{}{
 		"task_id":          "task-conduct-a6",
 		"plan_revision_id": "rev-conduct-a6",
@@ -272,7 +275,7 @@ func TestGateWriteMissingAndStaleRevisionConductEventsAndProducerDigest(t *testi
 	require.NoError(t, err)
 	require.Equal(t, ws.MessageTypeResponse, resp.Type)
 
-	// 2. Stale expected_revision records evidence_conflict with authenticated actor.
+	// 2. So is a stale one.
 	staleMsg := makeWSMessage(t, ws.ActionMCPVerifyTaskCompletionCriterion, map[string]interface{}{
 		"task_id":           "task-conduct-a6",
 		"expected_revision": 0,
@@ -284,6 +287,21 @@ func TestGateWriteMissingAndStaleRevisionConductEventsAndProducerDigest(t *testi
 	resp, err = h.handleVerifyTaskCompletionCriterion(ctx, staleMsg)
 	require.NoError(t, err)
 	assertWSError(t, resp, ws.ErrorCodeConflict)
+	recorded, err := repo.ListConductEvents(ctx, "task-conduct-a6", 10)
+	require.NoError(t, err)
+	require.Empty(t, recorded)
+
+	// 3. Unusable evidence records its kind with the authenticated actor.
+	for _, evidence := range []models.TaskCompletionEvidence{
+		{Summary: "skipped", Command: "go test ./...", Outcome: models.EvidenceOutcomeNotRun},
+		{Summary: "nothing cited", Outcome: models.EvidenceOutcomePass},
+	} {
+		resp, err = h.handleVerifyTaskCompletionCriterion(ctx, makeWSMessage(t, ws.ActionMCPVerifyTaskCompletionCriterion, map[string]interface{}{
+			"task_id": "task-conduct-a6", "expected_revision": 1, "criterion_id": "I1", "evidence": evidence,
+		}))
+		require.NoError(t, err)
+		assertWSError(t, resp, ws.ErrorCodeValidation)
+	}
 
 	// Verify both events via get_task_health.
 	healthMsg := makeWSMessage(t, ws.ActionMCPGetTaskHealth, map[string]interface{}{"task_id": "task-conduct-a6"})
@@ -297,7 +315,7 @@ func TestGateWriteMissingAndStaleRevisionConductEventsAndProducerDigest(t *testi
 		events[0].(map[string]interface{})["kind"].(string),
 		events[1].(map[string]interface{})["kind"].(string),
 	}
-	assert.Contains(t, kinds, string(models.ConductKindGateWriteMissingRevision))
+	assert.Contains(t, kinds, string(models.ConductKindEvidenceNotRun))
 	assert.Contains(t, kinds, string(models.ConductKindEvidenceConflict))
 	assert.Equal(t, "auth-session-a6", events[0].(map[string]interface{})["actor"])
 	assert.Equal(t, "auth-session-a6", events[1].(map[string]interface{})["actor"])

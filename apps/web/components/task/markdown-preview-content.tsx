@@ -45,6 +45,7 @@ import {
 import { commentsBeginInRange, commentsOverlapRange } from "@/lib/markdown/preview-comments";
 import { markdownMathSanitizeSchema } from "@/lib/markdown/math-sanitize-schema";
 import { MATH_SOURCE_CLASS, rehypeMathSource } from "@/lib/markdown/rehype-math-source";
+import { rehypeHeadingSlugs } from "@/lib/markdown/rehype-heading-slugs";
 import type { DiffComment } from "@/lib/state/slices/comments";
 import {
   ExternalVcsFileLink,
@@ -390,20 +391,29 @@ function MarkdownPreviewCommentOverlays({
 export function MarkdownPreviewRenderer({
   content,
   taskId,
+  headingSlugPrefix,
 }: {
   content: string;
   taskId?: string | null;
+  /** Enables deterministic heading slugs + instance-scoped IDs for the task
+   *  document review preview. Raw HTML stays disabled on this path. */
+  headingSlugPrefix?: string;
 }) {
+  const rehypePluginsForPreview: NonNullable<
+    React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"]
+  > = headingSlugPrefix
+    ? [
+        [rehypeSanitize, markdownMathSanitizeSchema],
+        rehypeMathSource,
+        ...rehypePlugins,
+        rehypeHeadingSlugs(headingSlugPrefix),
+      ]
+    : [rehypeRaw, [rehypeSanitize, markdownMathSanitizeSchema], rehypeMathSource, ...rehypePlugins];
   return (
     <MarkdownTaskContext.Provider value={taskId ?? null}>
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
-        rehypePlugins={[
-          rehypeRaw,
-          [rehypeSanitize, markdownMathSanitizeSchema],
-          rehypeMathSource,
-          ...rehypePlugins,
-        ]}
+        rehypePlugins={rehypePluginsForPreview}
         components={markdownPreviewComponents}
       >
         {content}

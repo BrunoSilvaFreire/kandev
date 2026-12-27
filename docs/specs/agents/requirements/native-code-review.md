@@ -163,6 +163,16 @@ findings array    required, >= 1 entry; each entry:
 
 Returns the number of findings stored and the run id. The call creates a `task_review_runs` row with `trigger = agent` and `status = completed`. Rejecting a malformed entry rejects the whole call so an agent never persists a partially-anchored review.
 
+`update_review_finding_kandev` (task MCP, added to unblock agent-driven review loops)
+
+```
+task_id     string  optional; defaults to the current task, same reach rules as publish
+finding_id  string  required; must belong to task_id
+status      string  required; resolved | dismissed
+```
+
+Returns the updated finding. The Implementer uses it after fixing and verifying an addressed finding so open blocking items no longer deadlock `step_complete_kandev`. Opening a finding is not exposed to agents, and each agent disposition is appended to the task's conduct ledger (`review_finding_resolved` / `review_finding_dismissed`, rule `A3`) for oversight audit. The human UI disposition path is unchanged.
+
 ### Workflow step action
 
 A new `on_enter` action type `run_code_review`, with an optional `agent_profile_id`. Entering a step with this action starts a review pass with `trigger = workflow_step`. The action is available in the step editor next to **Auto-start agent** and is exported/imported with the workflow, referencing the agent profile by portable agent name, model, and mode like every other step profile reference.
@@ -215,6 +225,7 @@ Derived staleness is not persisted. A finding's `file_diff_hash` and `anchor_tex
 - **GIVEN** a task whose only agent profile is CLI-passthrough, **WHEN** a `run_code_review` step is entered, **THEN** the run fails with `review_agent_unavailable` and the task still enters the step.
 - **GIVEN** an agent session with task MCP, **WHEN** it calls `publish_review_findings_kandev` with two valid findings, **THEN** a `completed` run with `trigger = agent` is stored and both findings appear in the Review panel without a page reload.
 - **GIVEN** an agent calls `publish_review_findings_kandev` with one finding missing `file`, **WHEN** the call is handled, **THEN** it returns an error, and no run or finding is stored.
+- **GIVEN** an agent has fixed and verified an open blocking finding on its task, **WHEN** it calls `update_review_finding_kandev` with `status=resolved`, **THEN** the finding becomes resolved, a `review_finding_resolved` conduct event is recorded, and `step_complete_kandev` is no longer blocked by that finding.
 - **GIVEN** a review run in `running` state, **WHEN** the user selects **Cancel review**, **THEN** the run moves to `cancelled` and no findings are written.
 - **GIVEN** a task with review findings, **WHEN** the task is deleted, **THEN** its runs and findings are removed.
 - **GIVEN** a phone-sized viewport with a completed review, **WHEN** the user opens Changes, **THEN** the findings list is reachable as a bottom sheet and every desktop per-finding action is available from it.

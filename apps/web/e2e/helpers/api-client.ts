@@ -770,13 +770,40 @@ export class ApiClient {
   async writeTaskDocument(
     taskId: string,
     key: string,
-    document: { type: string; title?: string; content: string },
+    document: {
+      type: string;
+      title?: string;
+      content: string;
+      author_kind?: string;
+      author_name?: string;
+    },
   ): Promise<void> {
     await this.request("PUT", `/api/v1/tasks/${taskId}/documents/${encodeURIComponent(key)}`, {
       type: document.type,
       title: document.title ?? "",
       content: document.content,
+      ...(document.author_kind ? { author_kind: document.author_kind } : {}),
+      ...(document.author_name ? { author_name: document.author_name } : {}),
     });
+  }
+
+  async getTaskDocument(
+    taskId: string,
+    key: string,
+  ): Promise<{
+    document: {
+      id: string;
+      key: string;
+      title: string;
+      type: string;
+      content: string;
+    };
+  }> {
+    return this.request("GET", `/api/v1/tasks/${taskId}/documents/${encodeURIComponent(key)}`);
+  }
+
+  async deleteTaskDocument(taskId: string, key: string): Promise<void> {
+    await this.request("DELETE", `/api/v1/tasks/${taskId}/documents/${encodeURIComponent(key)}`);
   }
 
   async createTask(

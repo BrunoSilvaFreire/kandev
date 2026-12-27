@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/kandev/kandev/internal/steptelemetry"
@@ -31,7 +32,10 @@ type verifyTaskCompletionCriterionRequest struct {
 	ExpectedRevision *int64                        `json:"expected_revision"`
 	CriterionID      string                        `json:"criterion_id"`
 	Evidence         models.TaskCompletionEvidence `json:"evidence"`
-	SenderSessionID  string                        `json:"sender_session_id,omitempty"`
+	// CriterionRevision stands in for a missing expected_revision.
+	CriterionRevision int64  `json:"criterion_revision,omitempty"`
+	WaivedByMessageID string `json:"waived_by_message_id,omitempty"`
+	SenderSessionID   string `json:"sender_session_id,omitempty"`
 }
 
 type enrollTaskPlanIncrementsRequest struct {
@@ -64,6 +68,8 @@ type manageTaskCompletionCriteriaRequest struct {
 	Increments        []models.TaskPlanIncrementDeclaration `json:"increments,omitempty"`
 	CriterionID       string                                `json:"criterion_id,omitempty"`
 	Evidence          *models.TaskCompletionEvidence        `json:"evidence,omitempty"`
+	CriterionRevision int64                                 `json:"criterion_revision,omitempty"`
+	WaivedByMessageID string                                `json:"waived_by_message_id,omitempty"`
 	Summary           string                                `json:"summary,omitempty"`
 	Attestation       string                                `json:"attestation,omitempty"`
 	SenderSessionID   string                                `json:"sender_session_id,omitempty"`
@@ -127,9 +133,7 @@ func (h *Handlers) handleSetTaskCompletionCriteria(ctx context.Context, msg *ws.
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
 	}
 	if req.ExpectedRevision == nil {
-		h.recordConduct(ctx, req.TaskID, req.SenderSessionID, models.ConductRuleEvidence,
-			models.ConductKindGateWriteMissingRevision, "set_task_completion_criteria omitted expected_revision")
-		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "expected_revision is required", nil)
+		return h.missingGateRevision(ctx, msg, req.TaskID)
 	}
 	if len(req.Criteria) == 0 {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "criteria cannot be empty", nil)
@@ -165,9 +169,7 @@ func (h *Handlers) handleEnrollTaskPlanIncrements(ctx context.Context, msg *ws.M
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
 	}
 	if req.ExpectedRevision == nil {
-		h.recordConduct(ctx, req.TaskID, req.SenderSessionID, models.ConductRuleEvidence,
-			models.ConductKindGateWriteMissingRevision, "enroll_task_plan_increments omitted expected_revision")
-		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "expected_revision is required", nil)
+		return h.missingGateRevision(ctx, msg, req.TaskID)
 	}
 	if strings.TrimSpace(req.PlanRevisionID) == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "plan_revision_id is required", nil)
@@ -206,9 +208,7 @@ func (h *Handlers) handleRecordPlanMinorApproval(ctx context.Context, msg *ws.Me
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
 	}
 	if req.ExpectedRevision == nil {
-		h.recordConduct(ctx, req.TaskID, req.SenderSessionID, models.ConductRuleEvidence,
-			models.ConductKindGateWriteMissingRevision, "record_plan_minor_approval omitted expected_revision")
-		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "expected_revision is required", nil)
+		return h.missingGateRevision(ctx, msg, req.TaskID)
 	}
 	if strings.TrimSpace(req.Summary) == "" || strings.TrimSpace(req.Attestation) == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "summary and attestation are required", nil)
@@ -249,16 +249,17 @@ func (h *Handlers) handleVerifyTaskCompletionCriterion(ctx context.Context, msg 
 	if strings.TrimSpace(req.TaskID) == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id is required", nil)
 	}
-	if req.ExpectedRevision == nil {
-		h.recordConduct(ctx, req.TaskID, req.SenderSessionID, models.ConductRuleEvidence,
-			models.ConductKindGateWriteMissingRevision, "verify_task_completion_criterion omitted expected_revision")
-		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "expected_revision is required", nil)
+	if req.ExpectedRevision == nil && req.CriterionRevision <= 0 {
+		return h.missingGateRevision(ctx, msg, req.TaskID)
 	}
 	if req.CriterionID == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "criterion_id is required", nil)
 	}
 	if req.Evidence.Summary == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "evidence.summary is required", nil)
+	}
+	if req.WaivedByMessageID != "" {
+		return h.waiveCompletionCriterion(ctx, msg, req)
 	}
 	if err := models.ValidateTaskCompletionEvidence(req.Evidence); err != nil {
 		kind := models.ConductKindEvidenceNotRun
@@ -275,11 +276,11 @@ func (h *Handlers) handleVerifyTaskCompletionCriterion(ctx context.Context, msg 
 		SessionID: req.SenderSessionID,
 	}
 	opCtx := steptelemetry.WithAttribution(ctx, attribution)
-	snapshot, err := h.taskSvc.VerifyTaskCompletionCriterion(opCtx, req.TaskID, service.VerifyTaskCompletionCriterionRequest{
-		ExpectedRevision: *req.ExpectedRevision,
-		CriterionID:      req.CriterionID,
-		Evidence:         req.Evidence,
-	})
+	check, err := h.taskSvc.CheckEvidence(opCtx, req.TaskID, req.CriterionID, req.SenderSessionID, req.Evidence)
+	if err != nil {
+		return h.evidenceRefusal(ctx, msg, req.TaskID, req.SenderSessionID, err)
+	}
+	snapshot, err := h.taskSvc.VerifyTaskCompletionCriterion(opCtx, req.TaskID, req.serviceRequest())
 	if err != nil {
 		return h.handleCompletionGateOpErrorWithAudit(ctx, msg, req.TaskID, req.SenderSessionID, err)
 	}
@@ -289,7 +290,45 @@ func (h *Handlers) handleVerifyTaskCompletionCriterion(ctx context.Context, msg 
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeConflict,
 			"completion evidence did not persist as submitted; re-read the gate before retrying", nil)
 	}
+	if check.CommandReworded {
+		h.recordConduct(ctx, req.TaskID, req.SenderSessionID, models.ConductRuleEvidence,
+			models.ConductKindEvidenceCommandNotObserved, "criterion "+req.CriterionID+": the cited command does not match a recorded one word for word")
+	}
 	return ws.NewResponse(msg.ID, msg.Action, snapshot)
+}
+
+func (r verifyTaskCompletionCriterionRequest) serviceRequest() service.VerifyTaskCompletionCriterionRequest {
+	request := service.VerifyTaskCompletionCriterionRequest{
+		CriterionID: r.CriterionID, Evidence: r.Evidence, RevisionMissing: r.ExpectedRevision == nil,
+		CriterionRevision: r.CriterionRevision, WaivedByMessageID: r.WaivedByMessageID,
+	}
+	if r.ExpectedRevision != nil {
+		request.ExpectedRevision = *r.ExpectedRevision
+	}
+	return request
+}
+
+// waiveCompletionCriterion passes on a waiver the user wrote in a message.
+func (h *Handlers) waiveCompletionCriterion(ctx context.Context, msg *ws.Message, req verifyTaskCompletionCriterionRequest) (*ws.Message, error) {
+	opCtx := steptelemetry.WithAttribution(ctx, steptelemetry.Attribution{
+		Trigger: steptelemetry.TriggerMCPMove, ActorKind: steptelemetry.ActorAgent,
+		ActorID: req.SenderSessionID, SessionID: req.SenderSessionID,
+	})
+	snapshot, err := h.taskSvc.VerifyTaskCompletionCriterion(opCtx, req.TaskID, req.serviceRequest())
+	if err != nil {
+		return h.handleCompletionGateOpErrorWithAudit(ctx, msg, req.TaskID, req.SenderSessionID, err)
+	}
+	return ws.NewResponse(msg.ID, msg.Action, snapshot)
+}
+
+// missingGateRevision answers a write without expected_revision with the
+// revision to send. It is a correction, not a conduct event.
+func (h *Handlers) missingGateRevision(ctx context.Context, msg *ws.Message, taskID string) (*ws.Message, error) {
+	text := "expected_revision is required"
+	if snapshot, err := h.taskSvc.GetTaskCompletionGate(ctx, taskID); err == nil {
+		text = fmt.Sprintf("%s; current_revision=%d. Read the gate before you write", text, snapshot.Revision)
+	}
+	return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, text, nil)
 }
 
 // verifiedEvidenceMatches compares the persisted criterion with what the
@@ -320,7 +359,9 @@ func verifiedEvidenceMatches(snapshot *models.TaskCompletionGateSnapshot, criter
 			got.Command == want.Command &&
 			got.Artifact == want.Artifact &&
 			got.ObservedResult == want.ObservedResult &&
-			got.Outcome == want.Outcome
+			got.Outcome == want.Outcome &&
+			got.Level.OrFocused() == want.Level.OrFocused() &&
+			got.ToolCallID == want.ToolCallID
 	}
 	return false
 }
@@ -367,11 +408,12 @@ func (h *Handlers) handleManageTaskCompletionCriteria(ctx context.Context, msg *
 			evidence = *req.Evidence
 		}
 		raw, err := json.Marshal(verifyTaskCompletionCriterionRequest{
-			TaskID:           req.TaskID,
-			ExpectedRevision: req.ExpectedRevision,
-			CriterionID:      req.CriterionID,
-			Evidence:         evidence,
-			SenderSessionID:  req.SenderSessionID,
+			TaskID:            req.TaskID,
+			ExpectedRevision:  req.ExpectedRevision,
+			CriterionID:       req.CriterionID,
+			Evidence:          evidence,
+			CriterionRevision: req.CriterionRevision, WaivedByMessageID: req.WaivedByMessageID,
+			SenderSessionID: req.SenderSessionID,
 		})
 		if err != nil {
 			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeBadRequest, "Invalid verify payload: "+err.Error(), nil)
@@ -401,10 +443,8 @@ func (h *Handlers) handleManageTaskCompletionCriteria(ctx context.Context, msg *
 }
 
 func (h *Handlers) handleCompletionGateOpErrorWithAudit(ctx context.Context, msg *ws.Message, taskID, sessionID string, err error) (*ws.Message, error) {
-	if errors.Is(err, repoerrors.ErrTaskCompletionCriteriaConflict) {
-		h.recordConduct(ctx, taskID, sessionID, models.ConductRuleEvidence,
-			models.ConductKindEvidenceConflict, "completion-gate write used stale expected_revision")
-	} else if errors.Is(err, repoerrors.ErrTaskCompletionEvidenceChanged) {
+	// A stale revision is ordinary concurrency: the answer says what moved.
+	if errors.Is(err, repoerrors.ErrTaskCompletionEvidenceChanged) {
 		h.recordConduct(ctx, taskID, sessionID, models.ConductRuleEvidence,
 			models.ConductKindEvidenceConflict, err.Error())
 	}
@@ -412,7 +452,14 @@ func (h *Handlers) handleCompletionGateOpErrorWithAudit(ctx context.Context, msg
 }
 
 func (h *Handlers) handleCompletionGateOpError(msg *ws.Message, err error) (*ws.Message, error) {
+	var conflict *models.CompletionCriteriaConflictError
 	switch {
+	case errors.As(err, &conflict):
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeConflict, conflict.Error(), map[string]any{
+			"current_revision": conflict.CurrentRevision, "changed_criteria": conflict.ChangedCriteria,
+		})
+	case isEvidenceRuleError(err):
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, err.Error(), nil)
 	case errors.Is(err, repoerrors.ErrTaskCompletionCriteriaConflict):
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeConflict, "task completion criteria conflict: expected_revision is stale", nil)
 	case errors.Is(err, service.ErrTaskCompletionEvidenceInvalid):

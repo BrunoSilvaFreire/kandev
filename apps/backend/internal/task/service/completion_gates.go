@@ -45,6 +45,12 @@ type VerifyTaskCompletionCriterionRequest struct {
 	ExpectedRevision int64                         `json:"expected_revision"`
 	CriterionID      string                        `json:"criterion_id"`
 	Evidence         models.TaskCompletionEvidence `json:"evidence"`
+	// RevisionMissing and CriterionRevision let a caller without the gate
+	// revision name the criterion revision it read.
+	RevisionMissing   bool  `json:"-"`
+	CriterionRevision int64 `json:"criterion_revision,omitempty"`
+	// WaivedByMessageID is the user message that waives the criterion.
+	WaivedByMessageID string `json:"-"`
 }
 
 // TaskCompletionMoveOverrideRequest confirms one intended move in the native
@@ -151,8 +157,10 @@ func (s *Service) EnrollTaskPlanIncrements(ctx context.Context, taskID string, r
 		id := strings.TrimSpace(inc.ID)
 		desc := strings.TrimSpace(inc.Description)
 		criteria[i] = models.TaskCompletionCriterion{
-			ID:          id,
-			Description: desc,
+			ID:            id,
+			Description:   desc,
+			RequiredLevel: inc.RequiredLevel,
+			CriticalPath:  inc.CriticalPath,
 			EvidenceSubject: models.TaskCompletionEvidenceSubject{
 				Kind: models.TaskCompletionEvidencePlanIncrement,
 				ID:   id,
@@ -236,6 +244,9 @@ func sanitizeCompletionCriteria(criteria []models.TaskCompletionCriterion) []mod
 		criterion.VerifierKind = ""
 		criterion.VerifierID = ""
 		criterion.VerifiedAt = nil
+		criterion.State = ""
+		criterion.WaivedBySource = ""
+		criterion.WaivedAt = nil
 		criterion.EvidenceSubject.Revision = ""
 		if strings.TrimSpace(criterion.EvidenceSubject.Kind) == "" {
 			criterion.EvidenceSubject.Kind = models.TaskCompletionEvidencePlanIncrement
@@ -268,6 +279,15 @@ func (s *Service) VerifyTaskCompletionCriterion(ctx context.Context, taskID stri
 	}
 	request.CriterionID = strings.TrimSpace(request.CriterionID)
 	request.Evidence = models.NormalizeTaskCompletionEvidence(request.Evidence)
+	if request.WaivedByMessageID != "" {
+		quote, waiverErr := s.checkWaiverQuote(ctx, task.ID, request.WaivedByMessageID, request.Evidence.Summary)
+		if waiverErr != nil {
+			return nil, waiverErr
+		}
+		request.Evidence = models.TaskCompletionEvidence{Summary: quote, Subject: models.TaskCompletionEvidenceSubject{
+			Kind: models.TaskCompletionEvidenceHumanAttestation, ID: request.WaivedByMessageID,
+		}}
+	}
 	if request.Evidence.Subject.Kind == "" {
 		request.Evidence.Subject.Kind = models.TaskCompletionEvidencePlanIncrement
 	}
@@ -293,6 +313,8 @@ func (s *Service) VerifyTaskCompletionCriterion(ctx context.Context, taskID stri
 	snapshot, err := repo.VerifyTaskCompletionCriterion(ctx, models.TaskCompletionEvidenceChange{
 		TaskID: task.ID, WorkspaceID: task.WorkspaceID, ExpectedRevision: request.ExpectedRevision,
 		CriterionID: request.CriterionID, Evidence: request.Evidence, ActorKind: actorKind, ActorID: actorID,
+		RevisionMissing: request.RevisionMissing, CriterionRevision: request.CriterionRevision,
+		WaivedBySource: request.WaivedByMessageID,
 	})
 	if err != nil {
 		return nil, err

@@ -1,3 +1,4 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
 // Agent, model, clarification, plan, and stats types extracted from http.ts.
 //
 // Per ADR 0005 Wave E the canonical `AgentProfile` lives in
@@ -481,8 +482,8 @@ export type ClarificationApprovalMeta = {
 // and the user chooses whether to retry it or continue without a handoff.
 export type ClarificationContinuationRecoveryMeta = {
   stamp: string;
-  case: "cold" | "unavailable" | "quota_pressure";
-  reason: "extraction_failed" | "reset_failed" | "no_available_profile";
+  case: "cold" | "unavailable" | "quota_pressure" | "manual" | "step_reset";
+  reason: "extraction_failed" | "reset_failed" | "no_available_profile" | "recovery_required";
 };
 
 // ClarificationSessionResumeMeta marks a system-authored cross-task resume
@@ -627,6 +628,7 @@ export type TaskPlanRevision = {
   content_length?: number;
   author_kind: "agent" | "user";
   author_name: string;
+  author_session_id?: string;
   revert_of_revision_id?: string | null;
   // Workflow step snapshot at write time; empty for revisions written before
   // this stamping existed.

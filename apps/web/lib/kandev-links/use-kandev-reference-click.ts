@@ -8,6 +8,10 @@ import { useRouter } from "@/lib/routing/client-router";
 import { linkToTask } from "@/lib/links";
 import { isKandevReferenceHref, parseKandevReference } from "./parser";
 import { messageReferenceRouteHref } from "./message-reference-intent";
+import {
+  documentReferenceActivationIdentity,
+  requestDocumentReferenceActivation,
+} from "./document-reference-activation";
 import type { KandevReference } from "./parser";
 
 function openMessageReference(
@@ -59,10 +63,19 @@ export function useKandevReferenceClick() {
           router.push,
         );
       } else if (ref.kind === "document") {
+        requestDocumentReferenceActivation(
+          documentReferenceActivationIdentity({
+            taskId: ref.taskId,
+            sessionId: ref.sessionId,
+            documentId: ref.documentId,
+            headingSlug: ref.headingSlug,
+          }),
+        );
         const searchParams = new URLSearchParams({
           documentRef: ref.documentId,
           documentSourceSession: ref.sessionId,
         });
+        if (ref.headingSlug) searchParams.set("documentHeading", ref.headingSlug);
         router.push(linkToTask(ref.taskId, { searchParams }));
       }
     },

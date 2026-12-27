@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -167,6 +168,14 @@ func (a pluginsTaskMessengerAdapter) SendMessage(ctx context.Context, taskID, se
 	result, err := a.startOrPromptSession(ctx, taskID, session, text, map[string]interface{}{"source": source})
 	if err != nil {
 		return plugins.PluginMessageResult{}, err
+	}
+	// Taking the entry left a dispatch claim. An unacknowledged claim looks like
+	// an unknown delivery at the next start, which blocks the session.
+	if claims := a.orch.GetMessageQueue(); claims != nil {
+		if ackErr := claims.DeletePendingQueueDispatch(context.WithoutCancel(ctx), taken); ackErr != nil && a.log != nil {
+			a.log.Warn("failed to acknowledge a delivered plugin message",
+				zap.String("session_id", session.ID), zap.String("entry_id", queueID), zap.Error(ackErr))
+		}
 	}
 	a.orch.PublishQueueStatusEvent(context.WithoutCancel(ctx), session.ID)
 	return result, nil

@@ -9,6 +9,7 @@ WORKFLOW:
 2. Build on what already exists. Only replace or discard the user content if it is clearly irrelevant or incorrect.
 3. If you need more context to make specific additions, explore the codebase - search for relevant files, read existing code, and understand the patterns in use. Ask questions if needed.
 4. Make your additions specific to this project — reference actual file paths, function names, types, and architectural patterns. Avoid adding generic or boilerplate content.
+   When referring to a specific section of another task document (especially the technical design), link that section with a clickable Markdown reference such as `[Transaction boundaries](kandev://task/<task_id>/session/<session_id>/document/<document_id>#transaction-boundaries)`. Use actual IDs returned by task tools, keep headings meaningful and stable, update links when a heading moves or is renamed, and fall back to a root link or verified HTTPS repository permalink when provenance or a section URL is unavailable. A removed heading opens the authorized document with "Section unavailable"; update or remove the link.
 5. Save local changes using edit_task_plan_kandev, add a section with update_task_plan_kandev(mode="append"), or use create_task_plan_kandev if no plan exists yet. Whole-document replacement requires the complete current plan and expected_version.
 6. After saving, STOP and wait for the user to review.
 

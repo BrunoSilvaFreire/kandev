@@ -74,8 +74,9 @@ func (h *Handlers) handleListTaskDocuments(ctx context.Context, msg *ws.Message)
 	}
 	svc := h.handoffSvc
 	var req struct {
-		TaskID       string `json:"task_id"`
-		CallerTaskID string `json:"caller_task_id"`
+		TaskID            string `json:"task_id"`
+		CallerTaskID      string `json:"caller_task_id"`
+		IncludeSuperseded bool   `json:"include_superseded"`
 	}
 	if err := json.Unmarshal(msg.Payload, &req); err != nil {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeBadRequest, "Invalid payload: "+err.Error(), nil)
@@ -91,10 +92,16 @@ func (h *Handlers) handleListTaskDocuments(ctx context.Context, msg *ws.Message)
 	if err != nil {
 		return mapHandoffError(msg, err)
 	}
-	return ws.NewResponse(msg.ID, msg.Action, map[string]interface{}{
-		"task_id":   req.TaskID,
-		"documents": docs,
-	})
+	response := map[string]interface{}{"task_id": req.TaskID}
+	if !req.IncludeSuperseded {
+		all := len(docs)
+		docs = service.WithoutSuperseded(docs)
+		if hidden := all - len(docs); hidden > 0 {
+			response["superseded_hidden"] = hidden
+		}
+	}
+	response["documents"] = docs
+	return ws.NewResponse(msg.ID, msg.Action, response)
 }
 
 // handleGetTaskDocument dispatches mcp.get_task_document.
@@ -189,7 +196,8 @@ func mapHandoffError(msg *ws.Message, err error) (*ws.Message, error) {
 	case errors.Is(err, service.ErrDocumentNotFound):
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeNotFound, err.Error(), nil)
 	case errors.Is(err, service.ErrDocumentTaskRequired),
-		errors.Is(err, service.ErrDocumentKeyRequired):
+		errors.Is(err, service.ErrDocumentKeyRequired),
+		errors.Is(err, service.ErrDocumentManaged):
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, err.Error(), nil)
 	default:
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, err.Error(), nil)

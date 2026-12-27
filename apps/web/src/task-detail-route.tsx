@@ -56,6 +56,11 @@ type TaskDetailRouteProps = {
   mode?: string;
   surface?: AppSurface;
   panel?: string;
+  documentReferenceId?: string;
+  documentReferenceSessionId?: string;
+  documentHeading?: string;
+  messageReferenceId?: string;
+  messageReferenceSessionId?: string;
   initialData?: FetchedSessionData;
 };
 
@@ -98,6 +103,11 @@ export function TaskDetailRoute({
   mode,
   surface = "task",
   panel,
+  documentReferenceId,
+  documentReferenceSessionId,
+  documentHeading,
+  messageReferenceId,
+  messageReferenceSessionId,
   initialData,
 }: TaskDetailRouteProps) {
   const [hydratedState, setHydratedState] = useState<FetchedSessionData["initialState"] | null>(
@@ -144,6 +154,11 @@ export function TaskDetailRoute({
       mode={mode}
       surface={surface}
       panel={panel}
+      documentReferenceId={documentReferenceId}
+      documentReferenceSessionId={documentReferenceSessionId}
+      documentHeading={documentHeading}
+      messageReferenceId={messageReferenceId}
+      messageReferenceSessionId={messageReferenceSessionId}
       routeDataReady={routeDataReady}
       onRouteHydrated={onRouteHydrated}
     />
@@ -161,6 +176,11 @@ function TaskDetailRouteBody({
   mode,
   surface,
   panel,
+  documentReferenceId,
+  documentReferenceSessionId,
+  documentHeading,
+  messageReferenceId,
+  messageReferenceSessionId,
   routeDataReady,
   onRouteHydrated,
 }: {
@@ -170,6 +190,11 @@ function TaskDetailRouteBody({
   mode?: string;
   surface?: AppSurface;
   panel?: string;
+  documentReferenceId?: string;
+  documentReferenceSessionId?: string;
+  documentHeading?: string;
+  messageReferenceId?: string;
+  messageReferenceSessionId?: string;
   routeDataReady: boolean;
   onRouteHydrated?: () => void;
 }) {
@@ -206,6 +231,11 @@ function TaskDetailRouteBody({
                 urlMode={mode}
                 surface={surface}
                 panel={panel}
+                documentReferenceId={documentReferenceId}
+                documentReferenceSessionId={documentReferenceSessionId}
+                documentHeading={documentHeading}
+                messageReferenceId={messageReferenceId}
+                messageReferenceSessionId={messageReferenceSessionId}
               />
             )}
           </div>

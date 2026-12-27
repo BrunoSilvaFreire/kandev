@@ -23,6 +23,7 @@ export default async function TaskPage({
     mode?: string;
     documentRef?: string;
     documentSourceSession?: string;
+    documentHeading?: string;
     messageRef?: string;
     messageSession?: string;
   }>;
@@ -68,6 +69,7 @@ export default async function TaskPage({
           urlMode={search.mode}
           documentReferenceId={search.documentRef}
           documentReferenceSessionId={search.documentSourceSession}
+          documentHeading={search.documentHeading}
           messageReferenceId={search.messageRef}
           messageReferenceSessionId={search.messageSession}
         />

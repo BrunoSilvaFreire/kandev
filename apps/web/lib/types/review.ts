@@ -34,6 +34,9 @@ export type TaskReviewRun = {
   error_code: string;
   error_message: string;
   summary: string;
+  /** The reviewer's decision; absent when the run only published findings. */
+  verdict?: "pass" | "changes_requested";
+  round_question_id?: string;
   finding_count: number;
   file_count: number;
   repository_count: number;
@@ -70,6 +73,7 @@ export type TaskReviewFinding = {
    * finding, which is therefore never reported stale.
    */
   file_diff_hash: string;
+  plan_scope?: "in_plan" | "out_of_plan";
   status: ReviewFindingStatus;
   resolved_at?: string | null;
   created_at: string;

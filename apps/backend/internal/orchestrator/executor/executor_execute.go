@@ -23,6 +23,7 @@ import (
 	"github.com/kandev/kandev/internal/orchestrator/sessionstate"
 	"github.com/kandev/kandev/internal/repoclone"
 	"github.com/kandev/kandev/internal/sysprompt"
+	taskcontract "github.com/kandev/kandev/internal/task/contractview"
 	"github.com/kandev/kandev/internal/task/models"
 	"github.com/kandev/kandev/internal/task/repository/repoerrors"
 	"github.com/kandev/kandev/internal/worktree"
@@ -3660,8 +3661,11 @@ func (e *Executor) injectHandoverIfNeeded(ctx context.Context, taskID, currentSe
 			previousCount++
 		}
 	}
+	// A step prompt may already start with the contract. It moves into the
+	// handover block, so it stays first and appears once.
+	contractText, prompt := e.liftTaskContract(ctx, taskID, prompt)
 	if previousCount == 0 {
-		return prompt
+		return taskcontract.Prepend(contractText, prompt)
 	}
 
 	// Build the plan section if a plan exists. The composed document is the
@@ -3692,7 +3696,19 @@ func (e *Executor) injectHandoverIfNeeded(ctx context.Context, taskID, currentSe
 
 	e.logger.Info("injecting session handover context", logFields...)
 
-	return sysprompt.InjectSessionHandover(previousCount, planSection, prompt)
+	return sysprompt.InjectSessionHandover(previousCount, planSection, contractText, prompt)
+}
+
+// liftTaskContract returns the contract this prompt needs and the prompt
+// without it. A failed read leaves the prompt unchanged: the agent can still
+// read the contract with its tool.
+func (e *Executor) liftTaskContract(ctx context.Context, taskID, prompt string) (string, string) {
+	contractText, rest, err := taskcontract.Lift(ctx, e.repo, taskID, prompt)
+	if err != nil {
+		e.logger.Warn("failed to load the task contract for a launch prompt",
+			zap.String("task_id", taskID), zap.Error(err))
+	}
+	return contractText, rest
 }
 
 // computeWorkspacePath derives the env's workspace_path from the launch

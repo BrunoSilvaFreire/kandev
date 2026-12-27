@@ -334,16 +334,24 @@ function useTaskPlanRevisions(
   const setPlanRevisions = useAppStore((state) => state.setPlanRevisions);
   const setPlanRevisionsLoading = useAppStore((state) => state.setPlanRevisionsLoading);
   const cachePlanRevisionContent = useAppStore((state) => state.cachePlanRevisionContent);
+  const [revisionsError, setRevisionsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRevisionsError(null);
+  }, [taskId]);
 
   const loadRevisions = useCallback(async () => {
     if (!taskId) return;
     setPlanRevisionsLoading(taskId, true);
+    setRevisionsError(null);
     try {
       const list = await listPlanRevisions(taskId);
       setPlanRevisions(taskId, list);
     } catch (err) {
       console.error("Failed to load plan revisions:", err);
-      setError(err instanceof Error ? err.message : t("task:failedToLoadPlanRevisions"));
+      const message = err instanceof Error ? err.message : t("task:failedToLoadPlanRevisions");
+      setRevisionsError(message);
+      setError(message);
     } finally {
       setPlanRevisionsLoading(taskId, false);
     }
@@ -365,10 +373,21 @@ function useTaskPlanRevisions(
       // content-fetch effects (cache short-circuits, but the work is wasted).
       const cached = storeApi.getState().taskPlans.revisionContentCache[revisionId];
       if (cached !== undefined) return cached;
+      const revisionStamp = () => {
+        if (!taskId) return revisionId;
+        const list = storeApi.getState().taskPlans.revisionsByTaskId[taskId] ?? [];
+        const current = list.find((revision) => revision.id === revisionId);
+        return current ? `${current.id}:${current.updated_at}` : `${revisionId}:missing`;
+      };
+      const stamp = revisionStamp();
       // Pass taskId so the backend can enforce revision-belongs-to-task.
       const rev = await getPlanRevision(revisionId, taskId ?? undefined);
       const content = rev.content ?? "";
-      cachePlanRevisionContent(revisionId, content);
+      // A coalesced update invalidates the cached content while this fetch is
+      // in flight; never repopulate the cache with an older snapshot.
+      if (revisionStamp() === stamp) {
+        cachePlanRevisionContent(revisionId, content);
+      }
       return content;
     },
     [taskId, storeApi, cachePlanRevisionContent],
@@ -394,6 +413,7 @@ function useTaskPlanRevisions(
 
   return {
     revisions,
+    revisionsError,
     isLoadingRevisions,
     loadRevisions,
     loadRevisionContent,

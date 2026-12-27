@@ -14,6 +14,7 @@ import {
   getManualRightWidth,
 } from "@/lib/local-storage";
 import { getLayoutProfileIdentity, type LayoutProfileIdentity } from "@/lib/layout/layout-profiles";
+import type { DocumentHeadingIntent } from "@/lib/kandev-links/heading-slug";
 import { getEnvHiddenSessions, resolveVisibleSessionId } from "@/lib/env-hidden-sessions";
 import { setPinnedTarget, clearPinnedTarget } from "./layout-manager";
 import { applyLayoutFixups, focusOrAddPanel } from "./dockview-layout-builders";
@@ -291,8 +292,9 @@ type DockviewStore = {
     quiet?: boolean;
     inCenter?: boolean;
   }) => void;
-  /** Open (or retarget) the Review singleton for a document key. */
-  openDocumentReview: (documentKey: string) => void;
+  /** Open (or retarget) the Review singleton for a document key, optionally
+   *  carrying a transient one-shot heading focus intent. */
+  openDocumentReview: (documentKey: string, headingIntent?: DocumentHeadingIntent | null) => void;
   /** Open (or retarget) the singleton Task History panel, optionally filtered
    *  to one destination step. */
   openTaskHistory: (stepIdOrOptions?: string | (SidePanelOpts & { stepId?: string })) => void;
@@ -338,6 +340,7 @@ type DockviewStore = {
   ) => void;
   scrollTarget: TranscriptScrollTarget | null;
   scrollTranscriptToMessage: (sessionId: string, messageId: string, title: string) => boolean;
+  scrollMobileTranscriptToMessage: (sessionId: string, messageId: string) => boolean;
   clearScrollTarget: (token: number) => void;
   clearScrollTargetForOwner: (sessionId: string, hostPanelId: string) => void;
   activeGroupId: string | null;

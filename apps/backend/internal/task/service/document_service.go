@@ -11,6 +11,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/kandev/kandev/internal/common/logger"
+	"github.com/kandev/kandev/internal/events"
+	"github.com/kandev/kandev/internal/events/bus"
 	"github.com/kandev/kandev/internal/task/models"
 	"github.com/kandev/kandev/internal/task/repository"
 )
@@ -74,8 +76,36 @@ type docRepo interface {
 type DocumentService struct {
 	repo                 docRepo
 	logger               *logger.Logger
+	eventBus             bus.EventBus
 	coalesceWindow       time.Duration
 	createAttachmentFile func(string) (documentAttachmentFile, error)
+}
+
+// SetEventBus wires post-commit document invalidation publication. It must be
+// called before serving writes.
+func (s *DocumentService) SetEventBus(eventBus bus.EventBus) {
+	s.eventBus = eventBus
+}
+
+// publishDocumentChanged emits a task-scoped invalidation hint after a
+// committed document mutation. Publication is bounded and best-effort; bus
+// failures never change the committed mutation result.
+func (s *DocumentService) publishDocumentChanged(ctx context.Context, taskID, key string) {
+	if s.eventBus == nil || taskID == "" || key == "" {
+		return
+	}
+	publishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	payload := map[string]interface{}{
+		"task_id":      taskID,
+		"document_key": key,
+	}
+	event := bus.NewEvent(events.TaskDocumentChanged, "document-service", payload)
+	if err := s.eventBus.Publish(publishCtx, events.TaskDocumentChanged, event); err != nil && s.logger != nil {
+		s.logger.Warn("publish document changed event",
+			zap.String("event_type", events.TaskDocumentChanged),
+			zap.Error(err))
+	}
 }
 
 // NewDocumentService creates a new DocumentService.
@@ -130,6 +160,9 @@ func (s *DocumentService) CreateOrUpdateDocumentWithProvenance(
 	if key == "" {
 		return nil, ErrDocumentKeyRequired
 	}
+	if key == models.TaskContractDocumentKey {
+		return nil, ErrDocumentManaged
+	}
 	docType, title, authorKind, authorName = applyDocDefaults(docType, title, key, authorKind, authorName)
 
 	existing, err := s.repo.GetDocument(ctx, taskID, key)
@@ -150,6 +183,7 @@ func (s *DocumentService) CreateOrUpdateDocumentWithProvenance(
 		s.logger.Error("write document revision", zap.String("task_id", taskID), zap.String("key", key), zap.Error(err))
 		return nil, err
 	}
+	s.publishDocumentChanged(ctx, taskID, key)
 
 	// Reload HEAD to get DB-set timestamps.
 	result, err := s.repo.GetDocument(ctx, taskID, key)
@@ -166,6 +200,9 @@ func (s *DocumentService) CreateOrUpdateDocumentWithProvenance(
 func applyDocDefaults(docType, title, key, authorKind, authorName string) (string, string, string, string) {
 	if docType == "" {
 		docType = "custom"
+		if strings.HasPrefix(key, models.DocumentTypeHandoff) {
+			docType = models.DocumentTypeHandoff
+		}
 	}
 	if title == "" {
 		title = key
@@ -245,6 +282,9 @@ func (s *DocumentService) GetDocument(ctx context.Context, taskID, key string) (
 	if key == "" {
 		return nil, ErrDocumentKeyRequired
 	}
+	if key == models.TaskContractDocumentKey {
+		return s.contractDocument(ctx, taskID)
+	}
 	doc, err := s.repo.GetDocument(ctx, taskID, key)
 	if err != nil {
 		return nil, err
@@ -263,6 +303,9 @@ func (s *DocumentService) DeleteDocument(ctx context.Context, taskID, key string
 	if key == "" {
 		return ErrDocumentKeyRequired
 	}
+	if key == models.TaskContractDocumentKey {
+		return ErrDocumentManaged
+	}
 	existing, err := s.repo.GetDocument(ctx, taskID, key)
 	if err != nil {
 		return err
@@ -270,7 +313,11 @@ func (s *DocumentService) DeleteDocument(ctx context.Context, taskID, key string
 	if existing == nil {
 		return ErrDocumentNotFound
 	}
-	return s.repo.DeleteDocument(ctx, taskID, key)
+	if err := s.repo.DeleteDocument(ctx, taskID, key); err != nil {
+		return err
+	}
+	s.publishDocumentChanged(ctx, taskID, key)
+	return nil
 }
 
 // ListDocuments returns all documents for a task.
@@ -278,7 +325,11 @@ func (s *DocumentService) ListDocuments(ctx context.Context, taskID string) ([]*
 	if taskID == "" {
 		return nil, ErrDocumentTaskRequired
 	}
-	return s.repo.ListDocuments(ctx, taskID)
+	docs, err := s.repo.ListDocuments(ctx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	return appendContractDocument(ctx, s.repo, taskID, docs)
 }
 
 // ResolveReference returns metadata only when the named document belongs to
@@ -329,6 +380,60 @@ func (s *DocumentService) ListRevisions(ctx context.Context, taskID, key string,
 		return nil, ErrDocumentKeyRequired
 	}
 	return s.repo.ListDocumentRevisions(ctx, taskID, key, limit)
+}
+
+// GetLatestDocumentRevision returns the newest revision for a document, or nil
+// when no revisions exist, without loading the rest of the history.
+func (s *DocumentService) GetLatestDocumentRevision(ctx context.Context, taskID, key string) (*models.TaskDocumentRevision, error) {
+	if taskID == "" {
+		return nil, ErrDocumentTaskRequired
+	}
+	if key == "" {
+		return nil, ErrDocumentKeyRequired
+	}
+	return s.repo.GetLatestDocumentRevision(ctx, taskID, key)
+}
+
+// GetRevision returns one revision by ID after confirming it belongs to the
+// supplied task and document key.
+func (s *DocumentService) GetRevision(ctx context.Context, taskID, key, revisionID string) (*models.TaskDocumentRevision, error) {
+	if taskID == "" {
+		return nil, ErrDocumentTaskRequired
+	}
+	if key == "" {
+		return nil, ErrDocumentKeyRequired
+	}
+	if revisionID == "" {
+		return nil, ErrDocumentNotFound
+	}
+	rev, err := s.repo.GetDocumentRevision(ctx, revisionID)
+	if err != nil || rev == nil || rev.TaskID != taskID || rev.DocumentKey != key {
+		return nil, ErrDocumentNotFound
+	}
+	return rev, nil
+}
+
+// GetRevisionByNumber returns one revision by its document revision number.
+func (s *DocumentService) GetRevisionByNumber(ctx context.Context, taskID, key string, number int) (*models.TaskDocumentRevision, error) {
+	if taskID == "" {
+		return nil, ErrDocumentTaskRequired
+	}
+	if key == "" {
+		return nil, ErrDocumentKeyRequired
+	}
+	if number <= 0 {
+		return nil, ErrDocumentNotFound
+	}
+	revisions, err := s.repo.ListDocumentRevisions(ctx, taskID, key, 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, rev := range revisions {
+		if rev != nil && rev.RevisionNumber == number {
+			return rev, nil
+		}
+	}
+	return nil, ErrDocumentNotFound
 }
 
 // ListRevisionsPage returns one bounded, cursor-paginated page of revision
@@ -399,6 +504,7 @@ func (s *DocumentService) RevertDocument(ctx context.Context, taskID, key, revis
 	if err := s.repo.WriteDocumentRevision(ctx, head, rev, nil); err != nil {
 		return nil, err
 	}
+	s.publishDocumentChanged(ctx, taskID, key)
 	return rev, nil
 }
 
@@ -415,6 +521,9 @@ func (s *DocumentService) UploadAttachment(
 	}
 	if key == "" {
 		return nil, ErrDocumentKeyRequired
+	}
+	if key == models.TaskContractDocumentKey {
+		return nil, ErrDocumentManaged
 	}
 	if err := safePathComponent(taskID); err != nil {
 		return nil, err
@@ -462,6 +571,7 @@ func (s *DocumentService) UploadAttachment(
 		s.logger.Warn("attachment publication failed; candidate retained", zap.Error(err))
 		return nil, err
 	}
+	s.publishDocumentChanged(ctx, taskID, key)
 	return head, nil
 }
 

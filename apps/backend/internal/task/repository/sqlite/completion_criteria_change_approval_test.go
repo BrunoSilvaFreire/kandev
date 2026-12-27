@@ -112,6 +112,40 @@ func TestCriteriaChangeApprovalAppliesAtomicallyWithoutVerifyingReplacement(t *t
 	}
 }
 
+func TestCriteriaChangeApprovalAcceptsSyntheticAuthDisabledIdentity(t *testing.T) {
+	repo := newRepoForCompletionGateTests(t)
+	ctx := context.Background()
+	task, _, pendingID := seedCriteriaChangeApprovalBundle(t, repo, "task-criteria-change-synthetic")
+	decisionCtx := authn.WithIdentity(ctx, authn.Identity{
+		UserID: "default-user", Role: authn.RoleAdmin, Synthetic: true,
+	})
+	_, claimed, err := repo.CompleteActiveClarificationBundle(decisionCtx, pendingID, clarificationStatusAnswered,
+		criteriaChangeAnswer(protocol.ApprovalDecisionApprove, "Approved from the local operator UI."))
+	if err != nil || !claimed {
+		t.Fatalf("synthetic auth-disabled approval = claimed %v, err %v; want accepted", claimed, err)
+	}
+	updated, err := repo.GetTaskCompletionGate(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("read updated gate: %v", err)
+	}
+	if updated.Criteria[0].Description != "Replacement I3" || updated.Criteria[0].VerifiedRevision != 0 {
+		t.Fatalf("synthetic approval did not apply the replacement criterion: %+v", updated.Criteria[0])
+	}
+	history, err := repo.ListTaskCompletionGateHistory(ctx, task.ID)
+	if err != nil {
+		t.Fatalf("read history: %v", err)
+	}
+	var audit *models.TaskCompletionGateHistory
+	for _, entry := range history {
+		if entry.Action == "criteria_set" && entry.Revision == updated.Revision {
+			audit = entry
+		}
+	}
+	if audit == nil || audit.ActorKind != "human" || audit.ActorID != "default-user" {
+		t.Fatalf("synthetic approval audit = %+v, want human/default-user", audit)
+	}
+}
+
 func TestCriteriaChangeApprovalRejectAndReviseLeaveGateUnchanged(t *testing.T) {
 	for _, decision := range []string{protocol.ApprovalDecisionReject, protocol.ApprovalDecisionRevise} {
 		t.Run(decision, func(t *testing.T) {

@@ -1,3 +1,5 @@
+// Covers the Plan revision history, comparison and restore flows.
+// @doc-scout 2026-12-21 agent=codex/gpt-6 session=kandev:3e81623c-618f-45ac-a50a-78dc84e484d2 task=3dee7fa6-ee2d-4138-b268-7ceb88d0622f
 import { type Page } from "@playwright/test";
 import { test, expect } from "../../fixtures/test-base";
 import type { SeedData } from "../../fixtures/test-base";
@@ -136,6 +138,132 @@ function planWriteScript(writes: Array<{ content: string; delayMsAfter?: number 
 // ---------------------------------------------------------------------------
 
 test.describe("Plan checkpointing — rewind UI", () => {
+  test("A1: compare saved revisions from the toolbar and switch the older revision", async ({
+    testPage,
+    apiClient,
+    seedData,
+  }) => {
+    test.setTimeout(150_000);
+    const script = planWriteScript([
+      { content: "Keep 1 day.\nRemoved line\nUnchanged", delayMsAfter: 2500 },
+      { content: "Keep 2 days.\nOlder line\nUnchanged", delayMsAfter: 2500 },
+      { content: "Keep 7 days.\nRemoved line\nUnchanged", delayMsAfter: 2500 },
+      { content: "Keep 14 days.\nAdded line\nUnchanged" },
+    ]);
+    const { session } = await seedTaskAndWaitForIdle(
+      testPage,
+      apiClient,
+      seedData,
+      "Checkpoint compare toolbar",
+      script,
+    );
+    await openPlanPanel(session);
+    await expect(session.planPanel.getByText("Keep 14 days.", { exact: false })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await session.planPanel.getByTestId("plan-compare-revisions-button").click();
+    const dialog = session.diffDialog();
+    await expect(dialog).toBeVisible({ timeout: 5_000 });
+    await expect(dialog).toContainText("Compare v3 → v4");
+    await expect(testPage.getByTestId("plan-diff-older-label")).toHaveText("Older revision v3");
+    await expect(testPage.getByTestId("plan-diff-newer-label")).toContainText(
+      "Current revision v4",
+    );
+    await expect(
+      dialog.getByTestId("plan-revision-diff-inline-change").filter({ hasText: "7" }).first(),
+    ).toBeVisible({ timeout: 5_000 });
+    await expect(
+      dialog.getByTestId("plan-revision-diff-inline-change").filter({ hasText: "14" }).first(),
+    ).toBeVisible();
+    await expect(session.diffLines("add").first()).toBeVisible();
+    await expect(session.diffLines("remove").first()).toBeVisible();
+
+    await session.diffModeToggle("split").click();
+    await expect(session.diffSplitCells("add").first()).toBeVisible();
+    await expect(session.diffSplitCells("remove").first()).toBeVisible();
+    await expect(dialog.getByTestId("plan-revision-diff-inline-change").first()).toBeVisible();
+    await session.diffModeToggle("unified").click();
+
+    await testPage.getByTestId("plan-diff-older-select").selectOption({
+      label: "Older revision v2",
+    });
+    await expect(dialog).toContainText("Compare v2 → v4");
+    await expect(testPage.getByTestId("plan-diff-older-label")).toHaveText("Older revision v2");
+    await expect(dialog).toContainText("Keep 2 days.");
+    await expect(dialog).toContainText("Keep 14 days.");
+
+    await session.diffRestoreButton().click();
+    await expect(session.revertConfirmDialog()).toBeVisible({ timeout: 5_000 });
+    await expect(session.revertConfirmDialog()).toContainText("version 2");
+    await session.revertConfirmCancel().click();
+    await expect(session.revertConfirmDialog()).toBeHidden();
+
+    await session.diffCloseButton().click();
+    await expect(dialog).toBeHidden();
+
+    // Preview commands still seed the exact historical pair and share the dialog.
+    await session.openRevisionPreview(3);
+    await session.previewCompareWithCurrentButton().click();
+    await expect(session.diffDialog()).toBeVisible({ timeout: 5_000 });
+    await expect(session.diffDialog()).toContainText("Compare v3 → v4");
+    await session.diffCloseButton().click();
+  });
+
+  test("A2: keep the selected comparison correct while saved revisions change", async ({
+    testPage,
+    apiClient,
+    seedData,
+  }) => {
+    test.setTimeout(150_000);
+    const script = planWriteScript([
+      { content: "Keep 1 day.\nRemoved line\nUnchanged", delayMsAfter: 2500 },
+      { content: "Keep 2 days.\nOlder line\nUnchanged", delayMsAfter: 2500 },
+      { content: "Keep 7 days.\nRemoved line\nUnchanged", delayMsAfter: 2500 },
+      { content: "Keep 14 days.\nAdded line\nUnchanged" },
+    ]);
+    const { session, taskId } = await seedTaskAndWaitForIdle(
+      testPage,
+      apiClient,
+      seedData,
+      "Checkpoint compare live",
+      script,
+    );
+    await openPlanPanel(session);
+    await expect(session.planPanel.getByText("Keep 14 days.", { exact: false })).toBeVisible({
+      timeout: 15_000,
+    });
+
+    await session.planPanel.getByTestId("plan-compare-revisions-button").click();
+    await expect(session.diffDialog()).toBeVisible({ timeout: 5_000 });
+    await testPage.getByTestId("plan-diff-older-select").selectOption({
+      label: "Older revision v2",
+    });
+    await expect(session.diffDialog()).toContainText("Compare v2 → v4");
+
+    // A new head is saved while the dialog is open: the pair stays v2 → v4 and
+    // v4 loses its current marker.
+    await apiClient.wsRequest("task.plan.update", {
+      task_id: taskId,
+      content: "Keep 21 days.\nAdded line\nUnchanged",
+      created_by: "user",
+    });
+    await expect(testPage.getByTestId("plan-diff-older-label")).toHaveText("Older revision v2");
+    await expect(testPage.getByTestId("plan-diff-newer-label")).toContainText("Newer revision v4");
+    await expect(testPage.getByTestId("plan-diff-current-badge")).toHaveCount(0);
+    await expect(session.diffDialog()).toContainText("Compare v2 → v4");
+
+    await session.diffCloseButton().click();
+    await expect(session.diffDialog()).toBeHidden();
+    await session.planPanel.getByTestId("plan-compare-revisions-button").click();
+    await expect(session.diffDialog()).toContainText("Compare v4 → v5", { timeout: 5_000 });
+    await expect(testPage.getByTestId("plan-diff-older-label")).toHaveText("Older revision v4");
+    await expect(testPage.getByTestId("plan-diff-newer-label")).toContainText(
+      "Current revision v5",
+    );
+    await session.diffCloseButton().click();
+  });
+
   test.describe.configure({ retries: 1 });
 
   test("empty plan: rewind button is disabled when no revisions exist", async ({
@@ -178,6 +306,9 @@ test.describe("Plan checkpointing — rewind UI", () => {
       timeout: 10_000,
     });
 
+    const compareButton = session.planPanel.getByTestId("plan-compare-revisions-button");
+    await expect(compareButton).toBeDisabled();
+    await expect(compareButton).toHaveAttribute("title", "At least two revisions are required");
     await session.openRewind();
     await expectRevisionCount(session, 1);
     await expect(session.revisionRow(1).getByTestId("plan-revision-current-badge")).toBeVisible();
@@ -368,16 +499,16 @@ test.describe("Plan checkpointing — rewind UI", () => {
 
     await session.openRewind();
     await expectRevisionCount(session, 2);
-    // v2 (newest) is the user write — UI displays "You" for any user-authored
-    // revision regardless of stored author_name. v1 stays as the agent label,
-    // resolved from the active session's profile snapshot — exact value varies
-    // per E2E setup ("Claude", "mock-default", …) so we just ensure it's a
-    // non-empty agent name (i.e., not the user sentinel).
+    // v2 (newest) is the user write — the shared author badge displays "User"
+    // for any user-authored revision regardless of stored author_name. v1 stays
+    // as the agent label, resolved from the active session's profile snapshot —
+    // exact value varies per E2E setup ("Claude", "mock-default", …) so we just
+    // ensure it's a non-empty agent name (i.e., not the user sentinel).
     const v2Author = session.revisionRow(2).getByTestId("plan-revision-author");
     const v1Author = session.revisionRow(1).getByTestId("plan-revision-author");
-    await expect(v1Author).not.toHaveText("You");
+    await expect(v1Author).not.toHaveText("User");
     await expect(v1Author).not.toBeEmpty();
-    await expect(v2Author).toHaveText("You");
+    await expect(v2Author).toHaveText("User");
   });
 
   test("preview dialog: row click opens content, restore goes through confirm", async ({

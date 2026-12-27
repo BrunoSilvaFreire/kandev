@@ -43,6 +43,7 @@ import { TaskHistoryPanel } from "./task-history-panel";
 import { CompletionRequirementsPanelContent } from "./completion-requirements-panel";
 import { useActivateTaskSession } from "./use-activate-task-session";
 import { PLAN_DOCUMENT_KEY } from "@/lib/types/task-document";
+import { documentHeadingIntentFromParams } from "@/lib/kandev-links/heading-slug";
 import { panelTitle } from "@/lib/state/layout-manager/panel-title";
 import { BackgroundWorkPanel } from "./chat/background-work/background-work-panel";
 import { useTranslation } from "react-i18next";
@@ -260,14 +261,22 @@ function documentKeyFromParams(params: Record<string, unknown>): string | undefi
  *  Plan renders the read-only Review surface on the same singleton panel. */
 function PlanContent({ panelId, params }: { panelId: string; params: Record<string, unknown> }) {
   const taskId = useAppStore((state) => state.tasks.activeTaskId);
+  const addDocumentsPanel = useDockviewStore((state) => state.addDocumentsPanel);
   const documentKey = documentKeyFromParams(params);
+  const headingIntent = documentHeadingIntentFromParams(params);
   const isPlan = !documentKey || documentKey === PLAN_DOCUMENT_KEY;
   useEffect(() => {
     if (isPlan) setPanelTitle(panelId, panelTitle("plan"));
   }, [isPlan, panelId]);
   if (!isPlan && taskId) {
     return (
-      <TaskDocumentReviewContent panelId={panelId} taskId={taskId} documentKey={documentKey} />
+      <TaskDocumentReviewContent
+        panelId={panelId}
+        taskId={taskId}
+        documentKey={documentKey}
+        headingIntent={headingIntent}
+        onReturnToDocuments={() => addDocumentsPanel({ inCenter: true })}
+      />
     );
   }
   return <TaskPlanPanel taskId={taskId} visible />;

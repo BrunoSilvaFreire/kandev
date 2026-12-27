@@ -1,3 +1,10 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: hand a session over to a fresh context automatically when a workflow
+// step starts and its prompt cache is cold.
+// Caveats: every failure pauses the entry and keeps its prompt. See
+// continuation_recovery.go.
+
 package orchestrator
 
 import (
@@ -112,6 +119,9 @@ func (s *Service) applyAutoResumeHandoff(
 	entryPrompt string,
 	entryIDs ...int64,
 ) (autoResumeOutcome, string) {
+	if err := s.requireNoOpenRecoveryBlock(ctx, session.ID); err != nil {
+		return s.pauseAutoResumeForRecovery(ctx, taskID, session, step, entryPrompt, entryIDs, "", err), ""
+	}
 	extractCtx, cancel := context.WithTimeout(ctx, resumeHandoffExtractionTimeout)
 	defer cancel()
 	handoff, _, err := s.extractResumeHandoff(extractCtx, session.ID, HandoffRequest{})
@@ -130,6 +140,10 @@ func (s *Service) applyAutoResumeHandoff(
 			return autoResumeNotApplied, ""
 		}
 		return autoResumePaused, ""
+	}
+	// Extraction can take minutes, so a block may have opened meanwhile.
+	if err := s.requireNoOpenRecoveryBlock(ctx, session.ID); err != nil {
+		return s.pauseAutoResumeForRecovery(ctx, taskID, session, step, entryPrompt, entryIDs, handoff, err), ""
 	}
 	if _, err := s.resetAgentContextWithError(ctx, taskID, session, step.Name); err != nil {
 		s.logger.Warn("continuation.auto: context reset failed, pausing step entry",
@@ -152,4 +166,27 @@ func (s *Service) applyAutoResumeHandoff(
 		zap.String("session_id", session.ID),
 		zap.String("step_id", step.ID))
 	return autoResumeApplied, handoff
+}
+
+// pauseAutoResumeForRecovery pauses a step entry whose session must be recovered
+// before its context may be reset. If the pause cannot be persisted, the entry
+// prompt is sent without a reset, as for the other failures: a blocked session
+// then refuses it visibly instead of the entry being dropped.
+func (s *Service) pauseAutoResumeForRecovery(
+	ctx context.Context, taskID string, session *models.TaskSession,
+	step *wfmodels.WorkflowStep, entryPrompt string, entryIDs []int64,
+	handoff string, cause error,
+) autoResumeOutcome {
+	reason := continuationReasonForPrecheck(cause)
+	s.logger.Warn("continuation.auto: context not reset, pausing step entry",
+		zap.String("outcome", "paused_"+reason),
+		zap.String("task_id", taskID),
+		zap.String("session_id", session.ID),
+		zap.String("step_id", step.ID),
+		zap.Error(cause))
+	if !s.enterContinuationRecovery(ctx, taskID, session, step, entryPrompt, entryIDs,
+		models.PendingContinuationCaseCold, reason, handoff) {
+		return autoResumeNotApplied
+	}
+	return autoResumePaused
 }

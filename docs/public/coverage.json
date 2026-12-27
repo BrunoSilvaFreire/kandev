@@ -273,6 +273,11 @@
         "get_task_conversation_kandev",
         "get_task_message_operation_kandev",
         "get_task_document_kandev",
+        "get_task_contract_kandev",
+        "add_contract_constraint_kandev",
+        "record_contract_authorization_kandev",
+        "set_contract_resume_point_kandev",
+        "reconcile_handoff_kandev",
         "list_related_tasks_kandev",
         "list_pending_agent_permissions_kandev",
         "list_pending_questions_kandev",
@@ -333,6 +338,7 @@
         "delete_task_plan_kandev",
         "delete_walkthrough_kandev",
         "edit_task_plan_kandev",
+        "file_review_finding_issue_kandev",
         "get_task_plan_kandev",
         "get_task_plan_revision_kandev",
         "get_walkthrough_kandev",
@@ -340,6 +346,7 @@
         "publish_review_findings_kandev",
         "restore_task_plan_revision_kandev",
         "show_walkthrough_kandev",
+        "update_review_finding_kandev",
         "update_task_plan_kandev"
       ]
     },

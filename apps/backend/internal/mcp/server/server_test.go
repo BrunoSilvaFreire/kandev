@@ -897,7 +897,7 @@ drained:
 	// as in TestServerModeTask_ToolCount and
 	// TestRegisterTools_LoggedCountMatchesRegisteredTools (list_task_sessions_test.go),
 	// which pin the per-mode registration rather than this SetProviders rebuild.
-	require.Len(t, tools, 62, "final registry should contain the complete GitLab-only task tool set")
+	require.Len(t, tools, 69, "final registry should contain the complete GitLab-only task tool set")
 	assert.Contains(t, tools, "get_task_change_requests_kandev")
 	assert.Contains(t, tools, "manage_task_change_request_kandev")
 	assert.Contains(t, tools, "update_task_change_request_automation_kandev")
@@ -1075,15 +1075,17 @@ func TestServerModeTask_ToolCount(t *testing.T) {
 	// list_task_sessions) + 1 add_branch_to_task +
 	// 1 add_workspace_sources + 1 update_repository_base_branch +
 	// 1 step_complete (ADR 0015) + 2 interaction (ask + approval) + 8 plan + 3 walkthrough +
-	// 1 publish_review_findings + 1 related-tasks + 1 diagnostic bundle
+	// 1 publish_review_findings + 1 update_review_finding + 1 related-tasks + 1 diagnostic bundle
 	// + 2 task-dependency (add/remove) + 3 neutral task change-request tools +
 	// 1 neutral outcome tool + 1 rich-output + 3 task-document tools
 	// (list/get/write, shared with office) + 6 task completion gate tools
-	// + 1 get_task_message_operation (upstream) + 1 list_executors (upstream).
+	// + 1 get_task_message_operation (upstream) + 1 list_executors (upstream)
+	// + 5 task contract tools + 1 file_review_finding_issue.
 	// The exact count below guards the complete task-mode catalog.
 	assert.Contains(t, tools, "step_complete_kandev", "ADR 0015 explicit-completion signal must be registered in task mode")
 	assert.Contains(t, tools, "show_walkthrough_kandev", "walkthrough tool must be registered in task mode")
 	assert.Contains(t, tools, "publish_review_findings_kandev", "native code-review publishing must be registered in task mode")
+	assert.Contains(t, tools, "update_review_finding_kandev", "native code-review disposition must be registered in task mode")
 	assert.Contains(t, tools, "spawn_session_kandev", "spawn_session must be registered in task mode")
 	assert.Contains(t, tools, "add_workspace_sources_kandev")
 	assert.Contains(t, tools, "list_task_sessions_kandev", "session discovery must be registered in task mode")
@@ -1091,13 +1093,15 @@ func TestServerModeTask_ToolCount(t *testing.T) {
 	assert.Contains(t, tools, "remove_task_dependency_kandev")
 	assert.Contains(t, tools, "show_rich_output_kandev", "native rich output must be registered in task mode")
 	assert.Contains(t, tools, "write_task_document_kandev", "task-document tools must be registered in task mode")
+	assert.Contains(t, tools, "get_task_contract_kandev", "contract tools must be registered in task mode")
+	assert.Contains(t, tools, "reconcile_handoff_kandev")
 	assert.Contains(t, tools, "get_task_completion_gate_kandev", "completion gate tools must be registered in task mode")
 	assert.Contains(t, tools, "set_task_completion_criteria_kandev")
 	assert.Contains(t, tools, "enroll_task_plan_increments_kandev")
 	assert.Contains(t, tools, "record_plan_minor_approval_kandev")
 	assert.Contains(t, tools, "verify_task_completion_criterion_kandev")
 	assert.Contains(t, tools, "manage_task_completion_criteria_kandev")
-	assert.Equal(t, 63, len(tools))
+	assert.Equal(t, 70, len(tools))
 }
 
 func TestServerStepCompleteTool_TaskAndOfficeOnlyAndDiscoverable(t *testing.T) {
@@ -1220,12 +1224,12 @@ func TestServerModeOffice_ToolCount(t *testing.T) {
 	s := New(backend, "test-session", "test-task", 10005, log, "", false, ModeOffice)
 	tools := getRegisteredToolNames(s)
 	// 8 plan + 1 interaction + 1 related-tasks + 3 task-documents
-	// + 1 rich-output + 1 step_complete (ADR 0015) + 1 transfer = 17.
+	// + 1 rich-output + 1 step_complete (ADR 0015) + 1 transfer + 5 task contract = 22.
 	// (delegate_task_kandev retired in favour of `agentctl kandev task create …`).
 	// (list_task_comments_kandev retired in favour of `agentctl kandev comment list …`).
 	// (record_step_decision_kandev retired in favour of the task-bound CLI.)
 	assert.Contains(t, tools, "step_complete_kandev", "office mode must register the ADR 0015 completion signal")
-	assert.Equal(t, 17, len(tools))
+	assert.Equal(t, 22, len(tools))
 }
 
 func TestServerModeOffice_DisableAskQuestion(t *testing.T) {
@@ -1243,10 +1247,10 @@ func TestServerModeOffice_DisableAskQuestion(t *testing.T) {
 	// the agentctl CLI as `agentctl kandev task create --parent …`).
 	assert.NotContains(t, tools, "delegate_task_kandev")
 	// 8 plan + 1 related-tasks + 3 task-documents + 1 rich-output
-	// + 1 step_complete (ADR 0015) + 1 transfer = 15
+	// + 1 step_complete (ADR 0015) + 1 transfer + 5 task contract = 20
 	// (no ask_user_question, no delegate, no list_task_comments)
 	assert.Contains(t, tools, "transfer_task_kandev")
-	assert.Equal(t, 15, len(tools))
+	assert.Equal(t, 20, len(tools))
 }
 
 func TestServerModeConstants(t *testing.T) {

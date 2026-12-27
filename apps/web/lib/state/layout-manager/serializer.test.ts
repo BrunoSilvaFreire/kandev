@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DockviewApi } from "dockview-react";
-import { fromDockviewApi, toSerializedDockview } from "./serializer";
+import { filterEphemeral, fromDockviewApi, toSerializedDockview } from "./serializer";
 import { CENTER_GROUP, RIGHT_BOTTOM_GROUP, RIGHT_TOP_GROUP } from "./constants";
 
 const SESSION_PANEL_ID = "session:session-a";
@@ -185,5 +185,38 @@ describe("contextual pane width ownership", () => {
     );
     expect(captured.columns[1]).toMatchObject({ id: "browser:custom" });
     expect(captured.columns[1].pinned).toBeUndefined();
+  });
+});
+
+describe("transient heading intents", () => {
+  it("strips documentHeading params while keeping documentKey", () => {
+    const layout = {
+      columns: [
+        {
+          id: CENTER_GROUP,
+          width: 700,
+          groups: [
+            {
+              id: CENTER_GROUP,
+              panels: [
+                {
+                  id: "plan",
+                  component: "plan",
+                  title: "Plan",
+                  params: {
+                    documentKey: "technical-design",
+                    documentHeading: "transaction-boundaries",
+                    documentHeadingRequestId: 3,
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const filtered = filterEphemeral(layout as never);
+    const panel = filtered.columns[0].groups[0].panels[0];
+    expect(panel.params).toEqual({ documentKey: "technical-design" });
   });
 });

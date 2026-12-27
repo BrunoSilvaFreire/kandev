@@ -35,6 +35,7 @@ import (
 	"github.com/kandev/kandev/internal/orchestrator/messagequeue"
 	"github.com/kandev/kandev/internal/orchestrator/queue"
 	"github.com/kandev/kandev/internal/sysprompt"
+	taskcontract "github.com/kandev/kandev/internal/task/contractview"
 	"github.com/kandev/kandev/internal/task/models"
 	"github.com/kandev/kandev/internal/task/repository/repoerrors"
 	wfmodels "github.com/kandev/kandev/internal/workflow/models"
@@ -3262,7 +3263,19 @@ func (s *Service) buildWorkflowEntryPrompt(
 	prompt, promptReferenceContext := s.buildWorkflowPromptWithContext(
 		ctx, basePrompt, step, taskID, sessionID, isPassthrough, false,
 	)
-	return prompt, promptReferenceContext, nil
+	return s.withTaskContract(ctx, taskID, prompt), promptReferenceContext, nil
+}
+
+// withTaskContract puts the task contract before a prompt that starts work. A
+// failed read is logged and leaves the prompt as it was: the agent can still
+// read the contract with its tool.
+func (s *Service) withTaskContract(ctx context.Context, taskID, prompt string) string {
+	composed, err := taskcontract.First(ctx, s.repo, taskID, prompt)
+	if err != nil {
+		s.logger.Warn("failed to put the task contract in a prompt",
+			zap.String("task_id", taskID), zap.Error(err))
+	}
+	return composed
 }
 
 // workflowInstructionsHeading/End are stable, agent-facing markers for the
@@ -7421,6 +7434,7 @@ func (s *Service) promptTask(ctx context.Context, taskID, sessionID string, prom
 			return nil, err
 		}
 	}
+	effectivePrompt, options.onAccepted = s.withDueTaskContract(resumePromptCtx, session, effectivePrompt, options)
 	if options.fallbackUsesEffectivePrompt {
 		options.fallbackLaunchPrompt = effectivePrompt
 		options.fallbackRetryPrompt = effectivePrompt

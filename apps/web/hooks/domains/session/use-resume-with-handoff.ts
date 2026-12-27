@@ -1,3 +1,8 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: run resume with handoff from the UI and turn error codes into text.
+// Connections: codes come from the backend's message_handlers.go.
+
 import { useCallback, useEffect, useState } from "react";
 import { useAppStore } from "@/components/state-provider";
 import { resumeWithHandoff, type HandoffRequestOptions } from "@/lib/api/domains/session-api";
@@ -96,6 +101,8 @@ export function useResumeWithHandoff(
           setError(t("task:resumeHandoffCouldNotExtract"));
         } else if (errorCode === "context_reset_failed") {
           setError(t("task:resumeHandoffContextResetFailed"));
+        } else if (errorCode === "recovery_required") {
+          setError(t("task:resumeHandoffRecoveryRequired"));
         } else {
           setError(t("task:resumeHandoffFailed"));
         }

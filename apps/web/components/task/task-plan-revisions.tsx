@@ -1,27 +1,19 @@
 "use client";
 
 import { useState, useCallback, useEffect, useMemo, useRef } from "react";
-import { IconHistory, IconUser, IconRestore, IconLoader2 } from "@tabler/icons-react";
+import { IconHistory, IconLoader2 } from "@tabler/icons-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@kandev/ui/popover";
 import { Button } from "@kandev/ui/button";
-import { Badge } from "@kandev/ui/badge";
 import { toast } from "@/lib/toast/sonner";
 import type { TaskPlanRevision } from "@/lib/types/http";
-import { formatPreciseTime } from "@/lib/utils";
-import { formatNumber } from "@/lib/i18n/formats";
-import { AgentLogo } from "@/components/agent-logo";
-import { useAppStore } from "@/components/state-provider";
 import { useResponsiveBreakpoint } from "@/hooks/use-responsive-breakpoint";
-import { WorkflowStepMessageBadge } from "./chat/messages/workflow-step-message-badge";
 import { PlanRevisionPreviewDialog } from "./task-plan-preview-dialog";
-import { PlanRevisionDiffDialog } from "./task-plan-diff-dialog";
+import type { PlanComparisonSelection } from "./task-plan-comparison-view";
 import { RevertConfirmDialog } from "./task-plan-revert-confirm-dialog";
-import { TaskPlanRevisionRow } from "./task-plan-revision-row";
+import { PlanRevisionHistoryList } from "./plan-revision-history";
 import { useTranslation } from "react-i18next";
 import { MobileRevisionRestoreConfirmation } from "./task-plan-revision-restore-actions";
 import type { TFunction } from "i18next";
-
-type ComparePair = [string | null, string | null];
 
 type TaskPlanRevisionsProps = {
   taskId: string;
@@ -33,13 +25,11 @@ type TaskPlanRevisionsProps = {
   loadRevisionContent: (revisionId: string) => Promise<string>;
   previewRevisionId: string | null;
   setPreviewRevision: (revisionId: string | null) => void;
-  /** comparePair / toggleCompareSelection / clearComparePair are still threaded
-   * through so the diff dialog can carry an arbitrary pair, but the popover
-   * UI no longer surfaces a selection mode — pairs are seeded from inside the
-   * preview dialog ("Compare with previous" / "Compare with current"). */
-  comparePair: ComparePair;
-  toggleCompareSelection: (revisionId: string) => void;
-  clearComparePair: () => void;
+  comparison: PlanComparisonSelection | null;
+  onComparisonChange: (selection: PlanComparisonSelection | null) => void;
+  confirmTarget: TaskPlanRevision | null;
+  onConfirmTargetChange: (target: TaskPlanRevision | null) => void;
+  revisionsError?: string | null;
   disabled?: boolean;
 };
 
@@ -48,16 +38,30 @@ type TaskPlanRevisionsProps = {
 /** Catalog key, not copy — resolving at module scope freezes the locale. */
 const USER_DISPLAY_NAME_KEY = "common:you";
 
+function useMobileRevisionTarget(taskId: string, revisions: TaskPlanRevision[]) {
+  const [mobileTarget, setMobileTarget] = useState<TaskPlanRevision | null>(null);
+  const pendingMobileTarget = useRef<TaskPlanRevision | null>(null);
+  useEffect(() => {
+    if (
+      mobileTarget &&
+      (mobileTarget.task_id !== taskId ||
+        !revisions.slice(1).some((revision) => revision.id === mobileTarget.id))
+    ) {
+      setMobileTarget(null);
+    }
+  }, [mobileTarget, revisions, taskId]);
+  return { mobileTarget, setMobileTarget, pendingMobileTarget };
+}
+
 export function TaskPlanRevisions(props: TaskPlanRevisionsProps) {
   const { isFinePointer, isMobile } = useResponsiveBreakpoint();
   const [open, setOpen] = useState(false);
-  const [confirmTarget, setConfirmTarget] = useState<TaskPlanRevision | null>(null);
   const [rowConfirmTarget, setRowConfirmTarget] = useState<TaskPlanRevision | null>(null);
-  const [diffOpen, setDiffOpen] = useState(false);
-  const [mobileTarget, setMobileTarget] = useState<TaskPlanRevision | null>(null);
-  const pendingMobileTarget = useRef<TaskPlanRevision | null>(null);
+  const { mobileTarget, setMobileTarget, pendingMobileTarget } = useMobileRevisionTarget(
+    props.taskId,
+    props.revisions,
+  );
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
-  const agentName = useActiveAgentBackendName();
   const triggerOpenChange = useTriggerOnFirstOpen(setOpen, props.onOpen);
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
@@ -67,33 +71,32 @@ export function TaskPlanRevisions(props: TaskPlanRevisionsProps) {
     [triggerOpenChange],
   );
   const closePopover = useCallback(() => handleOpenChange(false), [handleOpenChange]);
+  const closeComparison = useCallback(
+    () => props.onComparisonChange(null),
+    [props.onComparisonChange],
+  );
 
-  const handleRevert = useRevisionRestore(props, closePopover, setDiffOpen);
+  const handleRevert = useRevisionRestore(props, closePopover, closeComparison);
 
   const previewRevision = useMemo(
     () => props.revisions.find((r) => r.id === props.previewRevisionId) ?? null,
     [props.revisions, props.previewRevisionId],
   );
-  const compareRevisions = useMemo<[TaskPlanRevision | null, TaskPlanRevision | null]>(
-    () => [
-      props.revisions.find((r) => r.id === props.comparePair[0]) ?? null,
-      props.revisions.find((r) => r.id === props.comparePair[1]) ?? null,
-    ],
-    [props.revisions, props.comparePair],
-  );
   const headRevision = props.revisions[0] ?? null;
-  useEffect(() => {
-    if (
-      mobileTarget &&
-      (mobileTarget.task_id !== props.taskId ||
-        !props.revisions.slice(1).some((revision) => revision.id === mobileTarget.id))
-    ) {
-      setMobileTarget(null);
-    }
-  }, [mobileTarget, props.taskId, props.revisions]);
-
+  const openToolbarComparison = useCallback(() => {
+    const sorted = [...props.revisions].sort((a, b) => b.revision_number - a.revision_number);
+    if (sorted.length < 2) return;
+    props.onComparisonChange({ beforeId: sorted[1].id, afterId: sorted[0].id });
+  }, [props.revisions, props.onComparisonChange]);
   return (
     <>
+      <PlanCompareButton
+        taskId={props.taskId}
+        revisions={props.revisions}
+        isLoading={props.isLoading}
+        revisionsError={props.revisionsError}
+        onCompare={openToolbarComparison}
+      />
       <RevisionsPopover
         historyTriggerRef={historyTriggerRef}
         onCloseAutoFocus={(event) => {
@@ -105,7 +108,6 @@ export function TaskPlanRevisions(props: TaskPlanRevisionsProps) {
         }}
         open={open}
         onOpenChange={handleOpenChange}
-        agentName={agentName}
         rowConfirmTarget={rowConfirmTarget}
         isFinePointer={isFinePointer}
         onRowRevertRequest={(revision) => {
@@ -115,6 +117,8 @@ export function TaskPlanRevisions(props: TaskPlanRevisionsProps) {
         }}
         onRowRevertCancel={() => setRowConfirmTarget(null)}
         onRowRevert={handleRevert}
+        revisionsError={props.revisionsError}
+        onRetryRevisions={props.onOpen}
         {...props}
       />
       <MobileRevisionRestoreConfirmation
@@ -128,18 +132,14 @@ export function TaskPlanRevisions(props: TaskPlanRevisionsProps) {
       <RevisionsDialogStack
         revisions={props.revisions}
         previewRevision={previewRevision}
-        compareRevisions={compareRevisions}
-        diffOpen={diffOpen}
-        confirmTarget={confirmTarget}
+        onComparisonChange={props.onComparisonChange}
+        confirmTarget={props.confirmTarget}
         isSaving={props.isSaving}
         loadRevisionContent={props.loadRevisionContent}
         headRevision={headRevision}
         onRevert={handleRevert}
-        setConfirmTarget={setConfirmTarget}
-        setDiffOpen={setDiffOpen}
+        setConfirmTarget={props.onConfirmTargetChange}
         setPreviewRevision={props.setPreviewRevision}
-        clearComparePair={props.clearComparePair}
-        toggleCompareSelection={props.toggleCompareSelection}
       />
     </>
   );
@@ -148,7 +148,7 @@ export function TaskPlanRevisions(props: TaskPlanRevisionsProps) {
 function useRevisionRestore(
   props: Pick<TaskPlanRevisionsProps, "onRevert" | "setPreviewRevision">,
   closePopover: () => void,
-  setDiffOpen: (open: boolean) => void,
+  closeComparison: () => void,
 ) {
   const { t } = useTranslation();
   return useCallback(
@@ -159,7 +159,7 @@ function useRevisionRestore(
           toast.success(t("task:planRestoredToV", { revisionnumber: revision.revision_number }));
           closePopover();
           props.setPreviewRevision(null);
-          setDiffOpen(false);
+          closeComparison();
         } else {
           // The persistence hook reports a failed restore as null.
           toast.error(t("task:failedToRestorePlan"));
@@ -168,7 +168,7 @@ function useRevisionRestore(
         toast.error(err instanceof Error ? err.message : t("task:failedToRestorePlan"));
       }
     },
-    [closePopover, props.onRevert, props.setPreviewRevision, setDiffOpen, t],
+    [closeComparison, closePopover, props.onRevert, props.setPreviewRevision, t],
   );
 }
 
@@ -188,12 +188,65 @@ function useTriggerOnFirstOpen(setOpen: (v: boolean) => void, onOpen: () => void
   );
 }
 
+function compareHelpText(
+  t: TFunction,
+  revisionsCount: number,
+  isLoading: boolean,
+  revisionsError?: string | null,
+): string | undefined {
+  if (revisionsError) return t("task:artifactCouldNotLoadRevisionHistory");
+  if (isLoading) return t("task:loading");
+  if (revisionsCount < 2) return t("task:atLeastTwoRevisionsRequired");
+  return undefined;
+}
+
+function PlanCompareButton({
+  taskId,
+  revisions,
+  isLoading,
+  revisionsError,
+  onCompare,
+}: {
+  taskId: string;
+  revisions: TaskPlanRevision[];
+  isLoading: boolean;
+  revisionsError?: string | null;
+  onCompare: () => void;
+}) {
+  const { t } = useTranslation();
+  const helpId = `plan-compare-revisions-help-${taskId}`;
+  const disabled = revisions.length < 2 || isLoading || Boolean(revisionsError);
+  const help = compareHelpText(t, revisions.length, isLoading, revisionsError);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="min-h-11 shrink-0 cursor-pointer gap-1.5 px-2 text-xs md:min-h-7"
+        disabled={disabled}
+        onClick={onCompare}
+        title={help}
+        aria-describedby={help ? helpId : undefined}
+        data-testid="plan-compare-revisions-button"
+      >
+        {t("task:compareRevisionsAction")}
+      </Button>
+      {help && (
+        <span id={helpId} className="sr-only">
+          {help}
+        </span>
+      )}
+    </>
+  );
+}
+
 function RevisionsPopover({
+  taskId,
   historyTriggerRef,
   onCloseAutoFocus,
   open,
   onOpenChange,
-  agentName,
   rowConfirmTarget,
   isFinePointer,
   onRowRevertRequest,
@@ -203,18 +256,21 @@ function RevisionsPopover({
   isLoading,
   isSaving,
   setPreviewRevision,
+  revisionsError,
+  onRetryRevisions,
   disabled = false,
 }: TaskPlanRevisionsProps & {
   historyTriggerRef: React.RefObject<HTMLButtonElement | null>;
   onCloseAutoFocus: (event: Event) => void;
   open: boolean;
   onOpenChange: (next: boolean) => void;
-  agentName: string | null;
   rowConfirmTarget: TaskPlanRevision | null;
   isFinePointer: boolean;
   onRowRevertRequest: (revision: TaskPlanRevision) => void;
   onRowRevertCancel: () => void;
   onRowRevert: (revision: TaskPlanRevision) => Promise<void>;
+  revisionsError?: string | null;
+  onRetryRevisions: () => void;
 }) {
   const { t } = useTranslation();
   const hasRevisions = revisions.length > 0;
@@ -248,12 +304,27 @@ function RevisionsPopover({
         {/* Plain overflow-y-auto is more reliable than ScrollArea inside a Popover
          * — the popover doesn't constrain its child by default, so a fixed
          * max-height with native scroll keeps the list bounded. */}
+        {revisionsError && (
+          <div className="flex items-center justify-between gap-2 border-b px-3 py-2 text-xs text-muted-foreground">
+            <span>{t("task:artifactCouldNotLoadRevisionHistory")}</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11 cursor-pointer md:min-h-7"
+              onClick={onRetryRevisions}
+              data-testid="plan-history-retry"
+            >
+              {t("task:retry")}
+            </Button>
+          </div>
+        )}
         <div className="max-h-96 overflow-y-auto">
-          <RevisionList
+          <PlanRevisionHistoryList
+            taskId={taskId}
             revisions={revisions}
             isLoading={isLoading}
             isSaving={isSaving}
-            agentName={agentName}
             rowConfirmTarget={rowConfirmTarget}
             isFinePointer={isFinePointer}
             onRevertRequest={onRowRevertRequest}
@@ -270,35 +341,27 @@ function RevisionsPopover({
 type DialogStackProps = {
   revisions: TaskPlanRevision[];
   previewRevision: TaskPlanRevision | null;
-  compareRevisions: [TaskPlanRevision | null, TaskPlanRevision | null];
-  diffOpen: boolean;
+  onComparisonChange: (selection: PlanComparisonSelection | null) => void;
   confirmTarget: TaskPlanRevision | null;
   isSaving: boolean;
   loadRevisionContent: (revisionId: string) => Promise<string>;
   headRevision: TaskPlanRevision | null;
   onRevert: (revision: TaskPlanRevision) => Promise<void>;
   setConfirmTarget: (rev: TaskPlanRevision | null) => void;
-  setDiffOpen: (v: boolean) => void;
   setPreviewRevision: (id: string | null) => void;
-  clearComparePair: () => void;
-  toggleCompareSelection: (id: string) => void;
 };
 
 function RevisionsDialogStack({
   revisions,
   previewRevision,
-  compareRevisions,
-  diffOpen,
+  onComparisonChange,
   confirmTarget,
   isSaving,
   loadRevisionContent,
   headRevision,
   onRevert,
   setConfirmTarget,
-  setDiffOpen,
   setPreviewRevision,
-  clearComparePair,
-  toggleCompareSelection,
 }: DialogStackProps) {
   const { t } = useTranslation();
   const isPreviewCurrent = previewRevision !== null && previewRevision.id === headRevision?.id;
@@ -311,14 +374,11 @@ function RevisionsDialogStack({
 
   const seedComparePair = useCallback(
     (a: TaskPlanRevision, b: TaskPlanRevision) => {
-      // Replace any existing pair with [a, b] so the diff opens immediately.
-      clearComparePair();
-      toggleCompareSelection(a.id);
-      if (a.id !== b.id) toggleCompareSelection(b.id);
+      const [before, after] = a.revision_number <= b.revision_number ? [a, b] : [b, a];
+      onComparisonChange({ beforeId: before.id, afterId: after.id });
       setPreviewRevision(null);
-      setDiffOpen(true);
     },
-    [clearComparePair, toggleCompareSelection, setPreviewRevision, setDiffOpen],
+    [onComparisonChange, setPreviewRevision],
   );
 
   const onCompareWithCurrent = useCallback(() => {
@@ -347,17 +407,6 @@ function RevisionsDialogStack({
         onCompareWithCurrent={onCompareWithCurrent}
         isCurrent={isPreviewCurrent}
       />
-      <PlanRevisionDiffDialog
-        // Remount on pair change so the diff loader resets cleanly.
-        key={`diff-${compareRevisions[0]?.id ?? ""}-${compareRevisions[1]?.id ?? ""}`}
-        pair={diffOpen ? compareRevisions : [null, null]}
-        loadContent={loadRevisionContent}
-        onClose={() => setDiffOpen(false)}
-        onRestoreOlder={(revisionId) => {
-          const rev = revisions.find((r) => r.id === revisionId);
-          if (rev) setConfirmTarget(rev);
-        }}
-      />
       <RevertConfirmDialog
         target={confirmTarget}
         isSaving={isSaving}
@@ -380,220 +429,4 @@ function RevisionsDialogStack({
 function authorLabel(revision: TaskPlanRevision, t: TFunction): string {
   if (revision.author_kind === "user") return t(USER_DISPLAY_NAME_KEY);
   return revision.author_name || t("common:agent");
-}
-
-/** Resolve the active session's agent backend name (e.g. "claude", "codex") so
- * agent revisions can render the same logo we use elsewhere. Returns null when
- * there is no active session or its snapshot doesn't carry an agent_name. */
-function useActiveAgentBackendName(): string | null {
-  const activeSessionId = useAppStore((state) => state.tasks.activeSessionId);
-  const snapshot = useAppStore((state) =>
-    activeSessionId ? state.taskSessions.items[activeSessionId]?.agent_profile_snapshot : null,
-  );
-  return useMemo(() => {
-    const name = (snapshot as { agent_name?: unknown } | null | undefined)?.agent_name;
-    return typeof name === "string" && name.length > 0 ? name : null;
-  }, [snapshot]);
-}
-
-function RevisionList({
-  revisions,
-  isLoading,
-  isSaving,
-  agentName,
-  rowConfirmTarget,
-  isFinePointer,
-  onRevertRequest,
-  onRevertCancel,
-  onRevert,
-  onRowClick,
-}: {
-  revisions: TaskPlanRevision[];
-  isLoading: boolean;
-  isSaving: boolean;
-  agentName: string | null;
-  rowConfirmTarget: TaskPlanRevision | null;
-  isFinePointer: boolean;
-  onRevertRequest: (revision: TaskPlanRevision) => void;
-  onRevertCancel: () => void;
-  onRevert: (revision: TaskPlanRevision) => Promise<void>;
-  onRowClick: (rev: TaskPlanRevision) => void;
-}) {
-  const { t } = useTranslation();
-  if (revisions.length === 0 && !isLoading) {
-    return (
-      <div className="px-3 py-6 text-xs text-muted-foreground text-center">
-        {t("task:noRevisionsYetEditsWillAppear")}
-      </div>
-    );
-  }
-  return (
-    <ul className="divide-y">
-      {revisions.map((rev, i) => (
-        <TaskPlanRevisionRow
-          key={rev.id}
-          revision={rev}
-          isCurrent={i === 0}
-          isSaving={isSaving}
-          rowConfirmTarget={rowConfirmTarget}
-          isFinePointer={isFinePointer}
-          onRevertRequest={onRevertRequest}
-          onRevertCancel={onRevertCancel}
-          onRevert={onRevert}
-        >
-          <RevisionRowBody
-            revision={rev}
-            previousRevision={revisions[i + 1] ?? null}
-            isCurrent={i === 0}
-            agentName={agentName}
-            onRowClick={onRowClick}
-          />
-        </TaskPlanRevisionRow>
-      ))}
-    </ul>
-  );
-}
-
-function RevisionAuthor({
-  revision,
-  agentName,
-}: {
-  revision: TaskPlanRevision;
-  agentName: string | null;
-}) {
-  const { t } = useTranslation();
-  if (revision.author_kind === "agent") {
-    return (
-      <>
-        {agentName ? <AgentLogo agentName={agentName} size={14} className="shrink-0" /> : null}
-        <span className="text-xs text-foreground truncate" data-testid="plan-revision-author">
-          {revision.author_name}
-        </span>
-      </>
-    );
-  }
-  return (
-    <>
-      <IconUser className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-      <span className="text-xs text-foreground truncate" data-testid="plan-revision-author">
-        {t(USER_DISPLAY_NAME_KEY)}
-      </span>
-    </>
-  );
-}
-
-/** Signed, thousands-separated delta string ("+1,234" / "−40,612"), or null
- * when either side's character count is unknown or unchanged. Uses U+2212
- * (minus sign) rather than a hyphen for the negative case, matching the
- * design's typographic minus. */
-function formatContentDelta(
-  current: number | undefined,
-  previous: number | undefined,
-): string | null {
-  if (current === undefined || previous === undefined) return null;
-  const delta = current - previous;
-  if (delta === 0) return null;
-  const magnitude = formatNumber(Math.abs(delta));
-  return delta > 0 ? `+${magnitude}` : `−${magnitude}`;
-}
-
-function RevisionRowBody({
-  revision,
-  previousRevision,
-  isCurrent,
-  agentName,
-  onRowClick,
-}: {
-  revision: TaskPlanRevision;
-  previousRevision: TaskPlanRevision | null;
-  isCurrent: boolean;
-  agentName: string | null;
-  onRowClick: (revision: TaskPlanRevision) => void;
-}) {
-  const { t } = useTranslation();
-  // Force re-render every 30s so the precise timestamp ("5m ago", "Today,
-  // 14:32", …) refreshes as the revision ages — `formatPreciseTime` derives
-  // from `revision.updated_at` on every render.
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 30_000);
-    return () => clearInterval(id);
-  }, []);
-  const timestamp = formatPreciseTime(revision.updated_at);
-  const delta = formatContentDelta(revision.content_length, previousRevision?.content_length);
-  // A coalesced write bumps updated_at without changing created_at (the
-  // original write's timestamp), so a mismatch means this row absorbed a
-  // later edit rather than being written once.
-  const wasCoalesced = revision.updated_at !== revision.created_at;
-
-  return (
-    <button
-      type="button"
-      onClick={() => onRowClick(revision)}
-      className="flex-1 min-w-0 text-left cursor-pointer"
-      data-testid="plan-revision-row-body"
-    >
-      <div className="flex items-center gap-2 flex-wrap">
-        <span className="text-xs font-semibold">v{revision.revision_number}</span>
-        <RevisionAuthor revision={revision} agentName={agentName} />
-        {isCurrent && (
-          <Badge
-            variant="secondary"
-            className="h-4 text-[10px] px-1.5"
-            data-testid="plan-revision-current-badge"
-          >
-            {t("task:current")}
-          </Badge>
-        )}
-        {revision.workflow_step_id && (
-          <WorkflowStepMessageBadge
-            workflow={{
-              stepId: revision.workflow_step_id,
-              stepName: revision.workflow_step_name,
-              stepColor: revision.workflow_step_color,
-            }}
-            size="xs"
-            tooltipI18nKey="task:planRevisionWorkflowStepTooltip"
-          />
-        )}
-      </div>
-      <div
-        className="text-[11px] text-muted-foreground mt-1 flex items-center gap-1.5 flex-wrap"
-        data-testid="plan-revision-time"
-      >
-        <span>{timestamp}</span>
-        {revision.content_length !== undefined && (
-          <span data-testid="plan-revision-char-count">
-            {t("task:planRevisionCharCount", {
-              count: revision.content_length,
-              formatted: formatNumber(revision.content_length),
-            })}
-          </span>
-        )}
-        {delta && (
-          <span
-            className={
-              delta.startsWith("+") ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"
-            }
-            data-testid="plan-revision-delta"
-            title={t("task:planRevisionDeltaTooltip", { delta })}
-          >
-            {delta}
-          </span>
-        )}
-        {wasCoalesced && (
-          <span data-testid="plan-revision-coalesced-hint">{t("task:planRevisionEdited")}</span>
-        )}
-      </div>
-      {revision.revert_of_revision_id && (
-        <div
-          className="text-[11px] text-muted-foreground mt-1 flex items-center gap-1"
-          data-testid="plan-revision-revert-marker"
-        >
-          <IconRestore className="h-3 w-3" />
-          {t("task:restoredFromEarlierVersion")}
-        </div>
-      )}
-    </button>
-  );
 }

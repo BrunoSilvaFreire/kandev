@@ -43,6 +43,7 @@ import (
 	usermodels "github.com/kandev/kandev/internal/user/models"
 	workflowctrl "github.com/kandev/kandev/internal/workflow/controller"
 	workflowmodels "github.com/kandev/kandev/internal/workflow/models"
+	workflowmove "github.com/kandev/kandev/internal/workflow/move"
 	workflowsvc "github.com/kandev/kandev/internal/workflow/service"
 	"github.com/kandev/kandev/internal/workflow/signalmetrics"
 	v1 "github.com/kandev/kandev/pkg/api/v1"
@@ -378,6 +379,7 @@ type Handlers struct {
 	// registered — see registerReviewHandlers.
 	reviewService      *service.ReviewService
 	reviewRunner       ReviewRunner
+	agentIssueOpener   AgentIssueOpener
 	pluginSvc          *plugins.Service
 	canvasAuthoringSvc CanvasAuthoringService
 	// pluginToolAuthEnabled reports whether endpoint authentication is
@@ -754,6 +756,7 @@ func (h *Handlers) registerConfigModeHandlers(d *guardedMCPDispatcher) {
 		d.RegisterFunc(ws.ActionMCPListTaskDocuments, h.handleListTaskDocuments)
 		d.RegisterFunc(ws.ActionMCPGetTaskDocument, h.handleGetTaskDocument)
 		d.RegisterFunc(ws.ActionMCPWriteTaskDocument, h.handleWriteTaskDocument)
+		h.registerTaskContractHandlers(d)
 	}
 	if h.taskSvc != nil {
 		h.registerTaskConfigMutationHandlers(d)
@@ -2799,6 +2802,16 @@ func (h *Handlers) handleStepComplete(ctx context.Context, msg *ws.Message) (*ws
 	if err := h.authorizeWorkflowStepCoordinator(ctx, req.TaskID, task.WorkflowStepID, req.SessionID, coordinatorRequired); err != nil {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeForbidden, err.Error(),
 			coordinatorConflictFailure(err).Details())
+	}
+	if err := h.taskSvc.CheckHandoffReferences(ctx, req.TaskID, req.Handoff); err != nil {
+		var stale *workflowmove.HandoffStaleError
+		if errors.As(err, &stale) {
+			return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, stale.Error(), nil)
+		}
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeInternalError, "failed to check the handoff", nil)
+	}
+	if err := h.reviewRoundPending(ctx, req.TaskID); err != nil {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, err.Error(), nil)
 	}
 	// An open blocker or major review finding means the step is not finished,
 	// whatever the agent believes. Refuse before claiming the signal so a

@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """The checked-in Role Pipeline example and the live updater must not drift."""
+# @doc-scout 2026-12-21 agent=codex/gpt-6 session=kandev:3e81623c-618f-45ac-a50a-78dc84e484d2 task=3dee7fa6-ee2d-4138-b268-7ceb88d0622f
+import contextlib
 import importlib.util
+import io
+import json
+import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -20,6 +26,185 @@ def load_updater():
 
 
 class RolePipelineParityTest(unittest.TestCase):
+    def test_a7_stable_section_link_guidance(self) -> None:
+        prompt = self.updater.ARCHITECT_PROMPT
+        for expected in (
+            "CROSS-DOCUMENT SECTION LINKS",
+            "Transaction boundaries",
+            "#transaction-boundaries",
+            "kandev://task/<task_id>/session/<producing_session_id>/document/<persisted_document_id>#<heading-slug>",
+            "same meaningful heading text",
+            "HTTPS repository permalink",
+            "root document link",
+            "Section unavailable",
+            "Avoid ordinal headings and duplicate headings",
+            "insert\n  returned IDs and verify the target heading",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, prompt)
+        self.assertIn("CROSS-DOCUMENT SECTION LINKS", self.steps["Architect"]["prompt"])
+
+        root = ROOT
+        for relative in (
+            "apps/backend/config/prompts/kandev-context.md",
+            "apps/backend/config/prompts/plan-mode.md",
+            "apps/backend/config/prompts/default-plan-prefix.md",
+        ):
+            text = (root / relative).read_text()
+            with self.subTest(file=relative):
+                self.assertIn("kandev://task/", text)
+                self.assertIn("stable", text)
+                self.assertIn("root link", text)
+                self.assertIn("HTTPS", text)
+        for relative in (
+            "apps/backend/config/prompts/plan-mode.md",
+            "apps/backend/config/prompts/default-plan-prefix.md",
+        ):
+            text = (root / relative).read_text()
+            with self.subTest(file=relative + " section example"):
+                self.assertIn("Transaction boundaries", text)
+                self.assertIn("#transaction-boundaries", text)
+                self.assertIn("Section unavailable", text)
+
+        for relative in (
+            "docs/public/tasks-and-workflows.md",
+            "docs/public/automation-and-mcp.md",
+        ):
+            text = (root / relative).read_text()
+            with self.subTest(file=relative):
+                self.assertIn("#transaction-boundaries", text)
+                self.assertIn("#catalog-projection", text)
+                self.assertIn("Section unavailable", text)
+                self.assertIn("repository permalink", text)
+
+        customized = self._create_role_pipeline_db(
+            {"Architect": "ROLE: Architect. A locally customized prompt."}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "kandev.db"
+            db_path.write_bytes(customized.read_bytes())
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                result = self.updater.inspect_and_update_db(str(db_path), dry_run=False)
+            self.assertEqual(result["status"], "refused_user_edits")
+            self.assertIn(
+                "[-] REFUSED: User edits detected and diverged from reviewed baselines.",
+                output.getvalue(),
+            )
+            conn = sqlite3.connect(db_path)
+            stored = conn.execute(
+                "SELECT prompt FROM workflow_steps WHERE name = 'Architect'"
+            ).fetchone()[0]
+            conn.close()
+            self.assertEqual(stored, "ROLE: Architect. A locally customized prompt.")
+
+        prior = self._create_role_pipeline_db(
+            {"Architect": self.updater.ARCHITECT_PROMPT_PRE_SECTION_LINKS}
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "kandev.db"
+            db_path.write_bytes(prior.read_bytes())
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                result = self.updater.inspect_and_update_db(str(db_path), dry_run=False)
+            self.assertEqual(result["status"], "updated")
+            self.assertNotIn("REFUSED", output.getvalue())
+            conn = sqlite3.connect(db_path)
+            stored = conn.execute(
+                "SELECT prompt FROM workflow_steps WHERE name = 'Architect'"
+            ).fetchone()[0]
+            conn.close()
+            self.assertEqual(stored.strip(), self.updater.ARCHITECT_PROMPT.strip())
+
+    def _create_role_pipeline_db(self, prompt_overrides: dict[str, str]) -> Path:
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        path = Path(tmp.name)
+        self.addCleanup(lambda: path.unlink(missing_ok=True))
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE workflows (id TEXT PRIMARY KEY, name TEXT)")
+        conn.execute(
+            "CREATE TABLE workflow_steps ("
+            "id TEXT PRIMARY KEY, workflow_id TEXT, name TEXT, position INTEGER, "
+            "prompt TEXT, events TEXT, complete_task_on_enter INTEGER)"
+        )
+        conn.execute(
+            "INSERT INTO workflows (id, name) VALUES (?, ?)",
+            (self.updater.WORKFLOW_ID, "Role Pipeline"),
+        )
+        ids = {
+            "Backlog": "step-backlog",
+            "Spike": "step-spike",
+            "Architect": "step-architect",
+            "Implement": "step-implement",
+            "Review": "step-review",
+            "Done": "step-done",
+        }
+        events = {
+            "Architect": {
+                "transitions": [
+                    {
+                        "name": "handoff",
+                        "direction": "forward",
+                        "to_step_id": ids["Implement"],
+                    },
+                    {
+                        "name": "request_exploration",
+                        "direction": "backward",
+                        "to_step_id": ids["Spike"],
+                    },
+                ]
+            },
+            "Implement": {
+                "transitions": [
+                    {
+                        "name": "escalate",
+                        "direction": "backward",
+                        "to_step_id": ids["Architect"],
+                    }
+                ]
+            },
+            "Review": {
+                "transitions": [
+                    {
+                        "name": "request_changes",
+                        "direction": "backward",
+                        "to_step_id": ids["Implement"],
+                    },
+                    {
+                        "name": "pass",
+                        "direction": "forward",
+                        "to_step_id": ids["Done"],
+                    },
+                ]
+            },
+        }
+        prompts = {
+            "Spike": self.updater.SPIKE_PROMPT,
+            "Architect": self.updater.ARCHITECT_PROMPT,
+            "Implement": self.updater.IMPLEMENT_PROMPT,
+            "Review": self.updater.REVIEW_PROMPT,
+        }
+        prompts.update(prompt_overrides)
+        for position, name in enumerate(self.updater.EXPECTED_STEPS):
+            conn.execute(
+                "INSERT INTO workflow_steps "
+                "(id, workflow_id, name, position, prompt, events, complete_task_on_enter) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ids[name],
+                    self.updater.WORKFLOW_ID,
+                    name,
+                    position,
+                    prompts.get(name, ""),
+                    json.dumps(events.get(name, {})),
+                    1 if name == "Done" else 0,
+                ),
+            )
+        conn.commit()
+        conn.close()
+        return path
+
     def setUp(self) -> None:
         self.updater = load_updater()
         example = yaml.safe_load(EXAMPLE.read_text())
@@ -43,6 +228,7 @@ class RolePipelineParityTest(unittest.TestCase):
         baselines = self.updater.KNOWN_PRIOR_BASELINES["Architect"]["prompts"]
         self.assertEqual(baselines[0], self.updater.ARCHITECT_PROMPT.strip())
         self.assertEqual(len(set(baselines)), len(baselines))
+        self.assertIn(self.updater.ARCHITECT_PROMPT_PRE_SECTION_LINKS.strip(), baselines)
         self.assertIn(self.updater.ARCHITECT_PROMPT_MINOR_APPROVAL.strip(), baselines)
         self.assertIn(self.updater.ARCHITECT_PROMPT_ENROLL_ONLY.strip(), baselines)
         self.assertIn(self.updater.ARCHITECT_PROMPT_DEPENDENCY_PRIOR.strip(), baselines)

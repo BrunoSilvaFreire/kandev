@@ -2760,10 +2760,13 @@ func (e *Executor) applyResumeRepoConfig(
 	if baseBranch != "" && requiresCloneURL {
 		req.BaseBranch = baseBranch
 	}
-	// Clone-URL resumes carry checkout-branch identity without requesting
-	// another checkout.
-	if req.WorkspaceReuseRequired && req.BranchIdentitySlug == "" && requiresCloneURL {
-		req.BranchIdentitySlug = resumeCheckoutBranchIdentity(repositoryID, allRepos)
+	// Reusing resumes authenticate against the same branch identity the initial
+	// launch wrote to the canonical environment row. Local/non-worktree resumes
+	// keep their on-disk checkout, so they must use the task's checkout branch
+	// or resolved base branch instead of falling through to the repository
+	// default branch (which may be an unrelated branch such as `master`).
+	if req.WorkspaceReuseRequired && req.BranchIdentitySlug == "" {
+		req.BranchIdentitySlug = resumeBranchIdentity(repositoryID, baseBranch, allRepos)
 	}
 
 	var repository *models.Repository
@@ -2884,6 +2887,21 @@ func resumeCheckoutBranchIdentity(repositoryID string, repos []*repoInfo) string
 		return ""
 	}
 	return worktree.SanitizeBranchSlug(match.CheckoutBranch)
+}
+
+// resumeBranchIdentity resolves the inventory branch slot for a resume that
+// reuses an existing task environment. A checkout branch is what the initial
+// launch recorded for local and clone-URL executors alike. Without one, the
+// resolved task/session base branch is authoritative; the repository's default
+// branch is only a creation fallback and must not override it.
+func resumeBranchIdentity(repositoryID, baseBranch string, repos []*repoInfo) string {
+	if slug := resumeCheckoutBranchIdentity(repositoryID, repos); slug != "" {
+		return slug
+	}
+	if strings.TrimSpace(baseBranch) == "" {
+		return ""
+	}
+	return worktree.SanitizeBranchSlug(baseBranch)
 }
 
 // resolveResumeBaseBranch prefers the current task-repository row when a

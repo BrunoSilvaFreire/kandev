@@ -54,8 +54,8 @@ func TestResumeCheckoutBranchIdentity_EmptyWhenNoCheckoutOrAmbiguous(t *testing.
 }
 
 // TestApplyResumeRepoConfig_CarriesCheckoutBranchIdentity drives the real
-// resume path: clone-URL executors must carry the checkout-branch identity
-// (without re-checking anything out), and non-clone executors stay untouched.
+// resume path: reusing resumes must carry the checkout-branch identity written
+// at launch (without re-checking anything out), including local executors.
 func TestApplyResumeRepoConfig_CarriesCheckoutBranchIdentity(t *testing.T) {
 	cases := []struct {
 		executorType string
@@ -64,7 +64,7 @@ func TestApplyResumeRepoConfig_CarriesCheckoutBranchIdentity(t *testing.T) {
 		{executorType: "local_docker", wantSlug: "feature-y"},
 		{executorType: "remote_docker", wantSlug: "feature-y"},
 		{executorType: "sprites", wantSlug: "feature-y"},
-		{executorType: "local", wantSlug: ""},
+		{executorType: "local", wantSlug: "feature-y"},
 	}
 
 	for _, tc := range cases {

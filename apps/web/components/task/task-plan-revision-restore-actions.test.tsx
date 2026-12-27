@@ -13,7 +13,6 @@ vi.mock("@/components/state-provider", () => ({
 vi.mock("@/lib/toast/sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@/components/agent-logo", () => ({ AgentLogo: () => null }));
 vi.mock("./task-plan-preview-dialog", () => ({ PlanRevisionPreviewDialog: () => null }));
-vi.mock("./task-plan-diff-dialog", () => ({ PlanRevisionDiffDialog: () => null }));
 afterEach(cleanup);
 
 const revisions: TaskPlanRevision[] = [2, 1].map((version) => ({
@@ -39,9 +38,10 @@ function history() {
     loadRevisionContent: vi.fn().mockResolvedValue("content"),
     previewRevisionId: null,
     setPreviewRevision: vi.fn(),
-    comparePair: [null, null] as [string | null, string | null],
-    toggleCompareSelection: vi.fn(),
-    clearComparePair: vi.fn(),
+    comparison: null,
+    onComparisonChange: vi.fn(),
+    confirmTarget: null,
+    onConfirmTargetChange: vi.fn(),
   };
   const view = render(<TaskPlanRevisions {...props} />);
   const trigger = screen.getByTestId("plan-rewind-button");

@@ -2108,7 +2108,7 @@ export class SessionPage {
   }
 
   diffDialog(): Locator {
-    return this.page.getByTestId("plan-revision-diff-dialog");
+    return this.page.getByTestId("plan-revision-diff-view");
   }
 
   diffSummary(): Locator {

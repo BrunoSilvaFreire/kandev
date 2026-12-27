@@ -857,6 +857,13 @@ func (r *Repository) runMigrations(ctx context.Context) error {
 	_ = r.migrate.Apply("task_completion_criteria.evidence_observed_result", "ALTER TABLE task_completion_criteria ADD COLUMN evidence_observed_result TEXT NOT NULL DEFAULT ''")
 	_ = r.migrate.Apply("task_completion_criteria.evidence_outcome", "ALTER TABLE task_completion_criteria ADD COLUMN evidence_outcome TEXT NOT NULL DEFAULT ''")
 
+	if err := r.migrateTaskContracts(ctx); err != nil {
+		return err
+	}
+	if err := r.migrateEvidenceRules(ctx); err != nil {
+		return err
+	}
+
 	// Checked last so a failure on any required migration above --
 	// including this file's own marker_positions column -- fails startup
 	// instead of leaving a schema that allocateStepEntryIfPending can't write to.

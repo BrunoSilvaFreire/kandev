@@ -88,6 +88,15 @@ func taskCompletionCriteriaToolSchema() json.RawMessage {
             "type": "string",
             "description": "Human-readable description of what this increment verifies."
           },
+          "required_level": {
+            "type": "string",
+            "enum": ["focused", "integration", "browser", "live"],
+            "description": "Lowest evidence level that proves this. Default 'focused'. Use 'browser' for what a user sees and 'live' for behavior that only shows against real services."
+          },
+          "critical_path": {
+            "type": "boolean",
+            "description": "True when the reviewer must run this personally before a pass verdict."
+          },
           "evidence_subject": {
             "type": "object",
             "description": "Optional subject identity; defaults to {kind: 'plan_increment', id: <criterion_id>}.",
@@ -138,6 +147,15 @@ func enrollTaskPlanIncrementsToolSchema() json.RawMessage {
           "description": {
             "type": "string",
             "description": "Human-readable description of what this increment verifies."
+          },
+          "required_level": {
+            "type": "string",
+            "enum": ["focused", "integration", "browser", "live"],
+            "description": "Lowest evidence level that proves this. Default 'focused'. Use 'browser' for what a user sees and 'live' for behavior that only shows against real services."
+          },
+          "critical_path": {
+            "type": "boolean",
+            "description": "True when the reviewer must run this personally before a pass verdict."
           }
         },
         "required": ["id", "description"]
@@ -179,7 +197,9 @@ func recordPlanMinorApprovalToolSchema() json.RawMessage {
         "type": "object",
         "properties": {
           "id": { "type": "string" },
-          "description": { "type": "string" }
+          "description": { "type": "string" },
+          "required_level": { "type": "string", "enum": ["focused", "integration", "browser", "live"] },
+          "critical_path": { "type": "boolean" }
         },
         "required": ["id", "description"]
       }
@@ -204,6 +224,14 @@ func taskCompletionEvidenceToolSchema() json.RawMessage {
     "criterion_id": {
       "type": "string",
       "description": "The criterion identifier to verify (e.g. 'I1')."
+    },
+    "criterion_revision": {
+      "type": "integer",
+      "description": "The criterion_revision you read. Send it when you do not have expected_revision."
+    },
+    "waived_by_message_id": {
+      "type": "string",
+      "description": "Only when the user waived this criterion: the ID of their message. evidence.summary must then quote that message exactly."
     },
     "evidence": {
       "type": "object",
@@ -232,7 +260,16 @@ func taskCompletionEvidenceToolSchema() json.RawMessage {
         "outcome": {
           "type": "string",
           "enum": ["pass", "fail", "not_run"],
-          "description": "Verification outcome ('pass', 'fail', or 'not_run'; 'not_run' never satisfies a criterion)."
+          "description": "Verification outcome ('pass', 'fail', or 'not_run'; only 'pass' satisfies a criterion)."
+        },
+        "level": {
+          "type": "string",
+          "enum": ["focused", "integration", "browser", "live"],
+          "description": "How close the test came to real use. Must reach the criterion's required_level. Default 'focused'."
+        },
+        "tool_call_id": {
+          "type": "string",
+          "description": "Optional ID of the tool call in this session that ran the command."
         },
         "subject": {
           "type": "object",
@@ -289,7 +326,9 @@ func manageTaskCompletionCriteriaToolSchema() json.RawMessage {
         "properties": {
           "id": { "type": "string" },
           "description": { "type": "string" },
-          "evidence_subject": { "type": "object" }
+          "evidence_subject": { "type": "object" },
+          "required_level": { "type": "string", "enum": ["focused", "integration", "browser", "live"] },
+          "critical_path": { "type": "boolean" }
         },
         "required": ["id", "description"]
       }
@@ -301,7 +340,9 @@ func manageTaskCompletionCriteriaToolSchema() json.RawMessage {
         "type": "object",
         "properties": {
           "id": { "type": "string" },
-          "description": { "type": "string" }
+          "description": { "type": "string" },
+          "required_level": { "type": "string", "enum": ["focused", "integration", "browser", "live"] },
+          "critical_path": { "type": "boolean" }
         },
         "required": ["id", "description"]
       }
@@ -318,6 +359,14 @@ func manageTaskCompletionCriteriaToolSchema() json.RawMessage {
       "type": "string",
       "description": "Architect attestation that the minor revision is non-normative with unchanged increments (for minor_approval)."
     },
+    "criterion_revision": {
+      "type": "integer",
+      "description": "The criterion_revision you read. Send it when you do not have expected_revision."
+    },
+    "waived_by_message_id": {
+      "type": "string",
+      "description": "Only when the user waived this criterion: the ID of their message. evidence.summary must then quote that message exactly."
+    },
     "evidence": {
       "type": "object",
       "description": "Verification evidence details (for verify).",
@@ -328,6 +377,8 @@ func manageTaskCompletionCriteriaToolSchema() json.RawMessage {
         "artifact": { "type": "string" },
         "observed_result": { "type": "string" },
         "outcome": { "type": "string", "enum": ["pass", "fail", "not_run"] },
+        "level": { "type": "string", "enum": ["focused", "integration", "browser", "live"] },
+        "tool_call_id": { "type": "string" },
         "subject": { "type": "object" }
       },
       "required": ["summary"]
@@ -474,8 +525,10 @@ func (s *Server) verifyTaskCompletionCriterionHandler() server.ToolHandlerFunc {
 			"evidence":          evidence,
 			"sender_session_id": s.sessionID,
 		}
-		if expectedRevision, ok := args["expected_revision"]; ok && expectedRevision != nil {
-			payload["expected_revision"] = expectedRevision
+		for _, key := range []string{"expected_revision", "criterion_revision", "waived_by_message_id"} {
+			if value := args[key]; value != nil {
+				payload[key] = value
+			}
 		}
 		return s.forwardToBackend(ctx, ws.ActionMCPVerifyTaskCompletionCriterion, payload)
 	}
@@ -498,7 +551,8 @@ func (s *Server) manageTaskCompletionCriteriaHandler() server.ToolHandlerFunc {
 			"sender_session_id": s.sessionID,
 		}
 		for k, v := range args {
-			if k != "task_id" {
+			// The session is ours to state, never the caller's.
+			if k != "task_id" && k != "sender_session_id" {
 				payload[k] = v
 			}
 		}

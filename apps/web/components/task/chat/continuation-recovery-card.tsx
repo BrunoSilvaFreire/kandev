@@ -1,3 +1,8 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: the card that asks whether to retry a paused handoff or continue.
+// Connections: reasons come from the backend's pending_continuation.go.
+
 "use client";
 
 import { useTranslation } from "react-i18next";
@@ -10,6 +15,7 @@ const REASON_KEYS: Record<ClarificationContinuationRecoveryMeta["reason"], strin
   extraction_failed: "task:continuationRecoveryReasonExtractionFailed",
   reset_failed: "task:continuationRecoveryReasonResetFailed",
   no_available_profile: "task:continuationRecoveryReasonNoAvailableProfile",
+  recovery_required: "task:continuationRecoveryReasonRecoveryRequired",
 };
 
 type ContinuationRecoveryCardProps = {
@@ -34,6 +40,7 @@ export function ContinuationRecoveryCard({
   onSubmitAnswer,
 }: ContinuationRecoveryCardProps) {
   const { t } = useTranslation();
+  const isStepReset = recovery.case === "step_reset";
   const decide = (decision: "retry" | "continue") => {
     void onSubmitAnswer({ question_id: questionId, selected_options: [decision] });
   };
@@ -46,7 +53,9 @@ export function ContinuationRecoveryCard({
         </Badge>
       </div>
       <div className="text-sm font-medium text-foreground">
-        {t("task:continuationRecoveryTitle")}
+        {isStepReset
+          ? t("task:continuationRecoveryStepResetTitle")
+          : t("task:continuationRecoveryTitle")}
       </div>
       <p className="text-xs text-muted-foreground">{t(REASON_KEYS[recovery.reason])}</p>
       {summary ? (
@@ -63,7 +72,9 @@ export function ContinuationRecoveryCard({
           onClick={() => decide("continue")}
           disabled={isSubmitting}
         >
-          {t("task:continuationRecoveryContinue")}
+          {isStepReset
+            ? t("task:continuationRecoveryStepResetContinue")
+            : t("task:continuationRecoveryContinue")}
         </Button>
         <Button
           type="button"

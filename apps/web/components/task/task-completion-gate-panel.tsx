@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { IconCheck, IconCircleDashed, IconHistory } from "@tabler/icons-react";
+import { IconCheck, IconCircleDashed, IconCircleMinus, IconHistory } from "@tabler/icons-react";
 import { Badge } from "@kandev/ui/badge";
 import { Button } from "@kandev/ui/button";
 import {
@@ -48,9 +48,7 @@ export function TaskCompletionGatePanel({ taskId }: TaskCompletionGatePanelProps
     );
   }
 
-  const verified = snapshot.criteria.filter(
-    (c) => c.verified_revision === c.criterion_revision,
-  ).length;
+  const verified = snapshot.criteria.filter((c) => c.state === "verified").length;
 
   const runAction = async () => {
     if (!pending) return;
@@ -66,6 +64,8 @@ export function TaskCompletionGatePanel({ taskId }: TaskCompletionGatePanelProps
                 id: c.id,
                 description: c.description,
                 evidence_subject: c.evidence_subject,
+                required_level: c.required_level,
+                critical_path: c.critical_path,
               })),
             reason.trim(),
           );
@@ -140,20 +140,22 @@ function CompletionCriterionRow({
   onRemove: () => void;
 }) {
   const { t } = useTranslation();
-  const isVerified = criterion.verified_revision === criterion.criterion_revision;
+  const isWaived = criterion.state === "waived";
+  const isSatisfied = isWaived || criterion.state === "verified";
   return (
     <li className="flex items-center justify-between gap-2" data-testid="task-completion-gate-row">
       <span className="flex min-w-0 items-center gap-2 text-sm">
-        {isVerified ? (
-          <IconCheck className="h-4 w-4 shrink-0 text-green-600" aria-hidden />
-        ) : (
-          <IconCircleDashed className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />
-        )}
+        <CriterionStateIcon state={criterion.state} />
         <span className="truncate" title={criterion.description}>
           {criterion.id}: {criterion.description}
         </span>
+        {isWaived && (
+          <Badge variant="outline" title={criterion.waived_by_source}>
+            {t("task:completionWaivedBy", { source: criterion.waived_by_source })}
+          </Badge>
+        )}
       </span>
-      {!isVerified && (
+      {!isSatisfied && (
         <span className="flex shrink-0 items-center gap-1">
           <Button
             type="button"
@@ -177,6 +179,14 @@ function CompletionCriterionRow({
       )}
     </li>
   );
+}
+
+function CriterionStateIcon({ state }: { state: TaskCompletionCriterion["state"] }) {
+  if (state === "verified") {
+    return <IconCheck className="h-4 w-4 shrink-0 text-green-600" aria-hidden />;
+  }
+  const Icon = state === "waived" ? IconCircleMinus : IconCircleDashed;
+  return <Icon className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden />;
 }
 
 function CompletionHistory({ historyLength, items }: { historyLength: number; items: string[] }) {

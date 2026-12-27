@@ -1251,6 +1251,7 @@ func registerRoutes(p routeParams) {
 	// into TaskHandlers.SetHandoffService and registerMCPAndDebugRoutes
 	// reuses the same instance via SetHandoffService on mcpHandlers.
 	handoffDocSvc := taskservice.NewDocumentService(p.taskRepo, p.log)
+	handoffDocSvc.SetEventBus(p.eventBus)
 	// Approval bundles read the plan/document version and render pending plan
 	// comments pre-claim, then consume them best-effort after delivery.
 	approvalSupport := taskservice.NewApprovalSupport(planService, handoffDocSvc, p.log)
@@ -1797,6 +1798,7 @@ func registerTaskRoutes(p routeParams, planService *taskservice.PlanService, han
 	workflowH.SetForegroundActivityProvider(p.orchestratorSvc)
 	workflowH.SetTaskParkedProvider(p.orchestratorSvc)
 	taskDocumentSvc := taskservice.NewDocumentService(p.taskRepo, p.log)
+	taskDocumentSvc.SetEventBus(p.eventBus)
 	taskH := taskhandlers.RegisterTaskRoutes(p.router, p.gateway.Dispatcher, p.taskSvc, p.orchestratorSvc, p.taskRepo, planService, taskDocumentSvc, p.log)
 	configureWorkspaceAdoptionCaller(taskH)
 	taskH.SetBackgroundWorkEnabled(p.features.AgentBackgroundWork)
@@ -2795,6 +2797,10 @@ func registerMCPAndDebugRoutes(
 	reviewParts := buildReviewComponents(p)
 	mcpHandlers.SetReviewService(reviewParts.service)
 	mcpHandlers.SetReviewRunner(reviewParts.runner)
+	// Off until the user allows agents to open real issues.
+	if p.services.GitHub != nil && os.Getenv("KANDEV_AGENT_FILED_ISSUES") == "true" {
+		mcpHandlers.SetAgentIssueOpener(p.services.GitHub)
+	}
 	p.orchestratorSvc.SetReviewRunner(reviewParts.runner)
 	reviewCtx := p.ctx
 	if reviewCtx == nil {

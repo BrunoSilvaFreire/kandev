@@ -341,6 +341,10 @@ func minorApprovalIncrementsMatchCriteria(increments []models.TaskPlanIncrementD
 			strings.TrimSpace(criterion.EvidenceSubject.ID) != id {
 			return false
 		}
+		if (increment.RequiredLevel != "" && increment.RequiredLevel != criterion.RequiredLevel.OrFocused()) ||
+			(increment.CriticalPath && !criterion.CriticalPath) {
+			return false
+		}
 	}
 	return true
 }

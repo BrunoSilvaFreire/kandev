@@ -213,9 +213,10 @@ function Surface({ runtime, options }: { runtime: Runtime; options: Options }) {
           loadRevisionContent={async () => ""}
           previewRevisionId={null}
           setPreviewRevision={() => {}}
-          comparePair={[null, null]}
-          toggleCompareSelection={() => {}}
-          clearComparePair={() => {}}
+          comparison={null}
+          onComparisonChange={() => {}}
+          confirmTarget={null}
+          onConfirmTargetChange={() => {}}
         />
       )}
       <ChatInputArea

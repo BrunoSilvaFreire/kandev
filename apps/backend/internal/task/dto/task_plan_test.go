@@ -83,3 +83,16 @@ func TestTaskPlanRevisionFromModelIncludesWorkflowStepStamp(t *testing.T) {
 		t.Fatalf("expected workflow step stamp to survive DTO conversion, got %+v", out)
 	}
 }
+
+func TestTaskPlanRevisionFromModelCarriesAuthorSessionID(t *testing.T) {
+	out := TaskPlanRevisionFromModel(&models.TaskPlanRevision{
+		ID:              "rev-1",
+		TaskID:          "task-1",
+		Title:           "Plan",
+		Content:         "hi",
+		AuthorSessionID: "session-1",
+	})
+	if out.AuthorSessionID != "session-1" {
+		t.Fatalf("author_session_id = %q, want session-1", out.AuthorSessionID)
+	}
+}

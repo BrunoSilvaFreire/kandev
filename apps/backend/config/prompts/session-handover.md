@@ -1,4 +1,4 @@
-CONTEXT FROM PREVIOUS SESSIONS:
+{contract_section}CONTEXT FROM PREVIOUS SESSIONS:
 This task has had {session_count} previous session(s). You are starting a new session on the same workspace.
 Any code changes from previous sessions are already present in the working directory.
 {plan_section}

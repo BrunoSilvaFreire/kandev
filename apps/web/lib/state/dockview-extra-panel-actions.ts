@@ -15,6 +15,7 @@ import {
   USAGE_PANEL_ID,
 } from "./layout-manager/constants";
 import { panelTitle } from "./layout-manager/panel-title";
+import type { DocumentHeadingIntent } from "@/lib/kandev-links/heading-slug";
 import {
   parsePluginPanelId,
   pluginPanelId,
@@ -22,12 +23,15 @@ import {
   PLUGIN_PANEL_TAB_COMPONENT,
 } from "./layout-manager/plugin-panels";
 
+export const MOBILE_CHAT_SCROLL_HOST_ID = "mobile-chat";
+
 let scrollTargetToken = 0;
 
 /**
  * Build the transcript actions: `scrollTranscriptToMessage` activates (or
  * adds) the session's chat panel and records a scroll target;
- * `clearScrollTarget`/`clearScrollTargetForOwner` clear it;
+ * `scrollMobileTranscriptToMessage` records the same target for the phone
+ * chat host; `clearScrollTarget`/`clearScrollTargetForOwner` clear it;
  * `addVscodePanel`/`openInternalVscode` open or focus the VSCode panel.
  */
 function buildTranscriptActions(set: StoreSet, get: StoreGet) {
@@ -49,6 +53,18 @@ function buildTranscriptActions(set: StoreSet, get: StoreGet) {
           messageId,
           token: scrollTargetToken,
           hostPanelId: targetPanel?.id ?? sessionPanelId,
+        },
+      });
+      return true;
+    },
+    scrollMobileTranscriptToMessage: (sessionId: string, messageId: string): boolean => {
+      scrollTargetToken += 1;
+      set({
+        scrollTarget: {
+          sessionId,
+          messageId,
+          token: scrollTargetToken,
+          hostPanelId: MOBILE_CHAT_SCROLL_HOST_ID,
         },
       });
       return true;
@@ -219,12 +235,17 @@ function buildCompletionRequirementsPanelActions(get: StoreGet) {
  */
 function buildDocumentsPanelActions(get: StoreGet) {
   return {
-    openDocumentReview: (documentKey: string) => {
+    openDocumentReview: (documentKey: string, headingIntent?: DocumentHeadingIntent | null) => {
       const { api, centerGroupId } = get();
       if (!api) return;
+      const params = {
+        documentKey,
+        documentHeading: headingIntent?.headingSlug ?? null,
+        documentHeadingRequestId: headingIntent?.requestId ?? null,
+      };
       const existing = api.getPanel("plan");
       if (existing) {
-        existing.api.updateParameters({ documentKey });
+        existing.api.updateParameters(params);
         existing.api.setActive();
         return;
       }
@@ -233,7 +254,7 @@ function buildDocumentsPanelActions(get: StoreGet) {
         component: "plan",
         title: panelTitle("plan"),
         tabComponent: "planTab",
-        params: { documentKey },
+        params,
       });
     },
   };

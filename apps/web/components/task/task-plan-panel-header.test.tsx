@@ -75,9 +75,10 @@ function header(
       loadRevisionContent={async () => ""}
       previewRevisionId={null}
       setPreviewRevision={() => {}}
-      comparePair={[null, null]}
-      toggleCompareSelection={() => {}}
-      clearComparePair={() => {}}
+      comparison={null}
+      onComparisonChange={() => {}}
+      confirmTarget={null}
+      onConfirmTargetChange={() => {}}
     />
   );
 }

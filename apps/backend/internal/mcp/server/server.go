@@ -2495,12 +2495,32 @@ func (s *Server) registerReviewTools() {
 			mcp.WithDescription("Publish actionable code-review findings as comments anchored to the task's current changes. Use changed files and line numbers from the new version. Report correctness, security, concurrency, error handling, resource, contract, or test defects rather than linter-owned style. Findings are advisory and additive; an unresolved finding with the same anchor and title is refreshed. task_id defaults to the current task and may target another task within your reach."),
 			mcp.WithString("task_id", mcp.Description("The task ID to attach the findings to. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.")),
 			mcp.WithString("summary", mcp.Description("Optional one-paragraph summary of the review")),
-			mcp.WithArray("findings", mcp.Required(),
-				mcp.Description("Findings to publish, each anchored to a file and line range."),
+			mcp.WithString("verdict", mcp.Enum("pass", "changes_requested"), mcp.Description("Your decision on this review round. pass needs your own evidence for every critical_path criterion, recorded in this session. changes_requested needs findings; after two of them the user decides how to go on. Omit it when you only publish findings.")),
+			mcp.WithArray("findings",
+				mcp.Description("Findings to publish, each anchored to a file and line range. Required unless verdict is pass."),
 				mcp.Items(buildReviewFindingSchemaItem()),
 			),
 		),
 		s.wrapHandler("publish_review_findings_kandev", s.publishReviewFindingsHandler()),
+	)
+	s.mcpServer.AddTool(
+		mcp.NewTool("update_review_finding_kandev",
+			mcp.WithDescription("Resolve or dismiss an addressed review finding on this task. Use only after implementing and verifying the fix (or explicitly deciding it is not actionable). The disposition is recorded in conduct history. task_id defaults to the current task and may target another task within your reach."),
+			mcp.WithString("task_id", mcp.Description("The task ID that owns the finding. Defaults to your current task when omitted; pass another task's ID (within your reach — same workspace / task tree) to target it directly.")),
+			mcp.WithString("finding_id", mcp.Required(), mcp.Description("The review finding ID to update.")),
+			mcp.WithString("status", mcp.Required(), mcp.Enum("resolved", "dismissed"), mcp.Description("Set resolved when the fix is verified, or dismissed when the finding is explicitly not actionable.")),
+		),
+		s.wrapHandler("update_review_finding_kandev", s.updateReviewFindingHandler()),
+	)
+	s.mcpServer.AddTool(
+		mcp.NewTool("file_review_finding_issue_kandev",
+			mcp.WithDescription("Open one GitHub issue, labelled agent-filed, for a finding published with plan_scope=out_of_plan. Refused for findings about security, data loss or production safety: ask the user about those. Returns the existing issue when the finding was already filed. If you have room tools and thread_post is not empty, post that text with room_post in your task's thread, which room_enter lists under open_threads."),
+			mcp.WithDestructiveHintAnnotation(false), mcp.WithIdempotentHintAnnotation(true), mcp.WithOpenWorldHintAnnotation(true),
+			mcp.WithString("task_id", mcp.Description("Task that owns the finding. Defaults to the current task.")),
+			mcp.WithString("finding_id", mcp.Required(), mcp.Description("Finding ID returned by publish_review_findings_kandev.")),
+			mcp.WithString("reason", mcp.Required(), mcp.Description("Why this is outside the plan and still worth tracking.")),
+		),
+		s.wrapHandler("file_review_finding_issue_kandev", s.fileReviewFindingIssueHandler()),
 	)
 }
 
@@ -2527,6 +2547,11 @@ func buildReviewFindingSchemaItem() map[string]any {
 				typeKey:        "string",
 				"enum":         []string{"blocker", "major", "minor", "nit"},
 				descriptionArg: "blocker breaks correctness or security; nit is genuinely optional.",
+			},
+			"plan_scope": map[string]any{
+				typeKey:        "string",
+				"enum":         []string{"in_plan", "out_of_plan"},
+				descriptionArg: "out_of_plan when the approved plan does not cover the problem. Default in_plan.",
 			},
 			"category": str("Short kebab-case slug for the kind of issue, e.g. correctness, security."),
 			"title":    str("One line naming the specific defect."),

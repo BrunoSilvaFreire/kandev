@@ -15,9 +15,14 @@ type TaskDocumentSummaryDTO struct {
 	Type                 string    `json:"type"`
 	IsPlan               bool      `json:"is_plan"`
 	LatestRevisionNumber int       `json:"latest_revision_number"`
+	CreatedAt            time.Time `json:"created_at"`
 	UpdatedAt            time.Time `json:"updated_at"`
+	AuthorKind           string    `json:"author_kind,omitempty"`
+	AuthorName           string    `json:"author_name,omitempty"`
+	SourceTaskID         *string   `json:"source_task_id,omitempty"`
 	SourceSessionID      *string   `json:"source_session_id,omitempty"`
 	SourceWorkflowStepID *string   `json:"source_workflow_step_id,omitempty"`
+	SupersededBy         string    `json:"superseded_by,omitempty"`
 }
 
 // TaskDocumentCatalogGroupDTO groups catalog entries by the session that
@@ -36,7 +41,11 @@ type TaskDocumentDetailDTO struct {
 	IsPlan               bool      `json:"is_plan"`
 	Content              string    `json:"content"`
 	LatestRevisionNumber int       `json:"latest_revision_number"`
+	CreatedAt            time.Time `json:"created_at"`
 	UpdatedAt            time.Time `json:"updated_at"`
+	AuthorKind           string    `json:"author_kind,omitempty"`
+	AuthorName           string    `json:"author_name,omitempty"`
+	SourceTaskID         *string   `json:"source_task_id,omitempty"`
 	SourceSessionID      *string   `json:"source_session_id,omitempty"`
 	SourceWorkflowStepID *string   `json:"source_workflow_step_id,omitempty"`
 }
@@ -50,6 +59,7 @@ type TaskDocumentRevisionDTO struct {
 	Content              string    `json:"content,omitempty"`
 	AuthorKind           string    `json:"author_kind"`
 	AuthorName           string    `json:"author_name"`
+	SourceTaskID         *string   `json:"source_task_id,omitempty"`
 	SourceSessionID      *string   `json:"source_session_id,omitempty"`
 	SourceWorkflowStepID *string   `json:"source_workflow_step_id,omitempty"`
 	CreatedAt            time.Time `json:"created_at"`
@@ -73,9 +83,14 @@ func DocumentSummaryFromService(entry service.DocumentCatalogEntry) TaskDocument
 		Type:                 entry.Type,
 		IsPlan:               entry.IsPlan,
 		LatestRevisionNumber: entry.LatestRevisionNumber,
+		CreatedAt:            entry.CreatedAt,
 		UpdatedAt:            entry.UpdatedAt,
+		AuthorKind:           entry.AuthorKind,
+		AuthorName:           entry.AuthorName,
+		SourceTaskID:         entry.SourceTaskID,
 		SourceSessionID:      entry.SourceSessionID,
 		SourceWorkflowStepID: entry.SourceWorkflowStepID,
+		SupersededBy:         entry.SupersededBy,
 	}
 }
 
@@ -90,6 +105,7 @@ func TaskDocumentRevisionFromModel(rev *models.TaskDocumentRevision, includeCont
 		Title:                rev.Title,
 		AuthorKind:           rev.AuthorKind,
 		AuthorName:           rev.AuthorName,
+		SourceTaskID:         rev.SourceTaskID,
 		SourceSessionID:      rev.SourceSessionID,
 		SourceWorkflowStepID: rev.SourceWorkflowStepID,
 		CreatedAt:            rev.CreatedAt,
@@ -102,8 +118,7 @@ func TaskDocumentRevisionFromModel(rev *models.TaskDocumentRevision, includeCont
 }
 
 // TaskDocumentRevisionFromPlanRevision converts a plan revision into the
-// shared revision shape. Plan revisions carry a workflow-step snapshot but no
-// session provenance, so SourceSessionID is always nil.
+// shared revision shape using its persisted producing session.
 func TaskDocumentRevisionFromPlanRevision(rev *models.TaskPlanRevision, includeContent bool) *TaskDocumentRevisionDTO {
 	if rev == nil {
 		return nil
@@ -116,6 +131,10 @@ func TaskDocumentRevisionFromPlanRevision(rev *models.TaskPlanRevision, includeC
 		AuthorName:     rev.AuthorName,
 		CreatedAt:      rev.CreatedAt,
 		UpdatedAt:      rev.UpdatedAt,
+	}
+	if rev.AuthorSessionID != "" {
+		sessionID := rev.AuthorSessionID
+		out.SourceSessionID = &sessionID
 	}
 	if rev.WorkflowStepID != "" {
 		stepID := rev.WorkflowStepID
@@ -130,14 +149,20 @@ func TaskDocumentRevisionFromPlanRevision(rev *models.TaskPlanRevision, includeC
 // DocumentDetailFromModels builds the detail DTO for a general document.
 func DocumentDetailFromModels(doc *models.TaskDocument, latest *models.TaskDocumentRevision) TaskDocumentDetailDTO {
 	out := TaskDocumentDetailDTO{
-		Key:       doc.Key,
-		Title:     doc.Title,
-		Type:      doc.Type,
-		Content:   doc.Content,
-		UpdatedAt: doc.UpdatedAt,
+		Key:        doc.Key,
+		Title:      doc.Title,
+		Type:       doc.Type,
+		Content:    doc.Content,
+		CreatedAt:  doc.CreatedAt,
+		UpdatedAt:  doc.UpdatedAt,
+		AuthorKind: doc.AuthorKind,
+		AuthorName: doc.AuthorName,
 	}
 	if latest != nil {
 		out.LatestRevisionNumber = latest.RevisionNumber
+		out.AuthorKind = latest.AuthorKind
+		out.AuthorName = latest.AuthorName
+		out.SourceTaskID = latest.SourceTaskID
 		out.SourceSessionID = latest.SourceSessionID
 		out.SourceWorkflowStepID = latest.SourceWorkflowStepID
 	}
@@ -152,10 +177,17 @@ func PlanDetailFromModel(plan *models.TaskPlan, latest *models.TaskPlanRevision)
 		Type:      "plan",
 		IsPlan:    true,
 		Content:   plan.Content,
+		CreatedAt: plan.CreatedAt,
 		UpdatedAt: plan.UpdatedAt,
 	}
 	if latest != nil {
 		out.LatestRevisionNumber = latest.RevisionNumber
+		out.AuthorKind = latest.AuthorKind
+		out.AuthorName = latest.AuthorName
+		if latest.AuthorSessionID != "" {
+			sessionID := latest.AuthorSessionID
+			out.SourceSessionID = &sessionID
+		}
 		if latest.WorkflowStepID != "" {
 			stepID := latest.WorkflowStepID
 			out.SourceWorkflowStepID = &stepID

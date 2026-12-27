@@ -28,3 +28,37 @@ func TestPlanFragmentGuidance(t *testing.T) {
 	require.Contains(t, DefaultPlanPrefix(), "Do not create any other files during this phase")
 	require.NotContains(t, ConfigContext(), "get_task_plan_kandev")
 }
+
+func TestSectionLinkGuidanceSharedAcrossTaskAndPlanPrompts(t *testing.T) {
+	for name, prompt := range map[string]string{
+		"task":             FormatKandevContext("task-range", "session-range", true),
+		"plan mode":        PlanMode(),
+		"default planning": DefaultPlanPrefix(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, instruction := range []string{
+				"kandev://task/",
+				"stable",
+				"root link",
+				"HTTPS",
+			} {
+				require.Contains(t, prompt, instruction)
+			}
+		})
+	}
+	for name, prompt := range map[string]string{
+		"plan mode":        PlanMode(),
+		"default planning": DefaultPlanPrefix(),
+	} {
+		t.Run(name+" section example", func(t *testing.T) {
+			for _, instruction := range []string{
+				"Transaction boundaries",
+				"#transaction-boundaries",
+				"Section unavailable",
+				"HTTPS repository permalink",
+			} {
+				require.Contains(t, prompt, instruction)
+			}
+		})
+	}
+}

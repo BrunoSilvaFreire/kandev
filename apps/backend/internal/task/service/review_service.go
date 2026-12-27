@@ -286,6 +286,7 @@ type PublishFindingsRequest struct {
 	SessionID string
 	Trigger   models.ReviewRunTrigger
 	Summary   string
+	Verdict   models.ReviewVerdict
 	Findings  []ReviewFindingInput
 }
 
@@ -305,6 +306,7 @@ type ReviewFindingInput struct {
 	Suggestion     string
 	AnchorText     string
 	FileDiffHash   string
+	PlanScope      string
 }
 
 // PublishFindings validates and stores a batch of findings.
@@ -320,8 +322,15 @@ func (s *ReviewService) PublishFindings(ctx context.Context, req PublishFindings
 	if err := s.authorize(ctx, req.TaskID); err != nil {
 		return nil, nil, err
 	}
-	if len(req.Findings) == 0 {
-		return nil, nil, fmt.Errorf("%w: at least one finding is required", ErrInvalidReviewFinding)
+	if err := validateReviewVerdict(req.Verdict, req.Findings); err != nil {
+		return nil, nil, err
+	}
+
+	// Checked before the run exists: a refused batch must not leave a verdict.
+	for i, in := range req.Findings {
+		if _, err := buildReviewFinding(req.TaskID, "", in); err != nil {
+			return nil, nil, fmt.Errorf("%w: finding %d: %s", ErrInvalidReviewFinding, i+1, err)
+		}
 	}
 
 	run, err := s.resolvePublishRun(ctx, req)
@@ -336,6 +345,9 @@ func (s *ReviewService) PublishFindings(ctx context.Context, req PublishFindings
 			return nil, nil, fmt.Errorf("%w: finding %d: %s", ErrInvalidReviewFinding, i+1, validateErr)
 		}
 		findings = append(findings, finding)
+	}
+	if len(findings) == 0 {
+		return run, findings, nil
 	}
 
 	if err := s.repo.CreateTaskReviewFindings(ctx, findings); err != nil {
@@ -364,6 +376,7 @@ func (s *ReviewService) resolvePublishRun(ctx context.Context, req PublishFindin
 		Trigger:      trigger,
 		Status:       models.ReviewRunCompleted,
 		Summary:      strings.TrimSpace(req.Summary),
+		Verdict:      req.Verdict,
 		FindingCount: len(req.Findings),
 		CompletedAt:  &now,
 	}
@@ -442,6 +455,11 @@ func buildReviewFinding(taskID, runID string, in ReviewFindingInput) (*models.Ta
 		return nil, errors.New("body is required")
 	}
 
+	planScope := strings.TrimSpace(in.PlanScope)
+	if planScope != "" && planScope != models.ReviewScopeInPlan && planScope != models.ReviewScopeOutOfPlan {
+		return nil, errors.New("plan_scope must be in_plan or out_of_plan")
+	}
+
 	side := strings.TrimSpace(in.Side)
 	if side != models.ReviewSideDeletions {
 		side = models.ReviewSideAdditions
@@ -463,6 +481,7 @@ func buildReviewFinding(taskID, runID string, in ReviewFindingInput) (*models.Ta
 		Suggestion:     strings.TrimSpace(in.Suggestion),
 		AnchorText:     in.AnchorText,
 		FileDiffHash:   strings.TrimSpace(in.FileDiffHash),
+		PlanScope:      planScope,
 		Status:         models.ReviewFindingOpen,
 	}, nil
 }

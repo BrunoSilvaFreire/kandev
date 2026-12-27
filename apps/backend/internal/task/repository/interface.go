@@ -1,3 +1,9 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: storage interfaces for tasks, sessions, messages and recovery.
+// Caveats: add optional behavior as a separate small interface, so existing test
+// fakes keep compiling.
+
 package repository
 
 import (
@@ -318,6 +324,19 @@ type ConductRepository interface {
 	ListConductEvents(ctx context.Context, taskID string, limit int) ([]*models.ConductEvent, error)
 	CreateGitHookBypassWaiver(ctx context.Context, waiver *models.GitHookBypassWaiver) error
 	ConsumeGitHookBypassWaiver(ctx context.Context, taskID, sessionID, flag, command, actor, toolCallID, detail string) (*models.GitHookBypassWaiver, bool, error)
+}
+
+// TaskContractRepository stores the task contract and the plan stamps on
+// handoffs. Each write names the contract revision it expects.
+type TaskContractRepository interface {
+	GetTaskContractView(ctx context.Context, taskID string) (*models.TaskContractView, error)
+	AddContractConstraint(ctx context.Context, constraint *models.TaskContractConstraint, expectedRevision int) (int, error)
+	ConfirmContractConstraint(ctx context.Context, taskID, constraintID string, expectedRevision int) (int, error)
+	RetireContractConstraint(ctx context.Context, taskID, constraintID string, expectedRevision int) (int, error)
+	RecordContractAuthorization(ctx context.Context, authorization *models.TaskContractAuthorization, expectedRevision int) (int, error)
+	SetContractResumePoint(ctx context.Context, taskID, resumePoint, sessionID string, expectedRevision int) (int, error)
+	ListHandoffStamps(ctx context.Context, taskID string) ([]models.HandoffStamp, int, error)
+	ReconcileHandoff(ctx context.Context, head *models.TaskDocument, rev *models.TaskDocumentRevision, planRevision int) error
 }
 
 // DelegationRepository owns immutable delegation grants and the append-only
@@ -781,6 +800,12 @@ type SessionContinuityRepository interface {
 // so delivery recovery can bind its own block without hiding independent ones.
 type SessionRecoveryBlockListRepository interface {
 	ListOpenSessionRecoveryBlocks(ctx context.Context, sessionID, incarnationID string, expectedGeneration int64) ([]*models.SessionRecoveryBlock, error)
+}
+
+// SessionRecoveryBlockHistoryRepository reads every open block of a session,
+// including those left by earlier conversations, which no longer refuse work.
+type SessionRecoveryBlockHistoryRepository interface {
+	ListOpenSessionRecoveryBlocksBySession(ctx context.Context, sessionID string) ([]*models.SessionRecoveryBlock, error)
 }
 
 // RestartRecoveryBlockRepository ensures presentation repair preserves the

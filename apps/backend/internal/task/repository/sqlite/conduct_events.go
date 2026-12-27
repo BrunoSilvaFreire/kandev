@@ -75,9 +75,9 @@ func (r *Repository) AppendConductEvent(ctx context.Context, event *models.Condu
 		id = fmt.Sprintf("conduct-%d-%s", createdAt.UnixNano(), event.Kind)
 	}
 	_, err := r.db.ExecContext(ctx, r.db.Rebind(`
-		INSERT INTO conduct_events (id, task_id, session_id, rule, kind, actor, detail, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`), id, event.TaskID, event.SessionID, string(event.Rule), string(event.Kind), event.Actor, event.Detail, createdAt)
+		INSERT INTO conduct_events (id, task_id, session_id, rule, kind, class, actor, detail, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`), id, event.TaskID, event.SessionID, string(event.Rule), string(event.Kind), string(event.Kind.Class()), event.Actor, event.Detail, createdAt)
 	if err != nil {
 		return fmt.Errorf("append conduct event: %w", err)
 	}
@@ -90,7 +90,7 @@ func (r *Repository) ListConductEvents(ctx context.Context, taskID string, limit
 		limit = 50
 	}
 	rows, err := r.db.QueryxContext(ctx, r.db.Rebind(`
-		SELECT id, task_id, session_id, rule, kind, actor, detail, created_at
+		SELECT id, task_id, session_id, rule, kind, class, actor, detail, created_at
 		FROM conduct_events
 		WHERE task_id = ?
 		ORDER BY created_at DESC, id DESC
@@ -104,7 +104,7 @@ func (r *Repository) ListConductEvents(ctx context.Context, taskID string, limit
 	for rows.Next() {
 		var event models.ConductEvent
 		var rule, kind string
-		if err := rows.Scan(&event.ID, &event.TaskID, &event.SessionID, &rule, &kind, &event.Actor, &event.Detail, &event.CreatedAt); err != nil {
+		if err := rows.Scan(&event.ID, &event.TaskID, &event.SessionID, &rule, &kind, &event.Class, &event.Actor, &event.Detail, &event.CreatedAt); err != nil {
 			return nil, fmt.Errorf("scan conduct event: %w", err)
 		}
 		event.Rule = models.ConductRule(rule)
@@ -132,10 +132,10 @@ func (r *Repository) AppendConductEventIfAbsent(ctx context.Context, event *mode
 		id = fmt.Sprintf("conduct-%d-%s", createdAt.UnixNano(), event.Kind)
 	}
 	res, err := r.db.ExecContext(ctx, r.db.Rebind(`
-		INSERT INTO conduct_events (id, task_id, session_id, rule, kind, actor, detail, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO conduct_events (id, task_id, session_id, rule, kind, class, actor, detail, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO NOTHING
-	`), id, event.TaskID, event.SessionID, string(event.Rule), string(event.Kind), event.Actor, event.Detail, createdAt)
+	`), id, event.TaskID, event.SessionID, string(event.Rule), string(event.Kind), string(event.Kind.Class()), event.Actor, event.Detail, createdAt)
 	if err != nil {
 		return false, fmt.Errorf("append conduct event if absent: %w", err)
 	}
@@ -178,9 +178,9 @@ func (r *Repository) CreateGitHookBypassWaiver(ctx context.Context, waiver *mode
 	eventID := "conduct-waiver-" + waiver.ID
 	detail := fmt.Sprintf("waiver %s recorded by %s for %s: %s", waiver.ID, waiver.ApprovedBy, waiver.Flag, strings.TrimSpace(waiver.Reason))
 	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
-		INSERT INTO conduct_events (id, task_id, session_id, rule, kind, actor, detail, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`), eventID, waiver.TaskID, waiver.SessionID, string(models.ConductRuleHookBypass), string(models.ConductKindGitHookBypassWaived), waiver.ApprovedBy, detail, now); err != nil {
+		INSERT INTO conduct_events (id, task_id, session_id, rule, kind, class, actor, detail, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`), eventID, waiver.TaskID, waiver.SessionID, string(models.ConductRuleHookBypass), string(models.ConductKindGitHookBypassWaived), string(models.ConductKindGitHookBypassWaived.Class()), waiver.ApprovedBy, detail, now); err != nil {
 		return fmt.Errorf("append waiver conduct event: %w", err)
 	}
 	return tx.Commit()
@@ -255,10 +255,10 @@ func (r *Repository) ConsumeGitHookBypassWaiver(
 		detail = fmt.Sprintf("waiver %s consumed for %s: %s", waiver.ID, flag, trimmedCommand)
 	}
 	if _, err := tx.ExecContext(ctx, r.db.Rebind(`
-		INSERT INTO conduct_events (id, task_id, session_id, rule, kind, actor, detail, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO conduct_events (id, task_id, session_id, rule, kind, class, actor, detail, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO NOTHING
-	`), eventID, taskID, sessionID, string(models.ConductRuleHookBypass), string(models.ConductKindGitHookBypassWaived), actor, detail, now); err != nil {
+	`), eventID, taskID, sessionID, string(models.ConductRuleHookBypass), string(models.ConductKindGitHookBypassWaived), string(models.ConductKindGitHookBypassWaived.Class()), actor, detail, now); err != nil {
 		return nil, false, fmt.Errorf("append waiver consumption conduct event: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

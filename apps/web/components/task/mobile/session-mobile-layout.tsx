@@ -40,6 +40,8 @@ import type { MobileSessionPanel } from "@/lib/state/slices/ui/types";
 import type { OpenFileTab } from "@/lib/types/backend";
 import type { HistoricalTurnDiffTarget } from "@/lib/state/diff-target-types";
 import { useAppStore } from "@/components/state-provider";
+import { useDockviewStore } from "@/lib/state/dockview-store";
+import { MOBILE_CHAT_SCROLL_HOST_ID } from "@/lib/state/dockview-extra-panel-actions";
 import { useNormalizedTaskReviewsState } from "../review-panel-provider";
 import type {
   PluginOpenMessageResult,
@@ -541,15 +543,36 @@ function MobilePlanOrDocs({
  */
 function MobileDocumentsPanel({ taskId }: { taskId: string | null }) {
   const { t } = useTranslation();
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const activeSessionId = useAppStore((state) => state.tasks.activeSessionId);
+  const setMobileSessionPanel = useAppStore((state) => state.setMobileSessionPanel);
+  const setMobileSessionDocument = useAppStore((state) => state.setMobileSessionDocument);
+  const selectedDocument = useAppStore((state) =>
+    activeSessionId ? state.mobileSession.documentBySessionId?.[activeSessionId] : undefined,
+  );
+  const handleOpenDocument = useCallback(
+    (key: string) => {
+      if (key === PLAN_DOCUMENT_KEY) {
+        if (activeSessionId) {
+          setMobileSessionDocument(activeSessionId, null);
+          setMobileSessionPanel(activeSessionId, "plan");
+        }
+        return;
+      }
+      if (activeSessionId) setMobileSessionDocument(activeSessionId, { key });
+    },
+    [activeSessionId, setMobileSessionDocument, setMobileSessionPanel],
+  );
+  const handleBack = useCallback(() => {
+    if (activeSessionId) setMobileSessionDocument(activeSessionId, null);
+  }, [activeSessionId, setMobileSessionDocument]);
   if (!taskId) return null;
-  if (selectedKey && selectedKey !== PLAN_DOCUMENT_KEY) {
+  if (selectedDocument && selectedDocument.key !== PLAN_DOCUMENT_KEY) {
     return (
       <div className="flex-1 min-h-0 flex flex-col" data-testid="mobile-documents-preview">
         <button
           type="button"
           className="flex min-h-11 cursor-pointer items-center gap-1 border-b border-border/60 px-3 text-sm"
-          onClick={() => setSelectedKey(null)}
+          onClick={handleBack}
           data-testid="mobile-documents-back"
         >
           {t("common:back")}
@@ -558,7 +581,9 @@ function MobileDocumentsPanel({ taskId }: { taskId: string | null }) {
           <TaskDocumentReviewContent
             panelId="mobile-documents-review"
             taskId={taskId}
-            documentKey={selectedKey}
+            documentKey={selectedDocument.key}
+            headingIntent={selectedDocument.headingIntent ?? null}
+            onReturnToDocuments={handleBack}
           />
         </div>
       </div>
@@ -566,7 +591,7 @@ function MobileDocumentsPanel({ taskId }: { taskId: string | null }) {
   }
   return (
     <div className="flex-1 min-h-0 flex flex-col" data-testid="mobile-documents-list">
-      <DocumentsPanel taskId={taskId} onOpenDocument={setSelectedKey} />
+      <DocumentsPanel taskId={taskId} onOpenDocument={handleOpenDocument} />
     </div>
   );
 }
@@ -998,6 +1023,14 @@ export const SessionMobileLayout = memo(function SessionMobileLayout(
   const [mobileScrollTarget, setMobileScrollTarget] = useState<PendingMessageScrollTarget | null>(
     null,
   );
+  const mobileDockviewTarget = useDockviewStore((state) =>
+    state.scrollTarget?.hostPanelId === MOBILE_CHAT_SCROLL_HOST_ID &&
+    state.scrollTarget.sessionId === effectiveSessionId
+      ? state.scrollTarget
+      : null,
+  );
+  const clearScrollTarget = useDockviewStore((state) => state.clearScrollTarget);
+  const effectiveMobileScrollTarget = mobileScrollTarget ?? mobileDockviewTarget;
   const mobileScrollTokenRef = useRef(0);
   useEffect(() => {
     mobileScrollTokenRef.current += 1;
@@ -1021,16 +1054,27 @@ export const SessionMobileLayout = memo(function SessionMobileLayout(
         sessionId: effectiveSessionId,
         messageId: normalizedMessageId,
         token,
-        hostPanelId: "mobile-chat",
+        hostPanelId: MOBILE_CHAT_SCROLL_HOST_ID,
       });
       handlePanelChangeAndClearSheet("chat");
       return { status: "accepted" };
     },
     [effectiveSessionId, handlePanelChangeAndClearSheet, isPassthroughMode],
   );
-  const handleMobileScrollTargetConsumed = useCallback(() => {
-    setMobileScrollTarget(null);
-  }, []);
+  const handleMobileScrollTargetConsumed = useCallback(
+    (messageId: string) => {
+      setMobileScrollTarget((target) => (target?.messageId === messageId ? null : target));
+      const current = useDockviewStore.getState().scrollTarget;
+      if (
+        current?.hostPanelId === MOBILE_CHAT_SCROLL_HOST_ID &&
+        current.sessionId === effectiveSessionId &&
+        current.messageId === messageId
+      ) {
+        clearScrollTarget(current.token);
+      }
+    },
+    [clearScrollTarget, effectiveSessionId],
+  );
   let sessionKind: PluginSessionKind = null;
   if (effectiveSessionId) {
     sessionKind = isPassthroughMode ? "passthrough" : "managed";
@@ -1051,8 +1095,10 @@ export const SessionMobileLayout = memo(function SessionMobileLayout(
     if (currentMobilePanel !== "chat" || effectiveMobilePanel !== "chat") {
       mobileScrollTokenRef.current += 1;
       setMobileScrollTarget(null);
+      const current = useDockviewStore.getState().scrollTarget;
+      if (current?.hostPanelId === MOBILE_CHAT_SCROLL_HOST_ID) clearScrollTarget(current.token);
     }
-  }, [currentMobilePanel, effectiveMobilePanel]);
+  }, [clearScrollTarget, currentMobilePanel, effectiveMobilePanel]);
   return (
     <div className="relative h-full min-h-0 bg-background" data-testid="mobile-task-layout">
       <MobileTopBarSticky
@@ -1080,7 +1126,7 @@ export const SessionMobileLayout = memo(function SessionMobileLayout(
         handlePanelChangeAndClearSheet={handlePanelChangeAndClearTarget}
         onNavigateToPrompt={handleNavigateToPrompt}
         onScrollTargetConsumed={handleMobileScrollTargetConsumed}
-        mobileScrollTarget={mobileScrollTarget}
+        mobileScrollTarget={effectiveMobileScrollTarget}
         topPadding={mobilePanelTopPadding(
           Boolean(props.hasSharedTaskError),
           Boolean(props.hasPageLevelFeedback),

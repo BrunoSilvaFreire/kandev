@@ -2,6 +2,7 @@ import type { TransitionFailure, TransitionFailureRecord } from "@/lib/tasks/tra
 import type { ConnectionIssueSeverity, ConnectionStatus } from "@/lib/types/connection";
 import type { HealthCheckSummary, HealthIssue, SystemHealthResponse } from "@/lib/types/health";
 import type { SettingsMenuMode } from "@/lib/settings/settings-menu-mode";
+import type { DocumentHeadingIntent } from "@/lib/kandev-links/heading-slug";
 import type { MessageAttachment } from "@/lib/services/session-launch-service";
 import type {
   FilterClause,
@@ -83,11 +84,18 @@ export type MobileSessionPluginPanel = `plugin:${string}:${string}`;
 
 export type MobileSessionPanel = MobileSessionCorePanel | MobileSessionPluginPanel;
 
+export type MobileSessionDocument = {
+  key: string;
+  headingIntent?: DocumentHeadingIntent | null;
+};
+
 export type MobileSessionState = {
   activePanelBySessionId: Record<string, MobileSessionPanel>;
   reviewItemIdBySessionId: Record<string, string>;
   /** Optional destination-step filter for the phone Task History surface. */
   taskHistoryStepIdByTaskId: Record<string, string | null>;
+  /** Transient selected document in the phone Documents viewer. */
+  documentBySessionId?: Record<string, MobileSessionDocument | undefined>;
   isTaskSwitcherOpen: boolean;
 };
 
@@ -420,6 +428,7 @@ export type UISliceActions = {
   /** Set the destination-step filter for the phone Task History surface. */
   setMobileTaskHistoryStepId: (taskId: string, stepId: string | null) => void;
   setMobileSessionReview: (sessionId: string, reviewItemId: string | null) => void;
+  setMobileSessionDocument: (sessionId: string, document: MobileSessionDocument | null) => void;
   setMobileSessionTaskSwitcherOpen: (open: boolean) => void;
   setPlanMode: (sessionId: string, enabled: boolean) => void;
   setCancelTurnPending: (sessionId: string, pending: boolean) => void;

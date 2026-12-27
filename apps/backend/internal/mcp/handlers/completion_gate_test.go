@@ -371,6 +371,7 @@ func TestHandleVerifyTaskCompletionCriterion(t *testing.T) {
 	ctx := context.Background()
 	seedRunningTask(t, repo, "ws-cg3", "wf-cg3", "task-cg3", "sess-cg3", "step-1")
 	seedApprovedPlanRevisionForTask(t, ctx, db, "task-cg3", "rev-cg3-1")
+	seedGoTestRun(t, repo, "task-cg3", "sess-cg3")
 
 	h := &Handlers{taskSvc: svc, workflowCtrl: wfCtrl, logger: testLogger(t).WithFields()}
 
@@ -428,6 +429,7 @@ func TestHandleManageTaskCompletionCriteria(t *testing.T) {
 	ctx := context.Background()
 	seedRunningTask(t, repo, "ws-cg4", "wf-cg4", "task-cg4", "sess-cg4", "step-1")
 	seedApprovedPlanRevisionForTask(t, ctx, db, "task-cg4", "rev-cg4-1")
+	seedGoTestRun(t, repo, "task-cg4", "sess-cg4")
 
 	h := &Handlers{taskSvc: svc, workflowCtrl: wfCtrl, logger: testLogger(t).WithFields()}
 
@@ -506,6 +508,7 @@ func TestHandleMoveTask_ImmediateTerminalBlockedByGate(t *testing.T) {
 		ID: "sess-term-idle", TaskID: "task-term", State: models.TaskSessionStateCompleted,
 		IsPrimary: true, StartedAt: now, UpdatedAt: now,
 	}))
+	seedGoTestRun(t, repo, "task-term", "sess-term-idle")
 
 	h := &Handlers{taskSvc: svc, workflowCtrl: wfCtrl, logger: testLogger(t).WithFields()}
 

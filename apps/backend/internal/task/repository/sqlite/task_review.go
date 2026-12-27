@@ -18,11 +18,11 @@ import (
 // constant so every read path scans in the same order as writes.
 const reviewRunColumns = `id, task_id, session_id, trigger, workflow_step_id, agent_id, model,
 	status, error_code, error_message, summary, finding_count, file_count, repository_count,
-	prompt_tokens, response_tokens, duration_ms, entry_id, created_at, completed_at`
+	prompt_tokens, response_tokens, duration_ms, entry_id, created_at, completed_at, verdict, round_question_id`
 
 const reviewFindingColumns = `id, run_id, task_id, repository_id, repository_name, file_path,
 	start_line, end_line, side, severity, category, title, body, suggestion, anchor_text,
-	file_diff_hash, status, resolved_at, created_at, updated_at`
+	file_diff_hash, status, resolved_at, created_at, updated_at, plan_scope`
 
 // restartCancelReason is recorded on runs that were still in flight when the
 // backend stopped. In-flight review passes are never resumed (see the spec's
@@ -50,11 +50,12 @@ func (r *Repository) CreateTaskReviewRun(ctx context.Context, run *models.TaskRe
 	}
 	_, err := r.db.ExecContext(ctx, r.db.Rebind(`
 		INSERT INTO task_review_runs (`+reviewRunColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`), run.ID, run.TaskID, run.SessionID, string(run.Trigger), run.WorkflowStepID, run.AgentID,
 		run.Model, string(run.Status), run.ErrorCode, run.ErrorMessage, run.Summary,
 		run.FindingCount, run.FileCount, run.RepositoryCount, run.PromptTokens,
-		run.ResponseTokens, run.DurationMs, run.EntryID, run.CreatedAt, run.CompletedAt)
+		run.ResponseTokens, run.DurationMs, run.EntryID, run.CreatedAt, run.CompletedAt,
+		string(run.Verdict), run.RoundQuestionID)
 	if err != nil {
 		if isTaskReviewRunEntryViolation(err) {
 			return fmt.Errorf("%w: entry %s", ErrTaskReviewRunEntryConflict, run.EntryID)
@@ -227,14 +228,14 @@ func (r *Repository) CreateTaskReviewFindings(ctx context.Context, findings []*m
 
 	now := time.Now().UTC()
 	stmt := tx.Rebind(`INSERT INTO task_review_findings (` + reviewFindingColumns + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	for _, f := range findings {
 		applyFindingDefaults(f, now)
 		if _, execErr := tx.ExecContext(ctx, stmt,
 			f.ID, f.RunID, f.TaskID, f.RepositoryID, f.RepositoryName, f.FilePath,
 			f.StartLine, f.EndLine, f.Side, string(f.Severity), f.Category, f.Title,
 			f.Body, f.Suggestion, f.AnchorText, f.FileDiffHash, string(f.Status),
-			f.ResolvedAt, f.CreatedAt, f.UpdatedAt,
+			f.ResolvedAt, f.CreatedAt, f.UpdatedAt, f.PlanScope,
 		); execErr != nil {
 			return fmt.Errorf("failed to insert task review finding: %w", execErr)
 		}
@@ -255,6 +256,9 @@ func applyFindingDefaults(f *models.TaskReviewFinding, now time.Time) {
 	f.UpdatedAt = now
 	if f.Status == "" {
 		f.Status = models.ReviewFindingOpen
+	}
+	if f.PlanScope == "" {
+		f.PlanScope = models.ReviewScopeInPlan
 	}
 	if f.Side == "" {
 		f.Side = models.ReviewSideAdditions
@@ -421,7 +425,8 @@ func scanReviewRun(s reviewRowScanner) (*models.TaskReviewRun, error) {
 	err := s.Scan(&run.ID, &run.TaskID, &run.SessionID, &trigger, &run.WorkflowStepID,
 		&run.AgentID, &run.Model, &status, &run.ErrorCode, &run.ErrorMessage, &run.Summary,
 		&run.FindingCount, &run.FileCount, &run.RepositoryCount, &run.PromptTokens,
-		&run.ResponseTokens, &run.DurationMs, &run.EntryID, &run.CreatedAt, &completedAt)
+		&run.ResponseTokens, &run.DurationMs, &run.EntryID, &run.CreatedAt, &completedAt,
+		&run.Verdict, &run.RoundQuestionID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, err
@@ -444,7 +449,7 @@ func scanReviewFinding(s reviewRowScanner) (*models.TaskReviewFinding, error) {
 	err := s.Scan(&f.ID, &f.RunID, &f.TaskID, &f.RepositoryID, &f.RepositoryName, &f.FilePath,
 		&f.StartLine, &f.EndLine, &f.Side, &severity, &f.Category, &f.Title, &f.Body,
 		&f.Suggestion, &f.AnchorText, &f.FileDiffHash, &status, &resolvedAt,
-		&f.CreatedAt, &f.UpdatedAt)
+		&f.CreatedAt, &f.UpdatedAt, &f.PlanScope)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, err

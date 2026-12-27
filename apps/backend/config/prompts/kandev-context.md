@@ -20,6 +20,7 @@ Preserve task/session identity, the system marker, question barriers, title owne
 
 KANDEV REFERENCES:
 Link work in Markdown with `[label](kandev://task/{task_id})`, `.../session/{session_id}`, `.../message/{message_id}`, or `.../document/{document_id}`. Use IDs returned by Kandev tools; never invent IDs or put raw UUIDs in the label.
+For a document section, use `[label](kandev://task/{task_id}/session/{session_id}/document/{document_id}#slug)` with real IDs; keep headings stable and fall back to a root link or HTTPS permalink.
 
 PLAN EDITING:
 get_task_plan_kandev: offset/limit read Unicode code-point fragments; omit both for a full read. Continue next_offset with the first page's version as expected_version. Use edit_task_plan_kandev for exact unique changes or update_task_plan_kandev mode="append" for additions; never use a fragment as a replacement document. Append is not idempotent; inspect after a lost response.

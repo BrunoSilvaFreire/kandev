@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/jmoiron/sqlx"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
@@ -288,6 +290,40 @@ func TestPluginsMessenger_WaitingSessionPrompts(t *testing.T) {
 	require.Equal(t, 1, orch.promptCalls)
 	require.Zero(t, orch.startCalls)
 	require.Empty(t, tasks.deleted)
+}
+
+// A claim left behind after delivery reads as an unknown outcome at the next
+// start and blocks the session.
+func TestPluginsMessenger_DeliveredMessageLeavesNoDispatchClaim(t *testing.T) {
+	db, err := sqlx.Open("sqlite3", filepath.Join(t.TempDir(), "queue.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	_, err = db.Exec(`
+		CREATE TABLE tasks (id TEXT PRIMARY KEY, workflow_id TEXT, workflow_step_id TEXT, archived_at TIMESTAMP, updated_at TIMESTAMP);
+		CREATE TABLE task_sessions (id TEXT PRIMARY KEY, task_id TEXT, queue_incarnation_id TEXT);
+		INSERT INTO tasks (id, updated_at) VALUES ('t1', '2026-09-26 10:00:00');
+		INSERT INTO task_sessions VALUES ('s1', 't1', 'incarnation-1');`)
+	require.NoError(t, err)
+	repo, err := messagequeue.NewSQLiteRepository(db, db)
+	require.NoError(t, err)
+	log, err := logger.NewFromZap(zap.NewNop())
+	require.NoError(t, err)
+	tasks := &fakeMessengerTaskSvc{primary: &taskmodels.TaskSession{ID: "s1", TaskID: "t1", State: taskmodels.TaskSessionStateWaitingForInput, AgentExecutionID: "exec-1"}}
+	orch := &fakeMessengerOrch{queue: messagequeue.NewService(repo, 10, log)}
+	claimsAtPrompt := 0
+	orch.promptHook = func() {
+		claims, err := orch.queue.ListPendingQueueDispatches(context.Background())
+		require.NoError(t, err)
+		claimsAtPrompt = len(claims)
+	}
+	a := newMessengerAdapter(t, tasks, orch)
+
+	_, err = a.SendMessage(context.Background(), "t1", "", "wake up", "plugin:p")
+	require.NoError(t, err)
+	require.Equal(t, 1, claimsAtPrompt, "the claim protects the prompt while it is sent")
+	claims, err := orch.queue.ListPendingQueueDispatches(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, claims)
 }
 
 func TestPluginsMessenger_PromptResumesWhenExecutionGone(t *testing.T) {

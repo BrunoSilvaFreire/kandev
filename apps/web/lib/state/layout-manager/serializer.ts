@@ -419,6 +419,17 @@ function isDbBackedTerminalId(id: string): boolean {
   return /^shell-[0-9a-f-]{36}$/.test(id);
 }
 
+function stripTransientPanelParams(p: LayoutPanel): LayoutPanel {
+  if (!p.params) return p;
+  if (!("documentHeading" in p.params) && !("documentHeadingRequestId" in p.params)) return p;
+  const { documentHeading: _heading, documentHeadingRequestId: _requestId, ...rest } = p.params;
+  if (Object.keys(rest).length === 0) {
+    const { params: _params, ...withoutParams } = p;
+    return withoutParams;
+  }
+  return { ...p, params: rest };
+}
+
 function normalizePanel(
   p: LayoutPanel,
   counters: { terminal: number; browser: number },
@@ -457,14 +468,17 @@ function normalizePanel(
   // translated title; normalise it back to canonical English so the render
   // direction is the only place a locale is applied.
   if (KNOWN_PANEL_IDS.has(p.id))
-    return { ...p, title: canonicalPanelTitle(p.id, p.component) ?? p.title };
+    return stripTransientPanelParams({
+      ...p,
+      title: canonicalPanelTitle(p.id, p.component) ?? p.title,
+    });
 
   if (p.component === "browser") {
     const url = (p.params?.url as string) ?? "";
     const id = url ? `browser:${url}` : `browser-saved-${++counters.browser}`;
     return { ...p, id, params: { url }, title: canonicalPanelTitle(id, p.component) ?? p.title };
   }
-  return p;
+  return stripTransientPanelParams(p);
 }
 
 function filterGroup(

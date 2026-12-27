@@ -257,11 +257,11 @@ const richOutputSection = `- show_rich_output_kandev: For structured comparisons
 // When a tool is missing from the prompt it is effectively undiscoverable, and
 // session evidence showed zero use for every tool that was never named.
 const kandevToolIndexSection = `TOOL INDEX (task mode; exact MCP names):
-Orient: get_task_health_kandev, get_task_plan_kandev, get_task_conversation_kandev, list_task_documents_kandev, get_task_document_kandev, list_task_sessions_kandev, list_task_transitions_kandev, list_related_tasks_kandev, list_tasks_kandev, list_workflows_kandev, list_workflow_steps_kandev, list_workspaces_kandev
-Plans/docs: create_task_plan_kandev, update_task_plan_kandev, edit_task_plan_kandev, get_task_plan_revision_kandev, list_task_plan_revisions_kandev, restore_task_plan_revision_kandev, delete_task_plan_kandev, write_task_document_kandev, publish_review_findings_kandev, show_walkthrough_kandev, get_walkthrough_kandev, delete_walkthrough_kandev
+Orient: get_task_health_kandev, get_task_plan_kandev, get_task_conversation_kandev, get_task_message_operation_kandev, list_task_documents_kandev, get_task_document_kandev, get_task_contract_kandev, list_task_sessions_kandev, list_task_transitions_kandev, list_related_tasks_kandev, list_tasks_kandev, list_workflows_kandev, list_workflow_steps_kandev, list_workspaces_kandev
+Plans/docs: create_task_plan_kandev, update_task_plan_kandev, edit_task_plan_kandev, get_task_plan_revision_kandev, list_task_plan_revisions_kandev, restore_task_plan_revision_kandev, delete_task_plan_kandev, write_task_document_kandev, add_contract_constraint_kandev, record_contract_authorization_kandev, set_contract_resume_point_kandev, reconcile_handoff_kandev, publish_review_findings_kandev, update_review_finding_kandev, file_review_finding_issue_kandev, show_walkthrough_kandev, get_walkthrough_kandev, delete_walkthrough_kandev
 Move/verify: move_task_kandev, bulk_task_operation_kandev, get_task_completion_gate_kandev, set_task_completion_criteria_kandev, manage_task_completion_criteria_kandev, verify_task_completion_criterion_kandev, enroll_task_plan_increments_kandev, record_plan_minor_approval_kandev
-Sessions: resume_session_with_handoff_kandev, get_session_resume_approval_kandev, spawn_session_kandev
-Board/admin: create_task_kandev, update_task_kandev, archive_task_kandev, delete_task_kandev, add_task_dependency_kandev, remove_task_dependency_kandev, add_branch_to_task_kandev, add_workspace_sources_kandev, update_repository_base_branch_kandev, list_repositories_kandev, get_agent_profile_utilization_kandev, list_pending_questions_kandev, get_diagnostic_bundle_kandev, show_rich_output_kandev
+Sessions: resume_session_with_handoff_kandev, get_session_resume_approval_kandev, spawn_session_kandev, request_approval_kandev
+Board/admin: create_task_kandev, update_task_kandev, archive_task_kandev, delete_task_kandev, add_task_dependency_kandev, remove_task_dependency_kandev, add_branch_to_task_kandev, add_workspace_sources_kandev, update_repository_base_branch_kandev, list_repositories_kandev, list_executors_kandev, get_agent_profile_utilization_kandev, list_pending_questions_kandev, get_diagnostic_bundle_kandev, show_rich_output_kandev
 `
 
 // kandevToolRoutingSection teaches the recovery paths that were repeatedly
@@ -270,10 +270,12 @@ Board/admin: create_task_kandev, update_task_kandev, archive_task_kandev, delete
 const kandevToolRoutingSection = `ROUTING (before substituting shell or guessing):
 - Task state, a stalled session, or a failed move: get_task_health_kandev (sessions, cache, blockers, pending questions, last transition failure) + list_task_transitions_kandev. Never read kandev.db or call /api/v1/tasks from a task session.
 - Any move whose transition is not named in your step prompt: list_task_transitions_kandev first; preview with move_task_kandev dry_run=true. On task_move_stale, task_transition_unknown, or a blocked gate, re-read health + transitions and retry at most once.
+- Commits, pushes, production, heavy tests, network: get_task_contract_kandev; a kind not listed as allowed is not authorized. Record the user's rules and permissions with add_contract_constraint_kandev or record_contract_authorization_kandev, citing the message ID.
+- handoff_stale: write a new handoff, or check it against the latest plan and call reconcile_handoff_kandev.
 - Cold or stalled session: resume_session_with_handoff_kandev for your task or a direct child. Cross-task returns approval_required; poll get_session_resume_approval_kandev. Do not hand-write a summary as a substitute.
 - Find prior work: list_tasks_kandev with state/workflow_step_id/query filters + list_related_tasks_kandev; if the ` + "`agents`" + ` CLI is available, ` + "`agents search --source kandev`" + `.
 - Board triage: list_tasks_kandev(state=REVIEW) + get_task_health_kandev per task + list_pending_questions_kandev; move or archive batches with bulk_task_operation_kandev; check get_agent_profile_utilization_kandev before resuming.
-- Review: publish_review_findings_kandev for blockers/majors, plus the review document and show_walkthrough_kandev on PASS.
+- Review: publish_review_findings_kandev for blockers/majors, plus the review document and show_walkthrough_kandev on PASS. After fixing and verifying an open finding, resolve or dismiss it with update_review_finding_kandev so open-item completion checks pass.
 - Charts, KPIs, or metrics: show_rich_output_kandev; do not hand-render ASCII, SVG, or HTML.
 `
 
@@ -498,22 +500,28 @@ func InjectPlanMode(prompt string) string {
 }
 
 // SessionHandoverContext returns the template injected when a new session starts
-// for a task that already has previous sessions. Contains {session_count} and
-// {plan_section} placeholders — use [FormatSessionHandover] to inject values.
+// for a task that already has previous sessions. Contains {contract_section},
+// {session_count} and {plan_section} placeholders — use [FormatSessionHandover] to inject values.
 func SessionHandoverContext() string { return prompts.Get("session-handover") }
 
 // FormatSessionHandover formats the session handover context.
 // planSection should be pre-formatted (empty string if no plan exists).
-func FormatSessionHandover(sessionCount int, planSection string) string {
+// A task contract, when there is one, comes first and marks the rest as background.
+func FormatSessionHandover(sessionCount int, planSection, contract string) string {
+	contractSection := ""
+	if contract != "" {
+		contractSection = StripTags(contract) + "\n\nBackground, not authoritative:\n\n"
+	}
 	return Resolve("session-handover", map[string]string{
-		"session_count": strconv.Itoa(sessionCount),
-		"plan_section":  planSection,
+		"contract_section": contractSection,
+		"session_count":    strconv.Itoa(sessionCount),
+		"plan_section":     planSection,
 	})
 }
 
 // InjectSessionHandover prepends session handover context to a prompt, wrapped in system tags.
-func InjectSessionHandover(sessionCount int, planSection, prompt string) string {
-	return Wrap(FormatSessionHandover(sessionCount, planSection)) + "\n\n" + prompt
+func InjectSessionHandover(sessionCount int, planSection, contract, prompt string) string {
+	return Wrap(FormatSessionHandover(sessionCount, planSection, contract)) + "\n\n" + prompt
 }
 
 // SpawnedSessionContext returns the system context for a session started by

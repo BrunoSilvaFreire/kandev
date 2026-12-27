@@ -1036,6 +1036,9 @@ func revisionPayload(rev *models.TaskPlanRevision) map[string]interface{} {
 	if rev.RevertOfRevisionID != nil {
 		p["revert_of_revision_id"] = *rev.RevertOfRevisionID
 	}
+	if rev.AuthorSessionID != "" {
+		p["author_session_id"] = rev.AuthorSessionID
+	}
 	if rev.WorkflowStepID != "" {
 		p["workflow_step_id"] = rev.WorkflowStepID
 	}

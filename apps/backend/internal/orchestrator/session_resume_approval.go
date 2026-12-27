@@ -1,3 +1,9 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: ask a person before one task's agent resumes another task's session,
+// then run the approved resume.
+// Caveats: error text shown to the requester must stay free of internal details.
+
 package orchestrator
 
 import (
@@ -476,6 +482,8 @@ func safeSessionResumeError(err error) string {
 	switch {
 	case errors.Is(err, ErrSessionResumeApprovalTargetStale), errors.Is(err, ErrSessionNotEligible):
 		return "target session is no longer eligible"
+	case errors.Is(err, ErrSessionRecoveryRequired):
+		return "target session must be recovered first"
 	case errors.Is(err, ErrProviderUnavailable):
 		return "target provider is unavailable"
 	case errors.Is(err, ErrInvalidHandoffRequest):

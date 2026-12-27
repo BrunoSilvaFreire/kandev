@@ -1,3 +1,10 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: extract a summary of a session, reset its context and send the summary
+// back as the first prompt (resume with handoff), or return it as a draft.
+// Caveats: a reset cannot be undone, so recovery blocks are checked before it.
+// See recovery_precheck.go.
+
 package orchestrator
 
 import (
@@ -155,6 +162,10 @@ func (s *Service) ResumeWithHandoff(ctx context.Context, sessionID string, req H
 		return ResumeHandoffResult{}, err
 	}
 
+	if err := s.requireNoOpenRecoveryBlock(ctx, sessionID); err != nil {
+		return ResumeHandoffResult{}, err
+	}
+
 	if err := s.validateHandoffRequest(ctx, session, req); err != nil {
 		return ResumeHandoffResult{}, err
 	}
@@ -166,11 +177,16 @@ func (s *Service) ResumeWithHandoff(ctx context.Context, sessionID string, req H
 	}
 	s.logHandoffSuccess("resume", sessionID, req, inputChars)
 
+	// Extraction can take minutes, so a block may have opened meanwhile.
+	if err := s.requireNoOpenRecoveryBlock(ctx, sessionID); err != nil {
+		return ResumeHandoffResult{}, err
+	}
+
 	if err := s.ResetAgentContext(ctx, sessionID); err != nil {
 		return ResumeHandoffResult{}, fmt.Errorf("%w: %w", ErrContextResetFailed, err)
 	}
 
-	composedPrompt := composeResumeHandoffPrompt(handoff, req.normalize().Instructions)
+	composedPrompt := s.withTaskContract(ctx, session.TaskID, composeResumeHandoffPrompt(handoff, req.normalize().Instructions))
 
 	// Record the user message before dispatch so it lands in the transcript at
 	// the prompt boundary rather than after the agent's first reply events.
@@ -230,7 +246,7 @@ func (s *Service) DraftHandoff(ctx context.Context, sessionID string, req Handof
 	s.logHandoffSuccess("draft", sessionID, req, inputChars)
 	return HandoffDraftResult{
 		Handoff:  handoff,
-		Prompt:   composeResumeHandoffPrompt(handoff, req.normalize().Instructions),
+		Prompt:   s.withTaskContract(ctx, session.TaskID, composeResumeHandoffPrompt(handoff, req.normalize().Instructions)),
 		Attached: s.handoffAttachmentLabels(ctx, session, req),
 	}, nil
 }

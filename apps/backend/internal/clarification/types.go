@@ -1,3 +1,8 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Connections: ContinuationRecoveryMeta reasons mirror
+// task/models/pending_continuation.go and the web type in http-agents.ts.
+
 // Package clarification provides types and services for agent clarification requests.
 // This allows agents to ask structured questions to users and wait for responses.
 package clarification
@@ -117,9 +122,11 @@ type ContinuationRecoveryMeta struct {
 	// Stamp is the CAS key of the pending_continuation record this bundle asks
 	// about. A resolution whose stamp no longer matches is a no-op.
 	Stamp string `json:"stamp"`
-	// Case names the paused continuation path (cold | unavailable | quota_pressure).
+	// Case names the paused continuation path (cold | unavailable |
+	// quota_pressure | manual | step_reset).
 	Case string `json:"case"`
-	// Reason names why it paused (extraction_failed | reset_failed | no_available_profile).
+	// Reason names why it paused (extraction_failed | reset_failed |
+	// no_available_profile | recovery_required).
 	Reason string `json:"reason"`
 }
 

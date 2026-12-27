@@ -71,6 +71,7 @@ const REASON_KEYS: Record<string, string> = {
   "move.pending_move": "task:transitionReasonPendingMove",
   "move.task_changed": "task:transitionReasonTaskChanged",
   "move.entry_options": "task:transitionReasonEntryOptions",
+  "move.handoff_stale": "task:transitionReasonHandoffStale",
   "move.entry_target_unavailable": "task:transitionReasonEntryTarget",
   "move.invalid_request": "task:transitionReasonInvalidRequest",
   "transition.unknown": "task:transitionReasonUnknownTransition",

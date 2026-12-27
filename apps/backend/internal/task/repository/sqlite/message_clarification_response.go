@@ -937,7 +937,7 @@ func (r *Repository) persistCriterionApprovalInTx(
 		if decision != "approve" {
 			continue
 		}
-		if err := r.applyAttestationTx(ctx, tx.Tx, message.TaskID, criterionID, actorKind, actorID, "", decisionID); err != nil {
+		if err := r.applyAttestationTx(ctx, tx.Tx, message.TaskID, criterionID, actorKind, actorID, "", decisionID, message.ID); err != nil {
 			return fmt.Errorf("auto-apply criterion approval: %w", err)
 		}
 	}
@@ -974,7 +974,10 @@ func (r *Repository) persistCriteriaChangeApprovalTx(
 ) error {
 	if actorKind == completionGateActorHuman {
 		identity, ok := authn.IdentityFromContext(ctx)
-		if !ok || identity.Synthetic || strings.TrimSpace(identity.UserID) == "" {
+		// Auth-disabled mode injects the synthetic default-user admin as the
+		// local human operator; it is accepted here, matching other human
+		// actions such as coordinator override and criteria attestation.
+		if !ok || strings.TrimSpace(identity.UserID) == "" {
 			return fmt.Errorf("authenticated human identity is required")
 		}
 		actorID = identity.UserID

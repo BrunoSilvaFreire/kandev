@@ -1,3 +1,5 @@
+// Covers task notification registration, routing and authorization.
+// @doc-scout 2026-12-21 agent=codex/gpt-6 session=kandev:3e81623c-618f-45ac-a50a-78dc84e484d2 task=3dee7fa6-ee2d-4138-b268-7ceb88d0622f
 package websocket
 
 import (
@@ -5,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/kandev/kandev/internal/auth/authn"
 	"github.com/kandev/kandev/internal/common/logger"
@@ -19,6 +22,116 @@ import (
 func testLogger() *logger.Logger {
 	log, _ := logger.NewLogger(logger.LoggingConfig{Level: "error", Format: "json"})
 	return log
+}
+
+func TestTaskEventBroadcaster_A10_CommittedDocumentChangeScope(t *testing.T) {
+	log := testLogger()
+	eventBus := bus.NewMemoryEventBus(log)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(func() {
+		cancel()
+		eventBus.Close()
+	})
+	hub := newAccessTestHub(t)
+	denied := errors.New("denied")
+	allowOwner := true
+	hub.setAuthPolicy(AuthPolicy{
+		Subscriptions: SubscriptionAccessPolicy{
+			Task: func(ctx context.Context, taskID string) error {
+				identity, _ := authn.IdentityFromContext(ctx)
+				if taskID == "task-1" && allowOwner && identity.UserID == "owner" {
+					return nil
+				}
+				return denied
+			},
+		},
+	})
+	owner := registerAccessClient(t, hub, "owner-client", authn.Identity{UserID: "owner", Role: authn.RoleMember})
+	nonmember := registerAccessClient(t, hub, "nonmember-client", authn.Identity{UserID: "nonmember", Role: authn.RoleMember})
+	_ = RegisterTaskNotifications(ctx, eventBus, hub, log)
+
+	subscribeFrame := func(taskID string) *ws.Message {
+		raw, _ := json.Marshal(map[string]interface{}{"task_id": taskID})
+		return &ws.Message{ID: "subscribe-1", Type: ws.MessageTypeRequest, Action: ws.ActionTaskSubscribe, Payload: raw}
+	}
+	owner.handleSubscribe(subscribeFrame("task-1"))
+	assertSuccessResponse(t, owner, "owner task subscribe")
+	nonmember.handleSubscribe(subscribeFrame("task-1"))
+	assertErrorResponse(t, nonmember, "nonmember task subscribe")
+	if len(hub.getSubscribersLocked(hub.taskSubscribers, "task-1")) != 1 {
+		t.Fatal("only the authorized owner must be registered for task-1")
+	}
+
+	payload := map[string]interface{}{
+		"task_id":      "task-1",
+		"document_key": "technical-design",
+	}
+	if err := eventBus.Publish(ctx, events.TaskDocumentChanged, bus.NewEvent(events.TaskDocumentChanged, "document-service", payload)); err != nil {
+		t.Fatalf("publish document changed: %v", err)
+	}
+	notification := waitForNotification(t, owner, ws.ActionTaskDocumentChanged)
+	if notification.Type != ws.MessageTypeNotification {
+		t.Fatalf("notification type = %q, want notification", notification.Type)
+	}
+	var got map[string]interface{}
+	if err := json.Unmarshal(notification.Payload, &got); err != nil {
+		t.Fatalf("unmarshal notification payload: %v", err)
+	}
+	if len(got) != 2 || got["task_id"] != "task-1" || got["document_key"] != "technical-design" {
+		t.Fatalf("notification payload = %v, want only task_id and document_key", got)
+	}
+	assertNoNotification(t, nonmember, ws.ActionTaskDocumentChanged)
+
+	// Missing task_id or document_key drops the event rather than falling back
+	// to a global or workspace broadcast.
+	_ = eventBus.Publish(ctx, events.TaskDocumentChanged, bus.NewEvent(events.TaskDocumentChanged, "document-service", map[string]interface{}{"document_key": "technical-design"}))
+	_ = eventBus.Publish(ctx, events.TaskDocumentChanged, bus.NewEvent(events.TaskDocumentChanged, "document-service", map[string]interface{}{"task_id": "task-1"}))
+	assertNoNotification(t, owner, ws.ActionTaskDocumentChanged)
+
+	// A revoked subscriber receives no update and is removed from the task map.
+	allowOwner = false
+	_ = eventBus.Publish(ctx, events.TaskDocumentChanged, bus.NewEvent(events.TaskDocumentChanged, "document-service", payload))
+	assertNoNotification(t, owner, ws.ActionTaskDocumentChanged)
+	if len(hub.getSubscribersLocked(hub.taskSubscribers, "task-1")) != 0 {
+		t.Fatal("revoked subscriber must be removed after a task-scoped broadcast")
+	}
+}
+
+func waitForNotification(t *testing.T, client *Client, action string) ws.Message {
+	t.Helper()
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	for {
+		select {
+		case raw := <-client.send:
+			var msg ws.Message
+			if err := json.Unmarshal(raw, &msg); err != nil {
+				t.Fatalf("decode notification: %v", err)
+			}
+			if msg.Action == action {
+				return msg
+			}
+		case <-timer.C:
+			t.Fatalf("client %s did not receive %s", client.ID, action)
+		}
+	}
+}
+
+func assertNoNotification(t *testing.T, client *Client, action string) {
+	t.Helper()
+	timer := time.NewTimer(150 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case raw := <-client.send:
+			var msg ws.Message
+			if err := json.Unmarshal(raw, &msg); err == nil && msg.Action == action {
+				t.Fatalf("client %s unexpectedly received %s: %s", client.ID, action, raw)
+			}
+		case <-timer.C:
+			return
+		}
+	}
 }
 
 type subscriptionRecordingEventBus struct {
@@ -253,7 +366,7 @@ func TestTaskEventBroadcaster_NoDuplicateSubscriptions(t *testing.T) {
 	//
 	// Update this number when adding or removing event subscriptions in
 	// RegisterTaskNotifications — it is intentionally exact.
-	const wantSubscriptions = 79
+	const wantSubscriptions = 81
 	if got := len(b.subscriptions); got != wantSubscriptions {
 		t.Errorf("RegisterTaskNotifications created %d subscriptions, want %d — "+
 			"did an event get subscribed twice?", got, wantSubscriptions)

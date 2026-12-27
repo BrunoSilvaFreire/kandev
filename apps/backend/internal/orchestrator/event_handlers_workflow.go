@@ -1,3 +1,11 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: enter workflow steps: choose the session, run on_enter actions and
+// start the agent.
+//
+// Caveats: processOnEnterWithCompletion must call pauseStepResetForRecovery
+// before reset_agent_context; a reset cannot be undone.
+
 package orchestrator
 
 import (
@@ -5463,6 +5471,12 @@ func (s *Service) processOnEnterWithCompletion(
 		// skips the actual reset and no "Context reset" divider should show.
 		// Capture this before the call, which may flip session.State.
 		hadConversation := session.State != models.TaskSessionStateCreated
+		if hadConversation && s.pauseStepResetForRecovery(
+			ctx, taskID, session, step, taskDescription, isPassthrough, sessionSwitched, transitionID,
+		) {
+			complete(false)
+			return
+		}
 		_, resetErr := s.resetAgentContextWithError(ctx, taskID, session, step.Name, func(executionID string, err error) {
 			s.persistWorkflowResetFailure(ctx, taskID, sessionID, step.ID, step.Name, executionID, err)
 		})
@@ -5555,7 +5569,7 @@ func (s *Service) launchAfterOnEnterDispatchWithCompletion(
 		outcome, handoff := s.applyMoveEntryHandoff(ctx, taskID, session, step, effectivePrompt, entryIDs...)
 		switch outcome {
 		case moveHandoffApplied:
-			effectivePrompt = composeResumeHandoffPrompt(handoff, effectivePrompt)
+			effectivePrompt = s.withTaskContract(ctx, taskID, composeResumeHandoffPrompt(handoff, effectivePrompt))
 		case moveHandoffPaused:
 			// The entry paused into the inbox recovery question. Sending the
 			// prompt now would defeat the pause.
@@ -5565,7 +5579,7 @@ func (s *Service) launchAfterOnEnterDispatchWithCompletion(
 		outcome, handoff := s.applyAutoResumeHandoff(ctx, taskID, session, step, effectivePrompt, entryIDs...)
 		switch outcome {
 		case autoResumeApplied:
-			effectivePrompt = composeResumeHandoffPrompt(handoff, effectivePrompt)
+			effectivePrompt = s.withTaskContract(ctx, taskID, composeResumeHandoffPrompt(handoff, effectivePrompt))
 		case autoResumePaused:
 			// D10: the entry paused into the inbox recovery question. Sending
 			// the prompt now would defeat the pause.
@@ -8430,6 +8444,7 @@ func (s *Service) clearPersistedResetState(ctx context.Context, sessionID string
 			zap.String("session_id", sessionID),
 			zap.Error(updateErr))
 	}
+	s.markTaskContractDue(ctx, sessionID)
 	// Keep the in-memory event snapshot aligned with the new provider
 	// conversation even when persistence fails; the initiating client clears
 	// its cache after the provider reset succeeds and must not receive stale data

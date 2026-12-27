@@ -126,6 +126,21 @@ the data it touches, its migration and transaction boundaries, and that its veri
 you find in the design or plan and record a compact checklist in the handoff document. Do not hand over a gap you could
 have closed, and never invent evidence."""
 
+_SECTION_LINKS = """CROSS-DOCUMENT SECTION LINKS (when one artifact refers to a specific section of another):
+- Link a claim to the most relevant section instead of only the document root, using the exact supported form:
+  [meaningful link text](kandev://task/<task_id>/session/<producing_session_id>/document/<persisted_document_id>#<heading-slug>)
+  Example: [Transaction boundaries](kandev://task/<task_id>/session/<session_id>/document/<document_id>#transaction-boundaries)
+  and [Catalog projection](kandev://task/<task_id>/session/<session_id>/document/<document_id>#catalog-projection).
+- Use the actual task, producing session and persisted document IDs returned by task tools; never invent IDs. Link the
+  document root once for discovery, then link specific claims to their section. Templates must tell authors to insert
+  returned IDs and verify the target heading before approval.
+- Keep the same meaningful heading text as a section evolves so its slug stays stable. If a heading moves or is renamed,
+  update every link to it in the same change. Avoid ordinal headings and duplicate headings as link targets; duplicate
+  headings receive order-dependent suffixes such as -2.
+- When producing provenance is unavailable, use a verified HTTPS repository permalink with a heading fragment when one
+  exists. Fall back to a root document link when no section URL is available. A removed heading still opens the
+  authorized document with "Section unavailable"; update or remove the link instead of guessing a replacement target."""
+
 _DEPENDENCY_BATCH_PLANNING = """DEPENDENCY-AWARE INCREMENTS AND WORKER PACKETS:
 Keep stable increment IDs as the completion criteria, and express execution order with an explicit acyclic dependency graph and topological batches. Establish shared contracts or foundations before dependent increments. For every increment record its expected result, prerequisites and dependency IDs, owned paths, shared files/contracts and likely conflicts, parallel-safety decision, acceptance criteria, focused checks, and integration handoff. Mark increments parallel-safe only when they are currently independent and have disjoint write ownership; otherwise serialize them. Name the batch integration owner and combined validation commands.
 For each parallel candidate, provide a compact worker packet with the increment ID, result, dependencies, owned paths, prohibited/shared paths, acceptance criteria, focused checks, and reporting format. Tell workers to report changed paths, focused command results, and blockers; workers must not edit the plan, commit, create workers, move the task, or signal step completion. Preserve plan approval and enrollment rules.
@@ -287,10 +302,24 @@ ARCHITECT_PROMPT_DEPENDENCY_PRIOR = _architect_prompt_with(
     _DEPENDENCY_BATCH_PLANNING,
     _APPROVAL_WALKTHROUGH_FROZEN,
 )
+ARCHITECT_PROMPT_PRE_SECTION_LINKS = _architect_prompt_with(
+    _ENROLLMENT_INVARIANT,
+    _MINOR_PLAN_APPROVALS,
+    _DESIGN_AND_PLAN_ARTIFACTS,
+    _REVIEW_SURFACE,
+    _REFERENCE_SHAPES,
+    _EXAMPLES_ARE_CONTRACTS,
+    _EXAMPLE_LEVEL_FEEDBACK,
+    _TEST_STUBS,
+    _DESIGN_SELF_CHECK,
+    _DEPENDENCY_BATCH_PLANNING,
+    _APPROVAL_WALKTHROUGH,
+)
 ARCHITECT_PROMPT = _architect_prompt_with(
     _ENROLLMENT_INVARIANT,
     _MINOR_PLAN_APPROVALS,
     _DESIGN_AND_PLAN_ARTIFACTS,
+    _SECTION_LINKS,
     _REVIEW_SURFACE,
     _REFERENCE_SHAPES,
     _EXAMPLES_ARE_CONTRACTS,
@@ -579,6 +608,7 @@ create_task_plan_kandev MCP tool (update it if one exists), then call step_compl
     "Architect": {
         "prompts": [
             ARCHITECT_PROMPT.strip(),
+            ARCHITECT_PROMPT_PRE_SECTION_LINKS.strip(),
             ARCHITECT_PROMPT_DEPENDENCY_PRIOR.strip(),
             ARCHITECT_PROMPT_WORKER_PACKETS_PRIOR.strip(),
             ARCHITECT_PROMPT_BATCH_PRIOR.strip(),

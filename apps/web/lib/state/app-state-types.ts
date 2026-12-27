@@ -402,6 +402,10 @@ export type AppState = KanbanSlice & {
   setMobileSessionPanel: (sessionId: string, panel: UISliceTypes.MobileSessionPanel) => void;
   setMobileTaskHistoryStepId: (taskId: string, stepId: string | null) => void;
   setMobileSessionReview: (sessionId: string, mrKey: string | null) => void;
+  setMobileSessionDocument: (
+    sessionId: string,
+    document: UISliceTypes.MobileSessionDocument | null,
+  ) => void;
   setMobileSessionTaskSwitcherOpen: (open: boolean) => void;
   setPlanMode: (sessionId: string, enabled: boolean) => void;
   setCancelTurnPending: UIA["setCancelTurnPending"];

@@ -779,6 +779,14 @@ func (s *HandoffService) CanReadTask(ctx context.Context, currentTaskID, targetT
 	return canReadDocuments(ctx, repoTaskLookupAdapter{r: s.tasks}, blockerLookupAdapter{repo: s.blockers}, currentTaskID, targetTaskID)
 }
 
+// CanWriteTask reports whether currentTaskID may write targetTaskID's documents.
+func (s *HandoffService) CanWriteTask(ctx context.Context, currentTaskID, targetTaskID string) (bool, error) {
+	return canWriteDocuments(ctx, repoTaskLookupAdapter{r: s.tasks}, currentTaskID, targetTaskID)
+}
+
+// Documents returns the document service. Callers check access first.
+func (s *HandoffService) Documents() *DocumentService { return s.docs }
+
 // ListDocumentsForCaller returns the document HEADs (no content) for
 // targetTaskID after the read-access guard.
 func (s *HandoffService) ListDocumentsForCaller(ctx context.Context, currentTaskID, targetTaskID string) ([]*models.TaskDocument, error) {
@@ -863,7 +871,7 @@ func (s *HandoffService) toRelated(ctx context.Context, t *models.Task) RelatedT
 	if s.docsRepo != nil {
 		docs, err := s.docsRepo.ListDocuments(ctx, t.ID)
 		if err == nil {
-			for _, d := range docs {
+			for _, d := range WithoutSuperseded(docs) {
 				rt.DocumentKeys = append(rt.DocumentKeys, d.Key)
 			}
 		}

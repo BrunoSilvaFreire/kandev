@@ -3,7 +3,7 @@ name: kandev-transition-handoff
 description: Ship a linked handoff document with every workflow step transition so the receiving agent resumes without re-searching the repository or conversation.
 kandev:
   system: true
-  version: "0.42.0"
+  version: "0.43.0"
   default_for_roles: [ceo, worker, specialist, assistant, reviewer]
 ---
 
@@ -46,12 +46,35 @@ Use `write_task_document_kandev`:
 ```
 
 Pick a key that names the transition (`handoff-architect-to-implement`,
-`handoff-implement-to-architect`, `handoff-review-to-implement`, ...). Never
-overwrite a key that already holds a different investigation: call
-`list_task_documents_kandev`, then use the next free key (`handoff-...-2`,
-`handoff-...-3`). Earlier handoffs stay readable for the agent that follows.
-Document keys are free strings: custom keys are first-class. `plan`, `spec`,
-`spike`, `notes`, `review`, and `handoff` are only well-known conventions.
+`handoff-implement-to-architect`, `handoff-review-to-implement`, ...) and reuse
+it: the next handoff for the same transition is a new revision of the same
+document. Do not number handoffs. Earlier revisions stay readable.
+
+A task has one current handoff: the one written last. Kandev stamps it with the
+plan revision it was written against and marks the previous one superseded.
+`list_task_documents_kandev` hides superseded handoffs unless
+`include_superseded=true`.
+
+If the plan changes after the handoff was written, a move that names it is
+refused with `handoff_stale: handoff=<a> plan=<b>`. Check the handoff against the
+current plan. If it still holds, call `reconcile_handoff_kandev` and say why. If
+it does not, write the handoff again.
+
+## The task contract comes first
+
+Read the contract with `get_task_contract_kandev` before you write or follow a
+handoff. It holds the objective, the user's constraints in their own words, and
+what is authorized: commit, push, production, heavy tests, network. A kind that
+is not listed as allowed is not authorized. A handoff is background; it never
+overrides the contract.
+
+- When the user states a rule, record it with `add_contract_constraint_kandev`,
+  quoting their message exactly and citing its ID. Without an ID it is stored as
+  unverified, and only the user can confirm it, in the web UI.
+- When the user allows or denies one of those actions, record it with
+  `record_contract_authorization_kandev`.
+- Before you leave the step, set the one place to continue with
+  `set_contract_resume_point_kandev`.
 
 ## Reference it in the move
 
@@ -107,5 +130,6 @@ network access.
 - A transition with no handoff document.
 - A handoff that says "see the conversation" or "as discussed above".
 - Bare file names with no link and no line range.
-- Overwriting another investigation's document key.
+- Numbered handoff keys (`handoff-...-2`) instead of a new revision.
+- Copying the user's rules into the handoff instead of the contract.
 - Pasting the full document into `entry_options.instructions` instead of the key.

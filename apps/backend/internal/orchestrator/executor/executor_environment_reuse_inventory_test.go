@@ -387,6 +387,59 @@ func TestPrepareResumeRepositorySettings_LocalExecutorResumeWithUntrackedBranchM
 	}
 }
 
+func TestPrepareResumeRepositorySettings_LocalExecutorResumeUsesResolvedBaseNotRepositoryDefault(t *testing.T) {
+	repo := newMockRepository()
+	repo.repositories["repo-1"] = &models.Repository{ID: "repo-1", LocalPath: "/tmp/repo", DefaultBranch: "master"}
+	repo.taskRepositories["tr-1"] = &models.TaskRepository{
+		ID: "tr-1", TaskID: "task-1", RepositoryID: "repo-1", Position: 0, BaseBranch: "development",
+	}
+	repo.tasks["task-1"] = &models.Task{ID: "task-1"}
+	canonicalRows := []*models.TaskEnvironmentRepo{
+		{TaskEnvironmentID: "env-1", RepositoryID: "repo-1", BranchSlug: "development", Status: taskEnvironmentRepoStatusActive},
+	}
+	env := &models.TaskEnvironment{ID: "env-1", TaskID: "task-1", ExecutorType: "local", Repos: canonicalRows}
+	repo.taskEnvironments[env.ID] = env
+	repo.taskEnvironmentRepos[env.ID] = canonicalRows
+
+	task := &v1.Task{ID: "task-1"}
+	session := &models.TaskSession{ID: "sess-1", TaskID: "task-1", TaskEnvironmentID: "env-1", RepositoryID: "repo-1", BaseBranch: "development"}
+	e := newTestExecutor(t, &mockAgentManager{}, repo)
+	req := &LaunchAgentRequest{TaskID: "task-1", SessionID: "sess-1", ExecutorType: "local"}
+	if _, _, _, err := e.prepareResumeRepositorySettings(context.Background(), task, session, req, ResumeOptions{}); err != nil {
+		t.Fatalf("prepareResumeRepositorySettings() = %v, want nil for matching development slot", err)
+	}
+	if req.BranchIdentitySlug != "development" {
+		t.Fatalf("BranchIdentitySlug = %q, want resolved task base branch development", req.BranchIdentitySlug)
+	}
+}
+
+func TestPrepareResumeRepositorySettings_LocalExecutorResumeWithCheckoutBranchMatchesInventory(t *testing.T) {
+	repo := newMockRepository()
+	repo.repositories["repo-1"] = &models.Repository{ID: "repo-1", LocalPath: "/tmp/repo", DefaultBranch: "main"}
+	repo.taskRepositories["tr-1"] = &models.TaskRepository{
+		ID: "tr-1", TaskID: "task-1", RepositoryID: "repo-1", Position: 0,
+		BaseBranch: "main", CheckoutBranch: "fix/antigravity-cli-mcp",
+	}
+	repo.tasks["task-1"] = &models.Task{ID: "task-1"}
+	canonicalRows := []*models.TaskEnvironmentRepo{
+		{TaskEnvironmentID: "env-1", RepositoryID: "repo-1", BranchSlug: "fix-antigravity-cli-mcp", Status: taskEnvironmentRepoStatusActive},
+	}
+	env := &models.TaskEnvironment{ID: "env-1", TaskID: "task-1", ExecutorType: "local", Repos: canonicalRows}
+	repo.taskEnvironments[env.ID] = env
+	repo.taskEnvironmentRepos[env.ID] = canonicalRows
+
+	task := &v1.Task{ID: "task-1"}
+	session := &models.TaskSession{ID: "sess-1", TaskID: "task-1", TaskEnvironmentID: "env-1", RepositoryID: "repo-1", BaseBranch: "main"}
+	e := newTestExecutor(t, &mockAgentManager{}, repo)
+	req := &LaunchAgentRequest{TaskID: "task-1", SessionID: "sess-1", ExecutorType: "local"}
+	if _, _, _, err := e.prepareResumeRepositorySettings(context.Background(), task, session, req, ResumeOptions{}); err != nil {
+		t.Fatalf("prepareResumeRepositorySettings() = %v, want nil for matching checkout slot", err)
+	}
+	if req.BranchIdentitySlug != "fix-antigravity-cli-mcp" {
+		t.Fatalf("BranchIdentitySlug = %q, want checkout branch fix-antigravity-cli-mcp", req.BranchIdentitySlug)
+	}
+}
+
 // TestValidateReuseEnvironmentInventory_NonWorktreeLegacyToleranceRequiresRealMismatch
 // is a third regression: a non-worktree (local/local_pc) launch never
 // populates TaskEnvironmentRepo.WorktreeID, since that column only has

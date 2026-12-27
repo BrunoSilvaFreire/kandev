@@ -1,3 +1,10 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: pause a step entry whose handoff failed, ask the user to retry or
+// continue, and act on the answer. Also runs handoffs requested by a task move.
+// Connections: the pause is stored as pending_continuation in task metadata.
+// Caveats: the record is cleared only after a successful send.
+
 package orchestrator
 
 import (
@@ -45,6 +52,9 @@ func (s *Service) ResolveContinuationRecovery(ctx context.Context, taskID, stamp
 	session, err := s.repo.GetTaskSession(ctx, record.SourceSessionID)
 	if err != nil || session == nil {
 		return fmt.Errorf("continuation recovery: load session %s", record.SourceSessionID)
+	}
+	if record.Case == models.PendingContinuationCaseStepReset {
+		return s.resolvePausedStepReset(ctx, task, session, record, decision)
 	}
 	switch decision {
 	case clarification.ContinuationRecoveryDecisionContinue:
@@ -213,6 +223,11 @@ func (s *Service) retryContinuationRecovery(
 ) error {
 	step := s.workflowStepForContinuation(ctx, record.StepID)
 	handoff := record.ExtractedHandoff
+	if err := s.requireNoOpenRecoveryBlock(ctx, session.ID); err != nil {
+		s.repauseContinuationRecovery(ctx, taskID, session, step, record,
+			continuationReasonForPrecheck(err), handoff)
+		return nil
+	}
 	if strings.TrimSpace(handoff) == "" {
 		extractCtx, cancel := context.WithTimeout(ctx, resumeHandoffExtractionTimeout)
 		extracted, _, extractErr := s.extractResumeHandoff(extractCtx, session.ID, HandoffRequest{})
@@ -223,6 +238,11 @@ func (s *Service) retryContinuationRecovery(
 			return nil
 		}
 		handoff = extracted
+		if err := s.requireNoOpenRecoveryBlock(ctx, session.ID); err != nil {
+			s.repauseContinuationRecovery(ctx, taskID, session, step, record,
+				continuationReasonForPrecheck(err), handoff)
+			return nil
+		}
 	}
 	stepName := ""
 	if step != nil {
@@ -235,7 +255,7 @@ func (s *Service) retryContinuationRecovery(
 	}
 	s.markIdleAfterReset(ctx, taskID, session.ID, session, step, false)
 	s.createContextResetMessage(ctx, taskID, session.ID)
-	composed := composeResumeHandoffPrompt(handoff, record.EntryPrompt)
+	composed := s.withTaskContract(ctx, taskID, composeResumeHandoffPrompt(handoff, record.EntryPrompt))
 	if err := s.dispatchContinuationPrompt(ctx, taskID, session, record, composed); err != nil {
 		return err
 	}
@@ -276,7 +296,8 @@ func (s *Service) dispatchContinuationPrompt(
 }
 
 // repauseContinuationRecovery replaces the pending record with a fresh stamp,
-// case, reason, and any extracted text, then re-asks.
+// case, reason, and any extracted text, then re-asks. It returns false when the
+// new record could not be stored; the old one is then still pending.
 func (s *Service) repauseContinuationRecovery(
 	ctx context.Context,
 	taskID string,
@@ -284,8 +305,8 @@ func (s *Service) repauseContinuationRecovery(
 	step *wfmodels.WorkflowStep,
 	record *models.PendingContinuation,
 	reason, extractedHandoff string,
-) {
-	s.enterContinuationRecovery(ctx, taskID, session, step, record.EntryPrompt, nil,
+) bool {
+	return s.enterContinuationRecovery(ctx, taskID, session, step, record.EntryPrompt, nil,
 		record.Case, reason, extractedHandoff)
 }
 
@@ -339,6 +360,13 @@ func (s *Service) applyMoveEntryHandoff(
 		AttachedSessionIDs: routing.Handoff.AttachedSessionIDs,
 		Discovery:          routing.Handoff.Discovery,
 	}
+	resetsRecipient := session.ID == sourceID && !step.HasOnEnterAction(wfmodels.OnEnterResetAgentContext)
+	if resetsRecipient {
+		if blockErr := s.requireNoOpenRecoveryBlock(ctx, session.ID); blockErr != nil {
+			return s.pauseMoveEntryHandoff(ctx, taskID, session, step, entryPrompt, entryIDs,
+				continuationReasonForPrecheck(blockErr), ""), ""
+		}
+	}
 	extractCtx, cancel := context.WithTimeout(ctx, resumeHandoffExtractionTimeout)
 	defer cancel()
 	handoff, inputChars, err := s.extractResumeHandoff(extractCtx, sourceID, req)
@@ -354,7 +382,12 @@ func (s *Service) applyMoveEntryHandoff(
 		return s.pauseMoveEntryHandoff(ctx, taskID, session, step, entryPrompt, entryIDs,
 			models.PendingContinuationReasonExtractionFailed, ""), ""
 	}
-	if session.ID == sourceID && !step.HasOnEnterAction(wfmodels.OnEnterResetAgentContext) {
+	if resetsRecipient {
+		// Extraction can take minutes, so a block may have opened meanwhile.
+		if blockErr := s.requireNoOpenRecoveryBlock(ctx, session.ID); blockErr != nil {
+			return s.pauseMoveEntryHandoff(ctx, taskID, session, step, entryPrompt, entryIDs,
+				continuationReasonForPrecheck(blockErr), handoff), ""
+		}
 		if _, resetErr := s.resetAgentContextWithError(ctx, taskID, session, step.Name); resetErr != nil {
 			s.logger.Warn("continuation.move: context reset failed, pausing step entry",
 				zap.String("outcome", "paused_reset_failed"),

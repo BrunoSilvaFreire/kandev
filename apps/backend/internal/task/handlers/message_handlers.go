@@ -1,3 +1,10 @@
+// @doc-scout 2026-12-23 agent=claude/claude-opus-5-6 session=claude:eeb74d11-d147-4002-b478-c6ae7bd517b0 plan=docs/plans/2026-12-23-agent-coordination-v3/README.md
+//
+// Purpose: HTTP and WebSocket routes for session messages, including resume with
+// handoff and handoff drafts.
+// Caveats: resume error codes match mcp/handlers/task_health.go and are read by
+// the web hook use-resume-with-handoff.ts.
+
 package handlers
 
 import (
@@ -520,6 +527,8 @@ func (h *MessageHandlers) writeResumeHandoffError(c *gin.Context, sessionID stri
 		c.JSON(http.StatusBadRequest, gin.H{"error": "not_eligible", "error_code": "not_eligible"})
 	case errors.Is(err, orchestrator.ErrProviderUnavailable):
 		c.JSON(http.StatusBadRequest, gin.H{"error": "provider_unavailable", "error_code": "provider_unavailable"})
+	case errors.Is(err, orchestrator.ErrSessionRecoveryRequired):
+		c.JSON(http.StatusConflict, gin.H{"error": "recovery_required", "error_code": "recovery_required"})
 	case errors.Is(err, orchestrator.ErrExtractionFailed), errors.Is(err, orchestrator.ErrResumeHandoffEmpty):
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "extraction_failed", "error_code": "extraction_failed"})
 	case errors.Is(err, orchestrator.ErrContextResetFailed):

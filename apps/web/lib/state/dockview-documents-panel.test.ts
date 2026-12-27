@@ -45,3 +45,23 @@ describe("openDocumentReview", () => {
     expect(panel?.isActive).toBe(true);
   });
 });
+
+describe("openDocumentReview heading intents", () => {
+  it("carries a transient heading intent and clears it for a root open", () => {
+    const api = makeApi();
+    const store = makeStore(api);
+    const actions = buildExtraPanelActions(store.set, store.get);
+
+    actions.openDocumentReview("technical-design", {
+      headingSlug: "transaction-boundaries",
+      requestId: 7,
+    });
+    const panel = api.getPanel("plan") as unknown as MockPanel | undefined;
+    expect(panel?.params.documentHeading).toBe("transaction-boundaries");
+    expect(panel?.params.documentHeadingRequestId).toBe(7);
+
+    actions.openDocumentReview("technical-design", null);
+    expect(panel?.params.documentHeading).toBeNull();
+    expect(panel?.params.documentHeadingRequestId).toBeNull();
+  });
+});

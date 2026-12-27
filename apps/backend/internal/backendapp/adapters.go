@@ -1573,7 +1573,7 @@ func (a handoffDiscoveryAdapter) documentRefs(ctx context.Context, taskID string
 		return nil, err
 	}
 	refs := make([]orchestrator.HandoffDocumentRef, 0, len(docs))
-	for _, doc := range docs {
+	for _, doc := range taskservice.WithoutSuperseded(docs) {
 		if doc == nil {
 			continue
 		}
